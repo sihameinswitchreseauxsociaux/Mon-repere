@@ -64,7 +64,7 @@ IC.help = '<circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 014.8.8c0 1.
 const PALETTE_INNER = ['#f2ff1a', '#3dff2e', '#14f1ff', '#2f7bff', '#b22cff', '#ff269e', '#ff243b', '#ff7a00'];
 const PALETTE_OUTER = ['#f8db4b', '#c8f05a', '#7ee08f', '#3dbb78', '#62e5d2', '#3aaecb', '#7cc6ff', '#5f8fff', '#b89dff', '#f368ff', '#ff9ad5', '#f5547c', '#ff6e63', '#dd7a4e', '#c4916a', '#ffae5c'];
 const PALETTE = ['#ff243b', '#2f7bff', '#3dff2e', '#ff7a00', '#b22cff', '#14f1ff', '#f2ff1a', '#ff269e', '#c4916a', '#3dbb78', '#f8db4b', '#5f8fff', '#f5547c', '#62e5d2', '#ffae5c', '#b89dff', '#c8f05a', '#dd7a4e', '#7cc6ff', '#f368ff', '#7ee08f', '#ff6e63', '#3aaecb', '#ff9ad5'];
-const DEF = { autosave: true, backupDays: 7, exportMode: 'download', sort: { k: 'import', dir: 'asc' }, filter: 'all', eraseMode: 'el', eraseR: 16, shape: 'cross', custom: null, hlOp: 0.5, sens: 1, scroll: 'v', thick: 0.012, brushW: 0.006, hide: { hl: false, col: false, cross: false, brush: false, erase: false, undo: false, save: false, page: false, notes: false, pgoff: false }, seenVer: '', showPend: true, hidePend: [], remind: true, wizAsked: false, ui: { order: ['clue', 'vp', 'tools', 'nav'], scale: 1, cmh: 112, ctlLeft: false, sideRight: false, compact: false, dynCols: 0 }, welcome: { name: 'enquêteur', sub: 'Sauras-tu trouver qui est le coupable ?' } };
+const DEF = { autosave: true, backupDays: 7, exportMode: 'download', sort: { k: 'import', dir: 'asc' }, filter: 'all', eraseMode: 'el', eraseR: 16, shape: 'cross', custom: null, hlOp: 0.5, sens: 1, scroll: 'v', thick: 0.012, brushW: 0.006, solverModel: 'auto', hide: { hl: false, col: false, cross: false, brush: false, erase: false, undo: false, save: false, page: false, notes: false, pgoff: false }, seenVer: '', showPend: true, hidePend: [], remind: true, wizAsked: false, ui: { order: ['clue', 'vp', 'tools', 'nav'], scale: 1, cmh: 112, ctlLeft: false, sideRight: false, compact: false, dynCols: 0 }, welcome: { name: 'enquêteur', sub: 'Sauras-tu trouver qui est le coupable ?' } };
 
 const S = { db: null, books: [], cur: null, doc: null, dyn: null, settings: null, tool: null, undo: [], redo: [], sel: null, optsOpen: false, lastCol: PALETTE[0], zen: false, clueCollapsed: false, pageStrip: false };
 const EQ_SCAN_QUEUE = [];
@@ -853,7 +853,18 @@ function openDynAssetsModal() {
 
 const foldMatch = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
 const SOLVING_BOOKS = new Map();
+const SOLVE_PROGRESS = new Map();
 const SOLVE_LISTENERS = new Set();
+const SOLVER_MODEL_OPTIONS = [
+  ['auto', 'Auto (Hydrogen → Flash-Lite)'],
+  ['gemini-3.5-flash-lite', 'Gemini 3.5 Flash-Lite (rapide)'],
+  ['gemini-4-hydrogen', 'Gemini 4 Hydrogen (avancé)']
+];
+const solverModelLabel = id => {
+  const m = SOLVER_MODEL_OPTIONS.find(x => x[0] === id);
+  return m ? m[1] : (id || 'Auto');
+};
+const isRateLimitMsg = msg => /(429|quota|rate limit|limite de requ)/i.test(String(msg || ''));
 function notifySolveChange(bookId) {
   for (const fn of SOLVE_LISTENERS) { try { fn(bookId); } catch (_) { } }
 }
@@ -901,11 +912,24 @@ async function resolveBookSolution(b) {
 function solveDynBook(bookId, opts = {}) {
   const silent = opts.silent !== false;
   if (SOLVING_BOOKS.has(bookId)) return SOLVING_BOOKS.get(bookId);
+  const chosenModel = opts.model || (S.settings && S.settings.solverModel) || 'auto';
+  const startedAt = Date.now();
+  const setProgress = patch => {
+    const prev = SOLVE_PROGRESS.get(bookId) || { phase: 'Préparation…', model: chosenModel, startedAt };
+    SOLVE_PROGRESS.set(bookId, { ...prev, ...patch, startedAt });
+    notifySolveChange(bookId);
+  };
+  SOLVE_PROGRESS.set(bookId, { phase: 'Préparation des indices…', model: chosenModel, startedAt });
   const p = (async () => {
+    const b = S.books.find(x => x.id === bookId);
     try {
-      const b = S.books.find(x => x.id === bookId);
+      if (b) b._solError = '';
       const dyn = (S.cur && S.cur.id === bookId && S.dyn) ? S.dyn : await dbGet('files', bookId);
-      if (!b || !dyn || !Array.isArray(dyn.suspects) || !Array.isArray(dyn.indices) || !dyn.indices.length) return null;
+      if (!b || !dyn || !Array.isArray(dyn.suspects) || !Array.isArray(dyn.indices) || !dyn.indices.length) {
+        if (b) b._solError = 'Données de l’enquête incomplètes pour l’analyse.';
+        if (!silent) toast('Données de l’enquête incomplètes', 3200);
+        return null;
+      }
       const skipKeys = new Set(['id', 'index', 'page', 'page_num', 'ordre_page', 'nouvelle_ligne', 'nom', 'img', 'image_locale', 'badges', 'badgeGroups', 'champs']);
       const resolveImg = async (ref, maxDim = 960, quality = 0.82, maxBytes = 240000) => {
         if (!ref) return '';
@@ -944,6 +968,9 @@ function solveDynBook(bookId, opts = {}) {
           cdp
         });
       }
+      if (dyn.suspects.some(s => s && (s.img || s.image_locale))) {
+        setProgress({ phase: 'Préparation des portraits…' });
+      }
       const portraits = {};
       const suspectsPayload = [];
       for (let k = 0; k < dyn.suspects.length; k++) {
@@ -981,10 +1008,12 @@ function solveDynBook(bookId, opts = {}) {
           badges
         });
       }
+      setProgress({ phase: 'Envoi au serveur…' });
       const resp = await fetch('/api/solve-investigation?async=1', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          model: chosenModel,
           titre: b.title || (dyn.meta && dyn.meta.titre) || 'Enquête',
           reponse_champs: (dyn.meta && dyn.meta.reponse_champs) || suspectSchemaOf(b).fields,
           indices: indicesPayload,
@@ -994,6 +1023,7 @@ function solveDynBook(bookId, opts = {}) {
       });
       let data = await resp.json().catch(() => null);
       if (resp.ok && data && data.jobId && data.status === 'running') {
+        setProgress({ phase: data.phase || 'Analyse en cours…', model: data.model || chosenModel });
         const jobId = encodeURIComponent(data.jobId);
         for (let poll = 0; poll < 600; poll++) {
           await new Promise(r => setTimeout(r, 2000));
@@ -1003,7 +1033,15 @@ function solveDynBook(bookId, opts = {}) {
             data = sData || { ok: false, error: 'Erreur serveur pendant l’analyse' };
             break;
           }
-          if (!sData || sData.status === 'running') continue;
+          if (!sData || sData.status === 'running') {
+            if (sData) {
+              setProgress({
+                phase: sData.phase || 'Analyse en cours…',
+                model: sData.model || chosenModel
+              });
+            }
+            continue;
+          }
           data = sData;
           break;
         }
@@ -1012,9 +1050,12 @@ function solveDynBook(bookId, opts = {}) {
         }
       }
       if (!data || !data.ok || !data.solution) {
-        if (!silent) toast((data && data.error) || 'Impossible de résoudre cette enquête pour le moment', 3400);
+        const errMsg = (data && data.error) || 'Impossible de résoudre cette enquête pour le moment.';
+        b._solError = errMsg;
+        if (!silent) toast(errMsg, (data && data.code === 'rate_limit') ? 5500 : 3600);
         return null;
       }
+      b._solError = '';
       dyn._solution = data.solution;
       b._sol = data.solution;
       if (S.cur && S.cur.id === bookId && S.dyn) S.dyn._solution = data.solution;
@@ -1027,10 +1068,13 @@ function solveDynBook(bookId, opts = {}) {
       return data.solution;
     } catch (err) {
       console.error(err);
-      if (!silent) toast('Erreur réseau lors de l’analyse');
+      const errMsg = 'Erreur réseau lors de l’analyse.';
+      if (b) b._solError = errMsg;
+      if (!silent) toast(errMsg, 3600);
       return null;
     } finally {
       SOLVING_BOOKS.delete(bookId);
+      SOLVE_PROGRESS.delete(bookId);
       notifySolveChange(bookId);
     }
   })();
@@ -1885,17 +1929,41 @@ async function openValidate() {
           h('button', { class: 'btn bad sm', onclick: () => { (b.attempts = b.attempts || []).push({ name: draft.name, idVal: draft.idVal, values: draft.values, ok: false, at: Date.now() }); b.draftAttempt = null; changed(); toast('Essai noté. Bonne continuation !', 2500); m.close(0); } }, '✕ Pas le bon'),
           h('button', { class: 'btn ok sm', onclick: () => { b.culprit = draft.name; b.culpritId = draft.idVal || ''; b.culpritValues = draft.values; b.status = 'done'; (b.attempts = b.attempts || []).push({ name: b.culprit, idVal: b.culpritId, values: draft.values, ok: true, at: Date.now() }); b.draftAttempt = null; V.redrawAll(); updateSuspectBadge(); doSave(); toast('Enquête terminée 🎉'); m.close(1); if (S.settings.backupDays) setTimeout(() => backupPrompt('end'), 900); } }, '✓ C’était le bon !')) : null);
 
+      const isSolvingNow = SOLVING_BOOKS.has(b.id);
+      const progNow = SOLVE_PROGRESS.get(b.id);
+      const elapsedSec = progNow ? Math.max(0, Math.floor((Date.now() - progNow.startedAt) / 1000)) : 0;
       const analyzeBtn = (!sol || !sol.solved) && b.kind === 'dynamic'
         ? h('div', { style: 'margin:10px 0 6px' },
+          b._solError && !isSolvingNow ? h('div', { class: 'aid-res warn', style: 'margin:0 0 8px' },
+            h('div', {}, b._solError),
+            isRateLimitMsg(b._solError) ? h('div', { class: 'aid-btns', style: 'margin-top:6px' },
+              h('button', {
+                class: 'btn sm pri',
+                onclick: async ev => {
+                  const btn = ev.currentTarget;
+                  btn.disabled = true; btn.textContent = 'Analyse en cours…';
+                  S.settings.solverModel = 'gemini-3.5-flash-lite'; saveSettings();
+                  sol = await solveDynBook(b.id, { silent: false, model: 'gemini-3.5-flash-lite' });
+                  if (m && document.body.contains(m.el)) renderStep();
+                }
+              }, 'Essayer avec Gemini 3.5 Flash-Lite')) : null) : null,
           h('button', {
             class: 'btn pri',
             style: 'width:100%',
-            disabled: SOLVING_BOOKS.has(b.id),
-            onclick: async () => {
+            disabled: isSolvingNow,
+            onclick: async ev => {
+              const btn = ev.currentTarget;
+              btn.disabled = true;
+              btn.textContent = 'Analyse en cours…';
               sol = await solveDynBook(b.id, { silent: false });
               if (m && document.body.contains(m.el)) renderStep();
             }
-          }, SOLVING_BOOKS.has(b.id) ? 'Analyse automatique en cours…' : 'Analyser pour vérifier directement dans l’app'))
+          }, isSolvingNow
+            ? `${(progNow && progNow.phase) || 'Analyse en cours…'}${elapsedSec ? ` (${elapsedSec} s)` : ''}`
+            : 'Analyser pour vérifier directement dans l’app'),
+          isSolvingNow && progNow && progNow.model
+            ? h('div', { class: 'hint', style: 'margin-top:4px;text-align:center' }, `Modèle : ${solverModelLabel(progNow.model)}`)
+            : null)
         : null;
 
       put(body,
@@ -1941,6 +2009,16 @@ async function openValidate() {
   }
   renderStep();
   m = openModal('Valider le suspect', body, mf.map(bt => ({ ...bt, fn: bt.close === false ? async () => { await bt.fn(m); return false; } : bt.fn })));
+  const onSolveValidate = id => {
+    if (id !== b.id || !m || !document.body.contains(m.el)) return;
+    resolveBookSolution(b).then(nextSol => { sol = nextSol; if (step === 2) renderStep(); });
+  };
+  const tickValidate = setInterval(() => {
+    if (!m || !document.body.contains(m.el)) { clearInterval(tickValidate); return; }
+    if (step === 2 && SOLVING_BOOKS.has(b.id)) renderStep();
+  }, 1000);
+  SOLVE_LISTENERS.add(onSolveValidate);
+  m.promise.finally(() => { SOLVE_LISTENERS.delete(onSolveValidate); clearInterval(tickValidate); });
 }
 
 async function openAidsModal() {
@@ -1977,27 +2055,58 @@ async function openAidsModal() {
     return String(sol.sid || '');
   };
 
+  const mkModelSelect = () => {
+    const curModel = (S.settings && S.settings.solverModel) || 'auto';
+    return h('select', {
+      style: 'width:100%;margin-top:4px',
+      onchange: e => { S.settings.solverModel = e.target.value; saveSettings(); }
+    }, SOLVER_MODEL_OPTIONS.map(([val, lbl]) => h('option', { value: val, selected: curModel === val }, lbl)));
+  };
+
   const renderBody = () => {
     body.innerHTML = '';
     const isSolving = SOLVING_BOOKS.has(b.id);
     if (isSolving) {
+      const prog = SOLVE_PROGRESS.get(b.id);
+      const elapsedSec = prog ? Math.max(0, Math.floor((Date.now() - prog.startedAt) / 1000)) : 0;
       put(body,
         h('div', { class: 'aid-card' },
-          h('strong', {}, 'Analyse automatique en cours…'),
-          h('small', {}, 'L’application déduit la solution en arrière-plan sans jamais vous la révéler. Selon les indices, cela peut prendre 1 à 3 minutes.')));
+          h('strong', {}, `Analyse automatique en cours…${elapsedSec ? ` (${elapsedSec} s)` : ''}`),
+          h('small', {}, `${(prog && prog.phase) || 'L’application déduit la solution en arrière-plan.'}${prog && prog.model ? ` — Modèle : ${solverModelLabel(prog.model)}` : ''}`),
+          h('small', {}, 'Selon le nombre de suspects et d’indices, cela peut prendre de quelques secondes (Flash-Lite) à 1-2 minutes (Hydrogen).'),
+          h('div', { class: 'aid-btns' },
+            h('button', { class: 'btn pri', disabled: true }, 'Analyse en cours…'))));
       return;
     }
     if (!sol || !sol.solved) {
+      const errText = b._solError || '';
       put(body,
         h('div', { class: 'aid-card' },
           h('strong', {}, 'Solution cachée non disponible'),
           h('small', {}, (sol && sol.reason)
             ? `Dernière analyse : ${sol.reason}`
             : 'Cette enquête n’a pas encore été analysée en arrière-plan (ou a été importée avant cette mise à jour).'),
+          errText ? h('div', { class: 'aid-res warn', style: 'margin:6px 0 8px' }, errText) : null,
+          h('div', { style: 'margin:8px 0 10px' },
+            h('div', { style: 'font-size:12px;color:var(--mut)' }, 'Modèle d’analyse :'),
+            mkModelSelect()),
           h('div', { class: 'aid-btns' },
-            h('button', {
+            isRateLimitMsg(errText) ? h('button', {
               class: 'btn pri',
-              onclick: async () => {
+              onclick: async ev => {
+                const btn = ev.currentTarget;
+                btn.disabled = true; btn.textContent = 'Analyse en cours…';
+                S.settings.solverModel = 'gemini-3.5-flash-lite'; saveSettings();
+                await solveDynBook(b.id, { silent: false, model: 'gemini-3.5-flash-lite' });
+                sol = await resolveBookSolution(b);
+                renderBody();
+              }
+            }, 'Essayer avec Gemini 3.5 Flash-Lite') : null,
+            h('button', {
+              class: isRateLimitMsg(errText) ? 'btn' : 'btn pri',
+              onclick: async ev => {
+                const btn = ev.currentTarget;
+                btn.disabled = true; btn.textContent = 'Analyse en cours…';
                 await solveDynBook(b.id, { silent: false });
                 sol = await resolveBookSolution(b);
                 renderBody();
@@ -2134,17 +2243,24 @@ async function openAidsModal() {
           h('button', { class: 'btn sm', onclick: () => { zoneFeedback = halfText; renderBody(); } }, 'Afficher la moitié')),
         zoneFeedback ? h('div', { class: 'aid-res ok' }, zoneFeedback) : null),
 
-      h('div', { style: 'display:flex;justify-content:flex-end;margin-top:6px' },
-        h('button', {
-          class: 'btn sm',
-          onclick: async () => {
-            await solveDynBook(b.id, { silent: false });
-            sol = await resolveBookSolution(b);
-            checkFeedback = null;
-            zoneFeedback = '';
-            renderBody();
-          }
-        }, 'Ré-analyser l’enquête')));
+      h('div', { class: 'aid-card' },
+        h('strong', {}, 'Modèle d’analyse'),
+        h('small', {}, sol.modelUsed ? `Dernière analyse effectuée avec : ${solverModelLabel(sol.modelUsed)}` : 'Choisissez le modèle utilisé si vous relancez l’analyse.'),
+        mkModelSelect(),
+        b._solError ? h('div', { class: 'aid-res warn', style: 'margin:8px 0 4px' }, b._solError) : null,
+        h('div', { class: 'aid-btns', style: 'margin-top:8px' },
+          h('button', {
+            class: 'btn sm',
+            onclick: async ev => {
+              const btn = ev.currentTarget;
+              btn.disabled = true; btn.textContent = 'Analyse en cours…';
+              await solveDynBook(b.id, { silent: false });
+              sol = await resolveBookSolution(b);
+              checkFeedback = null;
+              zoneFeedback = '';
+              renderBody();
+            }
+          }, 'Ré-analyser l’enquête'))));
   };
 
   renderBody();
@@ -2152,9 +2268,13 @@ async function openAidsModal() {
     if (id !== b.id) return;
     resolveBookSolution(b).then(nextSol => { sol = nextSol; renderBody(); });
   };
+  const tickAids = setInterval(() => {
+    if (!document.body.contains(body)) { clearInterval(tickAids); return; }
+    if (SOLVING_BOOKS.has(b.id)) renderBody();
+  }, 1000);
   SOLVE_LISTENERS.add(onSolveUpdate);
   const modal = openModal('Aides d’enquête', body, [{ label: 'Fermer', value: 0 }]);
-  modal.promise.finally(() => SOLVE_LISTENERS.delete(onSolveUpdate));
+  modal.promise.finally(() => { SOLVE_LISTENERS.delete(onSolveUpdate); clearInterval(tickAids); });
 }
 
 /* ---------------------------------------------------------------- détection mots (pixels) */
@@ -3840,6 +3960,11 @@ function openSettings() {
           h('div', {}, 'Scanner leclubdesenqueteurs.com',
             h('small', {}, !hasScannerExt() ? 'Non détectée dans ce navigateur' : isScannerOutdated() ? `Version installée : v${scannerExtVer() || '?'} — mise à jour v${EXT_VER} disponible` : `Installée et à jour (v${EXT_VER}) ✓`)),
           h('button', { class: 'btn sm' + (isScannerOutdated() ? ' pri' : ''), onclick: () => openInstallScannerModal() }, isScannerOutdated() ? `Mettre à jour v${EXT_VER}` : 'Télécharger (.zip)'))),
+      h('div', { class: 'sec' }, h('h3', {}, 'Résolution automatique'),
+        h('div', { class: 'line' },
+          h('div', {}, 'Modèle d’analyse', h('small', {}, 'Auto bascule automatiquement vers Flash-Lite si le quota d’Hydrogen est atteint.')),
+          h('select', { onchange: e => { st.solverModel = e.target.value; saveSettings(); } },
+            SOLVER_MODEL_OPTIONS.map(([val, lbl]) => h('option', { value: val, selected: (st.solverModel || 'auto') === val }, lbl))))),
       h('div', { class: 'sec' }, h('h3', {}, 'Surlignage'),
         h('div', { class: 'line' }, h('div', {}, 'Opacité'), h('input', { type: 'range', min: 0.2, max: 0.9, step: 0.05, value: st.hlOp, onchange: e => { st.hlOp = parseFloat(e.target.value); saveSettings(); V.redrawAll(); } })),
         h('div', { class: 'line' }, h('div', {}, 'Séparation des mots', h('small', {}, 'Plus haut = regroupe davantage (prénoms composés)')), h('input', { type: 'range', min: 0.5, max: 2.5, step: 0.1, value: st.sens, onchange: e => { st.sens = parseFloat(e.target.value); saveSettings(); } }))),

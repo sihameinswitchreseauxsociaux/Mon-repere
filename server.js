@@ -440,10 +440,129 @@ const SOLVER_TOOLS = [
   }
 ];
 
-async function executeSolveJob(ai, body) {
+const SOLVER_MODELS = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
+const MODEL_COOLDOWN_UNTIL = new Map();
+
+function isRateLimitError(err) {
+  const status = Number(err?.status || err?.statusCode || err?.data$?.httpMeta?.response?.status || err?.response?.status || 0);
+  if (status === 429) return true;
+  const code = String(err?.data$?.error?.code || err?.code || '').toLowerCase();
+  if (code === 'too_many_requests' || code === 'resource_exhausted' || code === 'rate_limit_exceeded') return true;
+  const txt = `${err?.message || ''} ${err?.body || ''} ${err?.data$?.error?.message || ''}`.toLowerCase();
+  return txt.includes('rate limit') || txt.includes('429') || txt.includes('quota') || txt.includes('too_many_requests') || txt.includes('resource_exhausted');
+}
+
+function parseRetryDelayMs(err) {
+  const txt = `${err?.message || ''} ${err?.body || ''} ${err?.data$?.error?.message || ''}`;
+  const m = txt.match(/retry in\s*(?:(\d+)h)?\s*(?:(\d+)m)?\s*(?:(\d+(?:\.\d+)?)s)?/i);
+  if (m && (m[1] || m[2] || m[3])) {
+    const h = Number(m[1] || 0);
+    const min = Number(m[2] || 0);
+    const sec = Number(m[3] || 0);
+    const total = (h * 3600 + min * 60 + sec) * 1000;
+    if (total > 0) return Math.min(total, 24 * 3600 * 1000);
+  }
+  return 10 * 60 * 1000;
+}
+
+function formatRetryDelayFr(ms) {
+  const totalMin = Math.max(1, Math.ceil(ms / 60000));
+  if (ms < 60000) return `${Math.max(1, Math.ceil(ms / 1000))} s`;
+  if (totalMin < 60) return `${totalMin} min`;
+  const h = Math.floor(totalMin / 60);
+  const min = totalMin % 60;
+  return min ? `${h} h ${min} min` : `${h} h`;
+}
+
+function formatSolveError(err) {
+  if (isRateLimitError(err)) {
+    const wait = formatRetryDelayFr(parseRetryDelayMs(err));
+    const txt = `${err?.message || ''} ${err?.body || ''}`;
+    const modelMatch = txt.match(/model\s+(gemini-[a-z0-9.\-]+)/i);
+    const modelName = modelMatch ? modelMatch[1] : '';
+    const extra = modelName === 'gemini-4-hydrogen'
+      ? ' Sélectionnez « Gemini 3.5 Flash-Lite (rapide) » dans Aides d’enquête ou Paramètres pour continuer immédiatement.'
+      : '';
+    return {
+      status: 429,
+      code: 'rate_limit',
+      message: `Limite de requêtes atteinte${modelName ? ` sur ${modelName}` : ''} (réessayez dans ${wait}).${extra}`
+    };
+  }
+  const msg = String(err?.message || '');
+  if (/api[_\s-]?key|unauthorized|invalid[_\s-]?key|401|403/i.test(msg)) {
+    return {
+      status: 401,
+      code: 'auth',
+      message: 'Clé API Gemini invalide ou accès refusé. Vérifiez la variable GEMINI_API_KEY.'
+    };
+  }
+  return {
+    status: 500,
+    code: 'error',
+    message: msg || 'Erreur serveur lors de la résolution.'
+  };
+}
+
+function resolveModelList(preferred) {
+  const pref = String(preferred || 'auto').trim().toLowerCase();
+  if (pref === 'gemini-3.5-flash-lite') return ['gemini-3.5-flash-lite'];
+  const base = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
+  if (pref === 'gemini-4-hydrogen') return base;
+  const now = Date.now();
+  const ready = base.filter(m => (MODEL_COOLDOWN_UNTIL.get(m) || 0) <= now);
+  const cooling = base.filter(m => (MODEL_COOLDOWN_UNTIL.get(m) || 0) > now);
+  return [...ready, ...cooling];
+}
+
+async function createInteractionWithFallback(ai, baseOpts, jobState, thinkingLevel = 'medium') {
+  const now = Date.now();
+  const ordered = jobState.modelUsed
+    ? [jobState.modelUsed, ...jobState.models.filter(m => m !== jobState.modelUsed)]
+    : [...jobState.models];
+  const ready = ordered.filter(m => (MODEL_COOLDOWN_UNTIL.get(m) || 0) <= now);
+  const candidates = ready.length ? ready : ordered;
+
+  let lastErr = null;
+  for (const model of candidates) {
+    try {
+      const effectiveThinking = (model === 'gemini-3.5-flash-lite' && thinkingLevel === 'medium')
+        ? 'low'
+        : thinkingLevel;
+      jobState.onStatus?.({ model });
+      const res = await ai.interactions.create({
+        ...baseOpts,
+        model,
+        generation_config: { thinking_level: effectiveThinking }
+      });
+      jobState.modelUsed = model;
+      return res;
+    } catch (err) {
+      lastErr = err;
+      if (isRateLimitError(err)) {
+        const delayMs = parseRetryDelayMs(err);
+        MODEL_COOLDOWN_UNTIL.set(model, Date.now() + delayMs);
+        console.warn(`Solver model ${model} rate-limited (cooldown ${formatRetryDelayFr(delayMs)}).`);
+        if (jobState.modelUsed === model) jobState.modelUsed = null;
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr || new Error('Aucun modèle Gemini disponible pour résoudre cette enquête.');
+}
+
+async function executeSolveJob(ai, body, onStatus) {
   const titre = String(body.titre || 'Enquête').slice(0, 200);
   const reponseChamps = Array.isArray(body.reponse_champs) ? body.reponse_champs.map(String) : [];
   const indices = Array.isArray(body.indices) ? body.indices : [];
+  const jobState = {
+    models: resolveModelList(body.model),
+    modelUsed: null,
+    onStatus
+  };
+
+  onStatus?.({ phase: 'Lecture des indices et des suspects…', model: jobState.models[0] || '' });
 
   const portraitMap = new Map();
   if (body.portraits && typeof body.portraits === 'object') {
@@ -502,7 +621,8 @@ async function executeSolveJob(ai, body) {
     }
   }
 
-  if (records.length <= 220) {
+  const inlineThreshold = 400;
+  if (records.length <= inlineThreshold) {
     userBlocks.push({
       type: 'text',
       text: `\n=== LISTE COMPLÈTE DES SUSPECTS (${records.length}) ===\n` + records.map(formatSuspectCompact).join('\n')
@@ -517,17 +637,17 @@ async function executeSolveJob(ai, body) {
     });
   }
 
-  const activeTools = (records.length <= 220)
+  const activeTools = (records.length <= inlineThreshold)
     ? (hasPortraits ? SOLVER_TOOLS.filter(t => t.name === 'inspect_suspect_images') : [])
     : (hasPortraits ? SOLVER_TOOLS : SOLVER_TOOLS.filter(t => t.name !== 'inspect_suspect_images'));
 
-  const strategyHint = (records.length <= 220)
+  const strategyHint = (records.length <= inlineThreshold)
     ? (hasPortraits
       ? `La liste complète des suspects est déjà fournie ci-dessus.\n` +
         `1) Filtre mentalement D'ABORD selon tous les indices textuels/champs/badges.\n` +
         `2) S'il faut vérifier l'apparence physique pour départager les rares finalistes, appelle \`inspect_suspect_images\` en UNE SEULE fois sur ces finalistes (max 16).`
       : `La liste complète des suspects est déjà fournie ci-dessus : identifie l'UNIQUE coupable en vérifiant tous les indices.`)
-    : `1) Exploite D'ABORD tous les indices textuels, numériques, positionnels, champs et badges via \`filter_suspects\` / \`get_page_slice\` pour réduire au maximum la liste des candidats.\n` +
+    : `1) Exploite D'ABORD tous les indices textuels, numériques, positionnels, champs et badges via \`filter_suspects\` / \`get_page_slice\` (regroupe plusieurs appels d'outils en parallèle dès que possible pour limiter le nombre de requêtes).\n` +
       (hasPortraits
         ? `2) Réserve les indices portant sur l'apparence visuelle des suspects POUR LA FIN : n'appelle \`inspect_suspect_images\` qu'en DERNIER RECOURS sur les rares candidats encore en lice (max 16 par appel) après le filtrage texte/champs/badges.`
         : `2) Croise soigneusement tous les résultats avant de conclure.`);
@@ -569,19 +689,20 @@ async function executeSolveJob(ai, body) {
   const history = [{ type: 'user_input', content: userBlocks }];
   let lastInteraction = null;
   let hadPendingCalls = false;
-  const MAX_TURNS = activeTools.length ? 12 : 1;
+  const MAX_TURNS = activeTools.length ? 6 : 1;
   for (let turn = 0; turn < MAX_TURNS; turn++) {
+    onStatus?.({
+      phase: turn === 0 ? 'Analyse des indices…' : `Vérification des suspects (étape ${turn + 1}/${MAX_TURNS})…`
+    });
     const reqOpts = {
-      model: 'gemini-4-hydrogen',
       input: turn === 0 ? userBlocks : history,
       system_instruction: sysInstruction,
-      generation_config: { thinking_level: 'medium' },
       store: false
     };
     if (activeTools.length) reqOpts.tools = activeTools;
     else reqOpts.response_format = jsonSchemaFormat;
 
-    const interaction = await ai.interactions.create(reqOpts);
+    const interaction = await createInteractionWithFallback(ai, reqOpts, jobState, 'medium');
     lastInteraction = interaction;
     const steps = interaction.steps || [];
     const calls = steps.filter(s => s.type === 'function_call');
@@ -601,18 +722,17 @@ async function executeSolveJob(ai, body) {
 
   let parsed = hadPendingCalls ? null : extractJsonObject(lastInteraction?.output_text || '');
   if (!parsed) {
+    onStatus?.({ phase: 'Finalisation de la solution…' });
     const tailSteps = hadPendingCalls ? [] : (lastInteraction?.steps || []);
-    const fmtInteraction = await ai.interactions.create({
-      model: 'gemini-4-hydrogen',
+    const fmtInteraction = await createInteractionWithFallback(ai, {
       input: [...history, ...tailSteps, {
         type: 'user_input',
         content: [{ type: 'text', text: 'Résume ta conclusion finale uniquement sous forme d’objet JSON.' }]
       }],
       system_instruction: sysInstruction,
-      generation_config: { thinking_level: 'low' },
       store: false,
       response_format: jsonSchemaFormat
-    });
+    }, jobState, 'low');
     parsed = extractJsonObject(fmtInteraction?.output_text || '');
   }
 
@@ -620,7 +740,8 @@ async function executeSolveJob(ai, body) {
     return {
       solved: false,
       confidence: parsed?.confidence || 'low',
-      reason: parsed?.reason || 'Impossible de conclure avec certitude.'
+      reason: parsed?.reason || 'Impossible de conclure avec certitude.',
+      modelUsed: jobState.modelUsed || ''
     };
   }
 
@@ -634,7 +755,8 @@ async function executeSolveJob(ai, body) {
     return {
       solved: false,
       confidence: 'low',
-      reason: 'Le suspect trouvé ne correspond pas exactement à la liste.'
+      reason: 'Le suspect trouvé ne correspond pas exactement à la liste.',
+      modelUsed: jobState.modelUsed || ''
     };
   }
 
@@ -671,6 +793,7 @@ async function executeSolveJob(ai, body) {
     values: buildExpectedValues(),
     fields: rec.fields,
     reason: String(parsed.reason || ''),
+    modelUsed: jobState.modelUsed || '',
     solvedAt: Date.now()
   };
 }
@@ -690,10 +813,11 @@ app.get('/api/solve-status/:jobId', (req, res) => {
     return res.status(404).json({ ok: false, status: 'error', error: 'Analyse expirée ou introuvable.' });
   }
   if (job.status === 'running') {
-    return res.json({ ok: true, status: 'running' });
+    return res.json({ ok: true, status: 'running', phase: job.phase || 'Analyse en cours…', model: job.model || '' });
   }
   if (job.status === 'error') {
-    return res.status(500).json({ ok: false, status: 'error', error: job.error || 'Erreur serveur lors de la résolution.' });
+    const info = job.errorInfo || { status: 500, code: 'error', message: job.error || 'Erreur serveur lors de la résolution.' };
+    return res.status(info.status).json({ ok: false, status: 'error', code: info.code, error: info.message });
   }
   return res.json({ ok: true, status: 'done', solution: job.solution });
 });
@@ -713,25 +837,39 @@ app.post('/api/solve-investigation', express.json({ limit: '25mb' }), async (req
     if (req.query.async === '1') {
       pruneSolveJobs();
       const jobId = crypto.randomUUID();
-      const job = { status: 'running', createdAt: Date.now(), solution: null, error: null };
+      const job = {
+        status: 'running',
+        phase: 'Démarrage de l’analyse…',
+        model: resolveModelList(body.model)[0] || '',
+        createdAt: Date.now(),
+        solution: null,
+        error: null,
+        errorInfo: null
+      };
       SOLVE_JOBS.set(jobId, job);
-      executeSolveJob(ai, body)
+      executeSolveJob(ai, body, patch => {
+        if (patch && patch.phase) job.phase = patch.phase;
+        if (patch && patch.model) job.model = patch.model;
+      })
         .then(solution => {
           job.status = 'done';
           job.solution = solution;
         })
         .catch(err => {
           console.error('Async solve error:', err);
+          const info = formatSolveError(err);
           job.status = 'error';
-          job.error = err?.message || 'Erreur serveur lors de la résolution.';
+          job.error = info.message;
+          job.errorInfo = info;
         });
-      return res.status(202).json({ ok: true, jobId, status: 'running' });
+      return res.status(202).json({ ok: true, jobId, status: 'running', phase: job.phase, model: job.model });
     }
     const solution = await executeSolveJob(ai, body);
     return res.json({ ok: true, solution });
   } catch (err) {
     console.error('Solve error:', err);
-    return res.status(500).json({ ok: false, error: err?.message || 'Erreur serveur lors de la résolution.' });
+    const info = formatSolveError(err);
+    return res.status(info.status).json({ ok: false, code: info.code, error: info.message });
   }
 });
 
