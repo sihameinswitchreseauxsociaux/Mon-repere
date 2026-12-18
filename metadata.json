@@ -1,0 +1,8 @@
+{
+  "name": "Enquêtes – carnet d'indices",
+  "description": "Carnet d'indices hors ligne pour gérer, annoter et suivre vos enquêtes PDF directement dans le navigateur.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

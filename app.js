@@ -1,0 +1,4451 @@
+'use strict';
+/* =====================================================================
+   Enquêtes – carnet d'indices. 100 % local : aucune requête réseau.
+   Données : IndexedDB du navigateur (PDF + progression).
+   ===================================================================== */
+const $ = (s, r = document) => r.querySelector(s);
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+function h(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k === 'class') e.className = v;
+    else if (k === 'html') e.innerHTML = v;
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (v === true) e.setAttribute(k, '');
+    else if (v !== false && v != null) e.setAttribute(k, v);
+  }
+  for (const c of kids.flat()) { if (c == null || c === false) continue; e.append(c.nodeType ? c : document.createTextNode(c)); }
+  return e;
+}
+function put(e, ...kids) {
+  for (const c of kids.flat()) { if (c == null || c === false) continue; e.append(c.nodeType ? c : document.createTextNode(c)); }
+  return e;
+}
+const IC = {
+  img: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M4 18l5-5 4 4 3-3 4 4"/>',
+  home: '<path d="M3 11l9-8 9 8"/><path d="M5 10v10h5v-6h4v6h5V10"/>',
+  play: '<path d="M7 4l13 8-13 8z"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/><circle cx="12" cy="12" r="7"/>',
+  menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
+  list: '<path d="M9 6h12M9 12h12M9 18h12M4 6h.01M4 12h.01M4 18h.01"/>',
+  up: '<path d="M6 15l6-6 6 6"/>', down: '<path d="M6 9l6 6 6-6"/>',
+  left: '<path d="M15 6l-6 6 6 6"/>', right: '<path d="M9 6l6 6-6 6"/>',
+  hl: '<path d="M14.5 4.5l5 5-8.5 8.5H6v-5z"/><path d="M4 21h16"/>',
+  cross: '<path d="M5 5l14 14M19 5L5 19"/>',
+  brush: '<path d="M4 20l1-5L16 4l4 4L9 19z"/>',
+  erase: '<path d="M3 17l8-10 8 8-4 4H7z"/><path d="M12 19h8"/>',
+  undo: '<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 010 12h-3"/>',
+  check: '<path d="M5 12l5 5 9-10"/>', close: '<path d="M6 6l12 12M18 6L6 18"/>',
+  more: '<path d="M12 5h.01M12 12h.01M12 19h.01" stroke-width="3"/>',
+  circle: '<circle cx="12" cy="12" r="8"/>',
+  half: '<circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 010 16z" fill="currentColor"/>',
+  flag: '<path d="M5 21V4M5 4h12l-2 4 2 4H5"/>',
+  trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
+  scissors: '<circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M8 8l12 10M8 16L20 6"/>',
+  merge: '<path d="M12 4v10M7 9l5-5 5 5M5 20h14"/>',
+  warn: '<path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18h.01"/>',
+  spin: '<path d="M12 3a9 9 0 019 9"/>',
+  pencil: '<path d="M4 20l1-5L16 4l4 4L9 19z"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  redo: '<path d="M15 14l5-5-5-5"/><path d="M20 9H10a6 6 0 000 12h3"/>',
+  expand: '<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>',
+  shrink: '<path d="M4 14h6v6M20 10h-6V4M14 10l7-7M10 14l-7 7"/>',
+  copy: '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/>',
+  cloud: '<path d="M18 10h-1.26A8 8 0 109 20h9a5 5 0 000-10z"/>',
+  scan: '<path d="M4 7V5a1 1 0 011-1h2M17 4h2a1 1 0 011 1v2M20 17v2a1 1 0 01-1 1h-2M7 20H5a1 1 0 01-1-1v-2M7 12h10"/>',
+  upload: '<path d="M12 16V4M7 9l5-5 5 5M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2"/>'
+};
+const ic = (n, s) => { const e = h('span', { html: `<svg class="i" viewBox="0 0 24 24"${s ? ` style="width:${s}px;height:${s}px"` : ''}>${IC[n]}</svg>` }); e.style.display = 'contents'; return e; };
+IC.grip = '<path d="M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01" stroke-width="3.5"/>';
+IC.pgoff = '<path d="M6 3h9l4 4v14H6z"/><path d="M3 3l18 18"/>';
+IC.note = '<path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h7M9 17h5"/>';
+IC.help = '<circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 014.8.8c0 1.7-2.3 2-2.3 3.7M12 17h.01"/>';
+const PALETTE_INNER = ['#f2ff1a', '#3dff2e', '#14f1ff', '#2f7bff', '#b22cff', '#ff269e', '#ff243b', '#ff7a00'];
+const PALETTE_OUTER = ['#f8db4b', '#c8f05a', '#7ee08f', '#3dbb78', '#62e5d2', '#3aaecb', '#7cc6ff', '#5f8fff', '#b89dff', '#f368ff', '#ff9ad5', '#f5547c', '#ff6e63', '#dd7a4e', '#c4916a', '#ffae5c'];
+const PALETTE = ['#ff243b', '#2f7bff', '#3dff2e', '#ff7a00', '#b22cff', '#14f1ff', '#f2ff1a', '#ff269e', '#c4916a', '#3dbb78', '#f8db4b', '#5f8fff', '#f5547c', '#62e5d2', '#ffae5c', '#b89dff', '#c8f05a', '#dd7a4e', '#7cc6ff', '#f368ff', '#7ee08f', '#ff6e63', '#3aaecb', '#ff9ad5'];
+const DEF = { autosave: true, backupDays: 7, exportMode: 'download', sort: { k: 'import', dir: 'asc' }, filter: 'all', eraseMode: 'el', eraseR: 16, shape: 'cross', custom: null, hlOp: 0.5, sens: 1, scroll: 'v', thick: 0.012, brushW: 0.006, hide: { hl: false, col: false, cross: false, brush: false, erase: false, undo: false, save: false, page: false, notes: false, pgoff: false }, seenVer: '', showPend: true, hidePend: [], remind: true, wizAsked: false, ui: { order: ['clue', 'vp', 'tools', 'nav'], scale: 1, cmh: 112, ctlLeft: false, sideRight: false, compact: false, dynCols: 0 }, welcome: { name: 'enquêteur', sub: 'Sauras-tu trouver qui est le coupable ?' } };
+
+const S = { db: null, books: [], cur: null, doc: null, dyn: null, settings: null, tool: null, undo: [], redo: [], sel: null, optsOpen: false, lastCol: PALETTE[0], zen: false, clueCollapsed: false, pageStrip: false };
+const EQ_SCAN_QUEUE = [];
+let EQ_SCAN_HANDLER = null;
+window.addEventListener('message', ev => {
+  if (ev.source !== window || !ev.data) return;
+  if (ev.data.type === 'ENQUETE_SCAN_IMPORT' && ev.data.payload) {
+    if (ev.data.importId) {
+      window.postMessage({ type: 'ENQUETE_SCAN_IMPORT_ACK', importId: ev.data.importId }, '*');
+    }
+    if (EQ_SCAN_HANDLER) EQ_SCAN_HANDLER(ev.data.payload);
+    else EQ_SCAN_QUEUE.push(ev.data.payload);
+  }
+});
+
+/* ---------------------------------------------------------------- toasts & modales */
+let toastT;
+function toast(msg, ms = 2200, act = null) {
+  let t = $('#toast'); if (!t) { t = h('div', { id: 'toast' }); document.body.append(t); }
+  t.innerHTML = ''; t.append(document.createTextNode(msg));
+  if (act && act.label && act.fn) t.append(h('button', { class: 'tact', onclick: () => { t.style.display = 'none'; clearTimeout(toastT); act.fn(); } }, act.label));
+  t.style.display = 'flex'; clearTimeout(toastT); toastT = setTimeout(() => t.style.display = 'none', ms);
+}
+function openModal(title, body, btns, opts = {}) {
+  const ov = h('div', { class: 'modal' + (opts.full ? ' full' : '') });
+  const api = { el: ov, close: v => { ov.remove(); api.res && api.res(v); opts.onclose && opts.onclose(); } }; ov._api = api; ov._noclose = !!opts.noclose;
+  api.promise = new Promise(r => api.res = r);
+  ov.append(h('div', { class: 'box' },
+    h('div', { class: 'mh' }, h('b', {}, title), opts.noclose ? h('span') : h('button', { onclick: () => api.close(null), 'aria-label': 'Fermer' }, ic('close'))),
+    h('div', { class: 'mb' }, body),
+    btns && btns.length ? h('div', { class: 'mf' }, btns.map(b => h('button', { class: 'btn ' + (b.cls || ''), onclick: async () => { if (b.fn) { const r = await b.fn(api); if (r === false) return; } api.close(b.value); } }, b.label))) : null));
+  if (!opts.full) ov.addEventListener('pointerdown', e => { if (e.target === ov) api.close(null); });
+  document.body.append(ov);
+  return api;
+}
+const ask = (title, text, btns) => openModal(title, h('div', {}, text), btns).promise;
+const confirmBox = (title, text, yes = 'Confirmer', cls = 'pri') => ask(title, text, [{ label: 'Annuler', value: false }, { label: yes, value: true, cls }]);
+
+/* ---------------------------------------------------------------- IndexedDB */
+function openDB() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open('enquetes', 1);
+    r.onupgradeneeded = () => { const d = r.result; d.createObjectStore('books', { keyPath: 'id' }); d.createObjectStore('files'); d.createObjectStore('kv'); d.createObjectStore('pending'); };
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  });
+}
+function tx(store, mode, fn) {
+  return new Promise((res, rej) => {
+    const t = S.db.transaction(store, mode); let out;
+    const rq = fn(t.objectStore(store)); if (rq) rq.onsuccess = () => out = rq.result;
+    t.oncomplete = () => res(out); t.onerror = t.onabort = () => rej(t.error);
+  });
+}
+const dbGet = (s, k) => tx(s, 'readonly', st => st.get(k));
+const dbPut = (s, v, k) => tx(s, 'readwrite', st => k === undefined ? st.put(v) : st.put(v, k));
+const dbDel = (s, k) => tx(s, 'readwrite', st => st.delete(k));
+const dbAll = s => tx(s, 'readonly', st => st.getAll());
+
+async function loadSettings() {
+  const s = await dbGet('kv', 'settings');
+  S.settings = Object.assign(structuredClone(DEF), s || {});
+  S.settings.hide = Object.assign({}, DEF.hide, (s && s.hide) || {});
+  applyHide();
+}
+const saveSettings = () => {
+  const now = Date.now();
+  return Promise.all([
+    dbPut('kv', JSON.parse(JSON.stringify(S.settings)), 'settings'),
+    dbPut('kv', now, 'settingsUpdatedMs')
+  ]).then(() => {
+    window.FB_SYNC && window.FB_SYNC.pushSettingsDebounced();
+  }).catch(console.error);
+};
+const HIDE_ITEMS = [['hl', 'Surligner', ''], ['col', 'Couleur', 'Bouton de changement de couleur'], ['cross', 'Barrer', ''], ['brush', 'Pinceau', ''], ['erase', 'Gomme', ''], ['undo', 'Annuler', ''],
+  ['save', 'Enregistrer', 'Icône d’enregistrement (le mode automatique continue de fonctionner)'], ['page', 'Page', 'Flèches et numéro de page (on peut toujours faire défiler)'],
+  ['notes', 'Notes', 'Bouton notes et affichage des notes sous l’indice'], ['pgoff', 'Masquer des pages', 'Désactivé : toutes les pages s’affichent']];
+const HIDE_KEYS = ['hl', 'col', 'cross', 'brush', 'erase', 'undo', 'save', 'page', 'notes', 'pgoff'];
+const UI_KEYS = ['clue', 'vp', 'tools', 'nav'];
+function normUI() {
+  const u = Object.assign({}, DEF.ui, S.settings.ui || {});
+  if (!Array.isArray(u.order) || u.order.length !== 4 || UI_KEYS.some(k => !u.order.includes(k))) u.order = [...DEF.ui.order];
+  u.scale = clamp(+u.scale || 1, 0.8, 1.6); u.cmh = clamp(+u.cmh || 112, 70, 320); u.dynCols = clamp(parseInt(u.dynCols) || 0, 0, 6); S.settings.ui = u; return u;
+}
+function applyUI() {
+  const u = normUI(), root = document.documentElement.style; document.body.classList.toggle('compact', !!u.compact);
+  root.setProperty('--ctxs', u.scale); root.setProperty('--cmh', u.cmh + 'px');
+  const r = document.querySelector('#reader'); if (!r || !r.querySelector('#bar')) return;
+  const map = { clue: '#cluebar', vp: '#vp', tools: '#bar .row.a', nav: '#bar .row.b' }, def = u.order.join() === UI_KEYS.join();
+  r.classList.toggle('ui-custom', !def);
+  ['#cluebar', '#vp', '#opts', '#pgstrip', '#bar .row.a', '#bar .row.b'].forEach(s => { const e = r.querySelector(s); if (e) e.style.order = ''; });
+  if (!def) { u.order.forEach((k, i) => { const e = r.querySelector(map[k]); if (e) e.style.order = (i + 1) * 10; }); const o = r.querySelector('#opts'); if (o) o.style.order = (u.order.indexOf('tools') + 1) * 10 + 1; const ps = r.querySelector('#pgstrip'); if (ps) ps.style.order = (u.order.indexOf('nav') + 1) * 10 - 1; }
+  const cb = r.querySelector('#cluebar'); if (cb) { cb.classList.toggle('ctl-left', !!u.ctlLeft); cb.classList.toggle('side-right', !!u.sideRight); }
+  if (S.dyn && typeof V !== 'undefined' && V.applyDynCols) V.applyDynCols();
+}
+function applyHide() {
+  applyUI();
+  const hd = S.uiEdit ? {} : S.settings.hide, cl = document.body.classList;
+  for (const k of HIDE_KEYS) cl.toggle('h-' + k, !!hd[k]);
+  cl.toggle('h-tools', ['hl', 'col', 'cross', 'brush', 'erase', 'undo'].every(k => hd[k]));
+  cl.toggle('h-side', !!hd.notes && !!hd.pgoff);
+  const bar = document.querySelector('#bar'); if (!bar) return;
+  /* si la rangée du bas se vide (page masquée), Menu et Enregistrer montent sur la rangée des outils quand il y a la place */
+  const ra = bar.querySelector('.row.a'), rb = bar.querySelector('.row.b'), mb = document.querySelector('#mbtn'), sv = document.querySelector('#sv');
+  const nT = ['hl', 'col', 'cross', 'brush', 'erase', 'undo'].filter(k => !hd[k]).length;
+  const merge = !!hd.page && nT > 0 && nT + (hd.save ? 0 : 1) + 1 <= 6;
+  if (mb && sv && ra && rb) { if (merge) ra.append(sv, mb); else { rb.prepend(sv); rb.append(mb); } mb.classList.toggle('tb', merge); rb.style.display = merge ? 'none' : ''; }
+  if (S.cur) {
+    if (S.tool && hd[S.tool]) { S.tool = null; S.optsOpen = false; S.sel = null; V.redrawAll(); updateToolUI(); }
+    V.refreshHidden(); pagesUI();
+  }
+  if (S.uiEdit) markEdit();
+}
+
+/* ---------------------------------------------------------------- sauvegarde */
+const SV = { state: 'saved', timer: null };
+function setSave(st) {
+  SV.state = st; const e = $('#sv'); if (!e) return;
+  e.className = st; const lab = { saved: 'Enregistré', saving: 'Enregistrement…', error: 'Échec – toucher', dirty: 'Non enregistré' }[st];
+  const icon = { saved: 'check', saving: 'spin', error: 'warn', dirty: 'more' }[st];
+  e.innerHTML = ''; const w = h('span', { html: `<svg class="i ${st === 'saving' ? 'spin' : ''}" viewBox="0 0 24 24">${IC[icon]}</svg>` }); w.style.display = 'contents';
+  e.append(w, h('span', {}, lab));
+}
+function changed(silent) {
+  if (!S.cur) return;
+  if (S.settings.autosave) { if (!silent) setSave('saving'); clearTimeout(SV.timer); SV.timer = setTimeout(() => doSave(silent), silent ? 1200 : 300); }
+  else setSave('dirty');
+}
+async function doSave(silent) {
+  clearTimeout(SV.timer); if (!S.cur) return true;
+  if (!silent) setSave('saving');
+  try {
+    const now = Date.now();
+    S.cur.updatedAt = now;
+    S.cur.updatedMs = now;
+    await dbPut('books', JSON.parse(JSON.stringify(S.cur)));
+    if (SV.state !== 'dirty' || !silent) setSave('saved');
+    window.FB_SYNC && window.FB_SYNC.pushBookDebounced(S.cur);
+    return true;
+  }
+  catch (e) { console.error(e); setSave('error'); return false; }
+}
+async function manualSave() { const ok = await doSave(); toast(ok ? 'Progression enregistrée ✓' : 'Échec de l’enregistrement – réessayez ou exportez une sauvegarde'); }
+function flushNow() { if (S.cur && S.settings && S.settings.autosave && (SV.state === 'saving' || SV.timer)) doSave(true); }
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { V.savePos(); flushNow(); } });
+addEventListener('pagehide', () => { V.savePos(); flushNow(); });
+
+/* ---------------------------------------------------------------- utilitaires PDF */
+async function hashBuf(buf) {
+  if (crypto.subtle) { const d = await crypto.subtle.digest('SHA-256', buf); return [...new Uint8Array(d)].slice(0, 12).map(b => b.toString(16).padStart(2, '0')).join(''); }
+  let a = 5381, v = new Uint8Array(buf); for (let i = 0; i < v.length; i += 7) a = ((a << 5) + a + v[i]) | 0; return 'h' + (a >>> 0).toString(16) + v.length;
+}
+async function renderThumb(doc, n, width) {
+  const pg = await doc.getPage(n); const b = pg.getViewport({ scale: 1 }); const vp = pg.getViewport({ scale: width / b.width });
+  const c = document.createElement('canvas'); c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+  await pg.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise; return c;
+}
+const cleanTitle = n => n.replace(/\.(pdf|json|html?)$/i, '').replace(/^(enquete_|verification_)/i, '').replace(/[_]+/g, ' ').trim() || 'Enquête';
+
+/* ---------------------------------------------------------------- accueil */
+function statusIcon(st) { return h('div', { class: 'st ' + st }, ic(st === 'done' ? 'check' : st === 'doing' ? 'half' : 'circle')); }
+const STORD = { new: 0, doing: 1, done: 2 };
+const monthYear = ts => { if (!ts) return ''; try { return new Date(ts).toLocaleDateString('fr-FR', { month: 'short', year: 'numeric' }); } catch (e) { return ''; } };
+function suspectProgress(b) {
+  const tot = +(b && b.suspectTotal) || 0;
+  if (!tot) return null;
+  if (b && b.kind === 'dynamic') {
+    const marked = new Set((b.ann || []).filter(a => a.sid != null && (a.t === 'x' || a.t === 'h')).map(a => String(a.sid))).size;
+    const pct = b.status === 'done' ? 100 : Math.min(100, Math.round((marked / tot) * 100));
+    return { tot, crossed: marked, rem: Math.max(0, tot - marked), pct };
+  }
+  const xs = (b.ann || []).filter(a => a.t === 'x');
+  const crossed = xs.length;
+  const pct = b.status === 'done' ? 100 : Math.min(100, Math.round((crossed / tot) * 100));
+  return { tot, crossed, rem: Math.max(0, tot - crossed), pct };
+}
+function sortedBooks() {
+  const { k, dir } = S.settings.sort || DEF.sort; const m = dir === 'desc' ? -1 : 1;
+  const cmp = { name: (a, b) => a.title.localeCompare(b.title, 'fr', { numeric: true, sensitivity: 'base' }), import: (a, b) => (a.addedAt || 0) - (b.addedAt || 0), state: (a, b) => (STORD[a.status] ?? 0) - (STORD[b.status] ?? 0) || (a.addedAt || 0) - (b.addedAt || 0) }[k] || (() => 0);
+  const f = S.settings.filter || 'all';
+  return S.books.filter(b => f === 'all' || b.status === f).sort((a, b) => m * cmp(a, b));
+}
+const welcomeName = () => ((S.settings.welcome && S.settings.welcome.name) || '').trim() || DEF.welcome.name;
+function cloudState() {
+  return window.FB_SYNC ? window.FB_SYNC.getState() : { ready: false, signedIn: false, email: '', name: '', status: 'off', label: '' };
+}
+function applyCloudBtnUi(btn) {
+  if (!btn) return;
+  const st = cloudState();
+  btn.className = st.signedIn
+    ? (st.status === 'syncing' ? 'syncing' : st.status === 'error' ? 'err' : 'on')
+    : '';
+  btn.innerHTML = '';
+  const txt = st.signedIn
+    ? (st.label || 'Synchronisé ✓')
+    : 'Synchro cloud';
+  btn.append(ic('cloud', 15), h('span', {}, txt));
+}
+function openCloudSyncModal() {
+  const body = h('div', {});
+  let m = null;
+  let unsub = null;
+  function draw() {
+    body.innerHTML = '';
+    const st = cloudState();
+    if (!st.signedIn) {
+      put(body,
+        h('p', { style: 'margin:0 0 10px' }, 'Connectez votre compte Google pour synchroniser automatiquement vos enquêtes (HTML, JSON, PDF et images associées) ainsi que votre progression (croix, surlignages, notes, indices) entre téléphone et ordinateur.'),
+        h('div', { class: 'note', style: 'font-size:13px' }, 'Vos fichiers sont compressés et découpés automatiquement pour supporter plusieurs enquêtes de plusieurs Mo, tout en restant accessibles hors connexion sur chaque appareil.'),
+        h('div', { style: 'margin-top:12px' },
+          h('button', { class: 'btn pri', style: 'width:100%', onclick: async () => {
+            if (!window.FB_SYNC) return toast('Module cloud en cours de chargement…');
+            await window.FB_SYNC.signIn();
+            draw();
+          } }, 'Se connecter avec Google')));
+    } else {
+      put(body,
+        h('div', { class: 'cloud-box' },
+          h('div', { class: 'cb-email' }, st.email || st.name),
+          h('div', { class: 'cb-st' }, st.label || (st.status === 'syncing' ? 'Synchronisation en cours…' : 'Synchronisé ✓')),
+          h('div', { class: 'cb-acts' },
+            h('button', { class: 'btn sm pri', onclick: () => window.FB_SYNC && window.FB_SYNC.syncNow() }, 'Synchroniser maintenant'),
+            h('button', { class: 'btn sm bad', onclick: async () => {
+              if (!await confirmBox('Se déconnecter ?', 'Vos enquêtes déjà chargées restent sur cet appareil, mais la synchronisation automatique sera arrêtée.', 'Déconnecter', 'bad')) return;
+              await window.FB_SYNC.signOut();
+              draw();
+              renderHome();
+            } }, 'Se déconnecter'))),
+        h('div', { class: 'hint' }, 'Toute modification (croix, surlignages, notes, indices, nouvelles enquêtes HTML/JSON/PDF) est envoyée automatiquement sur votre compte.'));
+    }
+  }
+  draw();
+  if (window.FB_SYNC) unsub = window.FB_SYNC.subscribe(() => draw());
+  m = openModal('Synchro cloud', body, [{ label: 'Fermer', cls: 'pri', value: 1 }], { onclose: () => { unsub && unsub(); } });
+}
+const EXT_VER = '1.0.8';
+function hasScannerExt() {
+  return document.documentElement.dataset.enqueteScanner === '1';
+}
+function scannerExtVer() {
+  return document.documentElement.dataset.enqueteScannerVer || '';
+}
+function isScannerOutdated() {
+  if (!hasScannerExt()) return false;
+  const v = scannerExtVer();
+  return !v || v !== EXT_VER;
+}
+async function downloadScannerZip() {
+  try {
+    toast('Préparation du fichier ZIP…', 3000);
+    const r = await fetch('/api/extension.zip', { cache: 'no-store' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const blob = await r.blob();
+    const u = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = u;
+    a.download = `scanner-enquetes-extension-v${EXT_VER}.zip`;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(u); a.remove(); }, 2000);
+  } catch (err) {
+    console.error(err);
+    toast('Téléchargement impossible : réessayez hors aperçu');
+  }
+}
+function openInstallScannerModal() {
+  const instVer = scannerExtVer();
+  const isUpdate = hasScannerExt();
+  const body = h('div', {},
+    isUpdate
+      ? h('div', { class: isScannerOutdated() ? 'warn' : 'note', style: 'margin:0 0 10px' },
+          instVer
+            ? `Version détectée dans Chrome : v${instVer}${instVer !== EXT_VER ? ` (nouvelle version disponible : v${EXT_VER})` : ' (à jour ✓)'}.`
+            : `Une ancienne version est installée dans Chrome (nouvelle version disponible : v${EXT_VER}).`,
+          h('br'),
+          h('small', {}, 'Dans chrome://extensions, le bouton « Recharger » ne relit que votre dossier local : téléchargez d’abord le nouveau .zip ci-dessous.'))
+      : h('p', { style: 'margin:0 0 10px' }, 'Pour scanner directement une enquête depuis leclubdesenqueteurs.com (sans terminal ni Python), installez la mini-extension Chrome :'),
+    h('div', { class: 'cloud-box', style: 'font-size:13px;line-height:1.5' },
+      h('div', {}, h('b', {}, '1. '), `Téléchargez et décompressez le fichier ZIP (v${EXT_VER}) ci-dessous`, isUpdate ? ' en remplaçant les fichiers de votre ancien dossier (ou dans un nouveau dossier).' : '.'),
+      h('div', {}, h('b', {}, '2. '), 'Ouvrez ', h('code', {}, 'chrome://extensions'), ' dans Chrome et vérifiez que le ', h('b', {}, 'Mode développeur'), ' (en haut à droite) est activé.'),
+      h('div', {}, h('b', {}, '3. '), isUpdate ? 'Cliquez sur 🔄 Recharger sur « Scanner Enquêtes » (ou chargez le nouveau dossier décompressé).' : 'Cliquez sur « Charger l’extension non empaquetée » et choisissez le dossier décompressé.'),
+      h('div', {}, h('b', {}, '4. '), 'Actualisez cette page : « Scanner une enquête » utilisera la nouvelle version !')),
+    h('div', { style: 'display:flex;flex-direction:column;gap:8px;margin-top:10px' },
+      h('button', { class: 'btn pri', style: 'width:100%', onclick: downloadScannerZip }, `Télécharger l’extension Chrome v${EXT_VER} (.zip)`),
+      h('a', { class: 'btn', href: 'https://leclubdesenqueteurs.com/n', target: '_blank', rel: 'noopener noreferrer', style: 'display:flex;align-items:center;justify-content:center;text-decoration:none' }, 'Ouvrir leclubdesenqueteurs.com ↗')));
+  openModal('Scanner Chrome', body, [{ label: 'Fermer', value: 0 }]);
+}
+function openAddChoiceModal() {
+  try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) { }
+  const extOk = hasScannerExt();
+  const outdated = isScannerOutdated();
+  let modal = null;
+  const body = h('div', { class: 'add-choices' },
+    h('button', {
+      class: 'add-ch',
+      onclick: () => { modal && modal.close(0); $('#file').click(); }
+    },
+      h('div', { class: 'add-ch-ic' }, ic('upload', 24)),
+      h('div', { class: 'add-ch-tx' },
+        h('b', {}, 'Importer une enquête'),
+        h('small', {}, 'Ouvrir un fichier PDF, JSON ou HTML déjà prêt (avec ou sans images)'))),
+    h('button', {
+      class: 'add-ch scan',
+      onclick: () => {
+        modal && modal.close(0);
+        if (hasScannerExt()) {
+          window.postMessage({ type: 'ENQUETE_SCANNER_OPEN_SITE' }, '*');
+          toast('Ouverture de leclubdesenqueteurs.com…', 3000);
+        } else {
+          openInstallScannerModal();
+        }
+      }
+    },
+      h('div', { class: 'add-ch-ic' }, ic('scan', 24)),
+      h('div', { class: 'add-ch-tx' },
+        h('b', {}, 'Scanner une enquête',
+          extOk ? h('span', { class: 'add-ch-badge' + (outdated ? ' warn' : '') }, outdated ? `Mise à jour v${EXT_VER}` : `Prêt v${EXT_VER} ✓`) : null),
+        h('small', {}, extOk
+          ? 'Ouvrir leclubdesenqueteurs.com et extraire l’enquête directement'
+          : 'Installer l’extension Chrome gratuite (zéro terminal, zéro Python)'))),
+    extOk ? h('button', {
+      class: 'btn' + (outdated ? ' pri' : ''),
+      style: 'width:100%;margin-top:2px',
+      onclick: () => { modal && modal.close(0); openInstallScannerModal(); }
+    }, outdated ? `Télécharger la nouvelle extension v${EXT_VER} (.zip)` : `Télécharger / mettre à jour l’extension v${EXT_VER} (.zip)`) : null);
+  modal = openModal('Ajouter une enquête', body, [{ label: 'Annuler', value: 0 }]);
+}
+function renderHome() {
+  const home = $('#home'); home.innerHTML = '';
+  const last = [...S.books].sort((a, b) => (b.lastOpened || 0) - (a.lastOpened || 0))[0];
+  const so = S.settings.sort || DEF.sort;
+  const flt = S.settings.filter || 'all';
+  const chip = (k, label) => h('button', { class: 'chip' + (so.k === k ? ' on' : ''), onclick: () => { S.settings.sort = { k, dir: so.k === k ? (so.dir === 'asc' ? 'desc' : 'asc') : 'asc' }; saveSettings(); renderHome(); } }, label, so.k === k ? h('span', { class: 'arr' }, so.dir === 'asc' ? ' ↑' : ' ↓') : null);
+  const fchip = (k, label) => {
+    const cnt = k === 'all' ? S.books.length : S.books.filter(b => b.status === k).length;
+    return h('button', { class: 'chip' + (flt === k ? ' on' : ''), onclick: () => { S.settings.filter = k; saveSettings(); renderHome(); } }, label + (cnt ? ` (${cnt})` : ''));
+  };
+  const list = sortedBooks();
+  const grid = h('div', { class: 'grid' },
+    flt === 'all' ? h('div', { class: 'tile add', onclick: openAddChoiceModal },
+      h('div', { class: 'add-in' }, h('div', { class: 'plus' }, '+'), h('span', {}, 'Ouvrir un nouveau dossier'))) : null,
+    list.map(b => {
+      const sp = suspectProgress(b);
+      const subTxt = b.status === 'done' && b.culprit
+        ? ('Coupable : ' + b.culprit + (b.culpritId ? ' · ' + b.culpritId : ''))
+        : sp
+          ? (`${{ new: 'Pas commencée', doing: 'En cours', done: 'Terminée' }[b.status]} · ${sp.pct}%`)
+          : ({ new: 'Pas commencée', doing: 'En cours', done: 'Terminée' }[b.status]);
+      return h('div', { class: 'tile', onclick: () => openBook(b.id) },
+        b.cover ? h('img', { src: b.cover, alt: '' }) : null,
+        b.addedAt ? h('div', { class: 'dt' }, monthYear(b.addedAt)) : null,
+        h('div', { class: 'more', onclick: e => { e.stopPropagation(); bookMenu(b); } }, ic('more', 18)),
+        h('div', { class: 'cap' }, h('div', { class: 't' }, h('b', {}, b.title), h('small', {}, subTxt)), statusIcon(b.status)),
+        sp ? h('div', { class: 'pbar' + (b.status === 'done' ? ' done' : '') }, h('i', { style: `width:${sp.pct}%` })) : null);
+    }),
+    flt === 'all' ? pendTiles() : null,
+    !S.books.length ? h('div', { class: 'empty' }, 'Aucun dossier pour l’instant. Touchez « + » pour ouvrir le PDF d’une enquête.')
+      : !list.length ? h('div', { class: 'empty' }, 'Aucune enquête dans ce filtre. ', h('button', { class: 'btn sm', style: 'margin-left:6px', onclick: () => { S.settings.filter = 'all'; saveSettings(); renderHome(); } }, 'Tout afficher')) : null);
+  const cbtn = h('button', { id: 'cloudbtn', onclick: openCloudSyncModal });
+  applyCloudBtnUi(cbtn);
+  home.append(...[h('div', { class: 'top' },
+    h('div', { class: 'top-txt' }, h('h1', {}, S.firstRun ? `Bienvenue ${welcomeName()} 🔎` : `Bon retour ${welcomeName()} 🕵️`), (S.settings.welcome.sub || '').trim() ? h('p', { class: 'sub' }, S.settings.welcome.sub.trim()) : null),
+    cbtn),
+    ...homeBanners(),
+    S.books.length > 1 ? h('div', { class: 'sortbar' }, h('span', {}, 'Trier :'), chip('name', 'Nom'), chip('import', 'Import'), chip('state', 'État')) : null,
+    S.books.length > 0 ? h('div', { class: 'filterbar' }, fchip('all', 'Toutes'), fchip('new', 'À faire'), fchip('doing', 'En cours'), fchip('done', 'Terminées')) : null,
+    grid,
+    h('div', { class: 'bbar' },
+      h('button', { class: 'nb on' }, ic('home'), h('span', {}, 'Accueil')),
+      h('button', { class: 'nb', onclick: () => last ? openBook(last.id) : toast('Aucune enquête à reprendre') }, ic('play'), h('span', {}, last ? 'Reprendre : ' + last.title : 'Reprendre')),
+      h('button', { class: 'nb', onclick: openSettings }, ic('gear'), h('span', {}, 'Paramètres')))].filter(Boolean));
+}
+function bookMenu(b) {
+  const m = openModal(b.title, h('div', {}), [
+    { label: 'Renommer', fn: async () => { const i = h('input', { type: 'text', value: b.title }); const r = await openModal('Renommer', i, [{ label: 'Annuler', value: false }, { label: 'OK', value: true, cls: 'pri' }]).promise; if (r && i.value.trim()) { b.title = i.value.trim(); b.updatedAt = b.updatedMs = Date.now(); await dbPut('books', JSON.parse(JSON.stringify(b))); window.FB_SYNC && window.FB_SYNC.pushBookDebounced(b); renderHome(); } } },
+    { label: 'Recommencer', fn: async () => { if (await confirmBox('Recommencer ?', 'Surlignages, croix et avancement de cette enquête seront effacés (les indices détectés sont conservés).', 'Recommencer', 'bad')) { resetBook(b); b.updatedAt = b.updatedMs = Date.now(); await dbPut('books', JSON.parse(JSON.stringify(b))); window.FB_SYNC && window.FB_SYNC.pushBookDebounced(b); renderHome(); } } },
+    { label: 'Supprimer', cls: 'bad', fn: async () => { if (await confirmBox('Supprimer ?', 'Le dossier et la progression seront supprimés de cet appareil (et du cloud s’il est connecté).', 'Supprimer', 'bad')) { await dbDel('books', b.id); await dbDel('files', b.id); S.books = S.books.filter(x => x.id !== b.id); window.FB_SYNC && window.FB_SYNC.deleteBook(b.id); renderHome(); } } }]);
+}
+function normNotes(b) {
+  if (typeof b.notes === 'string') b.notes = b.notes.trim() ? [{ id: uid(), text: b.notes }] : []; if (!Array.isArray(b.notes)) b.notes = [];
+  b.pinNote = null; b.notes = b.notes.filter(n => n && typeof n.text === 'string'); if (!Array.isArray(b.disabled)) b.disabled = [];
+}
+function resetBook(b) { b.ann = []; b.clueIdx = 0; b.status = 'new'; b.culprit = ''; b.culpritId = ''; b.draftAttempt = null; b.pos = null; b.attempts = []; b.hideHl = false; }
+
+function readAsDataUrl(file) {
+  return new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = () => rej(fr.error); fr.readAsDataURL(file); });
+}
+const normAssetKey = p => String(p || '').replace(/\\/g, '/').replace(/^\.\//, '').trim();
+const baseName = p => normAssetKey(p).split('/').pop().toLowerCase();
+function dynAssetUrl(dyn, rel) {
+  if (!rel) return '';
+  if (/^data:|^blob:|^https?:/i.test(rel)) return rel;
+  const a = (dyn && dyn.assets) || {};
+  const k = normAssetKey(rel);
+  if (a[k]) return a[k];
+  const bn = baseName(k);
+  if (a[bn]) return a[bn];
+  for (const [ak, av] of Object.entries(a)) if (baseName(ak) === bn) return av;
+  return '';
+}
+function collectNeededAssets(dyn) {
+  const need = new Set();
+  (dyn.suspects || []).forEach(s => {
+    if (s.img && !/^data:/i.test(s.img)) need.add(normAssetKey(s.img));
+    (s.badges || []).forEach(bg => { if (bg && !/^data:/i.test(bg)) need.add(normAssetKey(bg)); });
+    (s.badgeGroups || []).forEach(grp => (grp || []).forEach(bg => { if (bg && !/^data:/i.test(bg)) need.add(normAssetKey(bg)); }));
+  });
+  (dyn.indices || []).forEach(ind => {
+    if (ind.visuel && !/^data:/i.test(ind.visuel)) need.add(normAssetKey(ind.visuel));
+    (ind.images || []).forEach(im => { if (im && im.fichier && !/^data:/i.test(im.fichier)) need.add(normAssetKey(im.fichier)); });
+    const cdp = ind.coup_de_pouce;
+    if (cdp) {
+      if (cdp.visuel && !/^data:/i.test(cdp.visuel)) need.add(normAssetKey(cdp.visuel));
+      (cdp.images || []).forEach(im => { if (im && im.fichier && !/^data:/i.test(im.fichier)) need.add(normAssetKey(im.fichier)); });
+    }
+  });
+  return [...need];
+}
+function dynMissingAssets(dyn) {
+  if (!dyn) return [];
+  return collectNeededAssets(dyn).filter(k => !dynAssetUrl(dyn, k));
+}
+async function buildAssetMap(imgFiles) {
+  const map = {};
+  for (const f of imgFiles) {
+    try {
+      const url = await readAsDataUrl(f);
+      const rel = normAssetKey(f.webkitRelativePath || f.name);
+      map[rel] = url;
+      map[baseName(f.name)] = url;
+    } catch (e) { console.error(e); }
+  }
+  return map;
+}
+function dynPageCount(dyn) {
+  const pgs = new Set();
+  (dyn.suspects || []).forEach(s => { if (s.page_num != null) pgs.add(s.page_num); });
+  return pgs.size > 0 ? pgs.size : 1;
+}
+function hasDynLineBreaks(dyn) {
+  if (!dyn) return false;
+  if (dyn.meta && dyn.meta.retours_ligne === true) return true;
+  if (dyn.meta && dyn.meta.retours_ligne === false) return false;
+  return (dyn.suspects || []).some((s, k) => k > 0 && !!s.nouvelle_ligne);
+}
+function dynHasImages(dyn) {
+  if (!dyn) return false;
+  if (dyn.meta && dyn.meta.avec_images) return true;
+  return (dyn.suspects || []).some(s => !!s.img);
+}
+function dynOrderMatters(b, dyn) {
+  if (b && typeof b.orderMatters === 'boolean') return b.orderMatters;
+  if (!dyn) return false;
+  if (dyn.meta && dyn.meta.ordre_compte != null) return !!dyn.meta.ordre_compte;
+  if (hasDynLineBreaks(dyn)) return true;
+  return (dyn.suspects || []).some(s => s.ordre_page != null);
+}
+async function askDynOrderMatters(b, dyn) {
+  if (!b || b.kind !== 'dynamic') return;
+  const guess = dynOrderMatters(null, dyn);
+  const body = h('div', {},
+    h('p', { style: 'margin:0 0 10px' }, 'Dans cette enquête, l’ordre des suspects est-il important (ex. : un indice parle de la ligne, du voisin ou de l’ordre de lecture) ?'),
+    h('div', { class: 'note', style: 'font-size:13px' },
+      h('div', {}, h('b', {}, 'Oui : '), 'quand vous masquez les suspects marqués, chacun garde sa place (laisse des espaces vides).'),
+      h('div', { style: 'margin-top:4px' }, h('b', {}, 'Non : '), 'les suspects restants se rapprochent et se collent sans laisser de trou.')));
+  const ans = await openModal('Ordre des suspects', body, [
+    { label: 'Non, les rapprocher', cls: !guess ? 'pri' : '', value: false },
+    { label: 'Oui, garder l’ordre', cls: guess ? 'pri' : '', value: true }
+  ], { noclose: true }).promise;
+  if (typeof ans === 'boolean') {
+    b.orderMatters = ans;
+    V.setDynOrderMatters && V.setDynOrderMatters(ans);
+    await doSave(true);
+  }
+}
+function dynCluesFromIndices(indices, dyn) {
+  return (indices || []).map((ind, i) => {
+    const rawVis = ind.visuel || null;
+    const visResolved = rawVis ? dynAssetUrl(dyn, rawVis) : '';
+    const items = (ind.images || []).map(im => ({
+      fichier: im.fichier || '',
+      src: im.src || dynAssetUrl(dyn, im.fichier) || '',
+      label: im.label || '',
+      actif: !!im.actif
+    })).filter(im => im.label || im.src || im.fichier);
+    const cdpRaw = ind.coup_de_pouce;
+    const cdp = cdpRaw ? {
+      texte: (cdpRaw.texte || '').trim(),
+      visuel: cdpRaw.visuel || null,
+      img: cdpRaw.visuel ? dynAssetUrl(dyn, cdpRaw.visuel) : '',
+      images: (cdpRaw.images || []).map(im => ({
+        fichier: im.fichier || '',
+        src: im.src || dynAssetUrl(dyn, im.fichier) || '',
+        label: im.label || '',
+        actif: !!im.actif
+      })).filter(im => im.label || im.src || im.fichier)
+    } : null;
+    return {
+      id: uid(),
+      origId: ind.id != null ? ind.id : (i + 1),
+      titre: ind.titre || `INDICE ${i + 1}`,
+      text: (ind.texte || '').trim(),
+      color: PALETTE[i % PALETTE.length],
+      hl: [],
+      note: Array.isArray(ind.notes) && ind.notes.length ? ind.notes.join('\n') : '',
+      done: false,
+      visuel: rawVis,
+      img: visResolved || undefined,
+      imgOn: false,
+      imgReplace: false,
+      items,
+      cdp
+    };
+  });
+}
+function inferDynSchema(dyn) {
+  const m = (dyn && dyn.meta) || {};
+  if (Array.isArray(m.reponse_champs) && m.reponse_champs.length) {
+    const fields = m.reponse_champs.map(x => String(x || '').trim()).filter(Boolean);
+    if (fields.length) return { fields, label1: fields[0], label2: fields[1] || '' };
+  }
+  const s0 = (dyn.suspects || [])[0] || {};
+  const hasCode = s0.code != null;
+  const hasPages = !!m.avec_pages || s0.page_num != null;
+  const l2 = hasCode ? 'Code d’accès' : hasPages ? 'Numéro de page' : 'Numéro de fiche';
+  return { fields: ['Prénom', l2], label1: 'Prénom', label2: l2 };
+}
+function loadImgEl(src) {
+  return new Promise(res => {
+    if (!src) return res(null);
+    const im = new Image();
+    im.onload = () => res(im);
+    im.onerror = () => res(null);
+    im.src = src;
+  });
+}
+async function makeDynCover(title, dyn) {
+  const sups = (dyn && dyn.suspects) || [];
+  if (!sups.length && dyn && dyn.meta && dyn.meta.cover) return dyn.meta.cover;
+  const c = document.createElement('canvas'); c.width = 420; c.height = 560;
+  const ctx = c.getContext('2d');
+  const sample = sups.slice(0, 4);
+  const hasAnyPhoto = sample.some(s => !!dynAssetUrl(dyn, s.img));
+  const hasRichCards = sample.some(s => !!(s.atelier || s.poste || s.code || (s.badges && s.badges.length) || (s.badgeGroups && s.badgeGroups.length)));
+
+  if (sample.length >= 1 && (hasAnyPhoto || hasRichCards)) {
+    const gr = ctx.createLinearGradient(0, 0, 420, 560);
+    gr.addColorStop(0, '#5a3b21'); gr.addColorStop(1, '#26170b');
+    ctx.fillStyle = gr; ctx.fillRect(0, 0, 420, 560);
+    ctx.strokeStyle = '#8b6136'; ctx.lineWidth = 6; ctx.strokeRect(8, 8, 404, 544);
+    const cols = 2, cw = 180, ch = 240, gap = 14, sx0 = 23, sy0 = 22;
+    const loadedImgs = await Promise.all(sample.map(s => loadImgEl(dynAssetUrl(dyn, s.img))));
+    sample.forEach((s, i) => {
+      const col = i % cols, row = Math.floor(i / cols);
+      const x = sx0 + col * (cw + gap), y = sy0 + row * (ch + gap);
+      ctx.fillStyle = '#e5d4b3'; ctx.strokeStyle = '#b99c6b'; ctx.lineWidth = 2;
+      ctx.fillRect(x, y, cw, ch); ctx.strokeRect(x, y, cw, ch);
+      ctx.fillStyle = '#b91c1c'; ctx.beginPath(); ctx.arc(x + cw / 2, y + 8, 4, 0, Math.PI * 2); ctx.fill();
+      const im = loadedImgs[i];
+      if (im) {
+        ctx.fillStyle = '#fff'; ctx.fillRect(x + 12, y + 18, cw - 24, 146);
+        ctx.save(); ctx.beginPath(); ctx.rect(x + 12, y + 18, cw - 24, 146); ctx.clip();
+        const scale = Math.max((cw - 24) / im.width, 146 / im.height);
+        const dw = im.width * scale, dh = im.height * scale;
+        ctx.drawImage(im, x + 12 + (cw - 24 - dw) / 2, y + 18 + (146 - dh) / 2, dw, dh);
+        ctx.restore();
+      }
+      ctx.fillStyle = '#2b1a0e'; ctx.font = 'bold 17px Georgia, serif'; ctx.textAlign = 'center';
+      ctx.fillText(String(s.nom || '?').slice(0, 14), x + cw / 2, im ? y + 190 : y + 106);
+      const subTxt = s.atelier || s.poste || '';
+      if (subTxt) {
+        ctx.fillStyle = '#9e2327'; ctx.fillRect(x + 14, im ? y + 202 : y + 126, cw - 28, 22);
+        ctx.fillStyle = '#fff'; ctx.font = 'bold 11px sans-serif';
+        ctx.fillText(String(subTxt).slice(0, 18), x + cw / 2, (im ? y + 202 : y + 126) + 15);
+      } else if (s.code) {
+        ctx.fillStyle = '#3a2a1d'; ctx.font = 'bold 12px monospace';
+        ctx.fillText(String(s.code).slice(0, 16), x + cw / 2, im ? y + 216 : y + 146);
+      }
+    });
+    const ov = ctx.createLinearGradient(0, 360, 0, 560);
+    ov.addColorStop(0, 'rgba(12,10,8,0)');
+    ov.addColorStop(0.65, 'rgba(12,10,8,0.55)');
+    ov.addColorStop(1, 'rgba(10,8,6,0.82)');
+    ctx.fillStyle = ov; ctx.fillRect(0, 360, 420, 200);
+    return c.toDataURL('image/jpeg', 0.85);
+  }
+
+  if (sups.length >= 1) {
+    const bg = ctx.createLinearGradient(0, 0, 420, 560);
+    bg.addColorStop(0, '#4a301a'); bg.addColorStop(1, '#24160b');
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, 420, 560);
+    const pg = ctx.createLinearGradient(20, 20, 400, 540);
+    pg.addColorStop(0, '#f5e7c8'); pg.addColorStop(0.55, '#ebd6aa'); pg.addColorStop(1, '#dfc48e');
+    ctx.fillStyle = pg; ctx.strokeStyle = '#bfa16c'; ctx.lineWidth = 3;
+    ctx.fillRect(18, 18, 384, 524); ctx.strokeRect(18, 18, 384, 524);
+
+    ctx.strokeStyle = 'rgba(140,98,42,0.28)'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(210, 42); ctx.lineTo(210, 420); ctx.stroke();
+
+    const names = sups.slice(0, 14).map(s => String(s.nom || s.champ_1 || s.id || '?').trim()).filter(Boolean);
+    const rows = Math.ceil(names.length / 2);
+    const startY = 74, endY = 408;
+    const stepY = rows > 1 ? Math.min(48, (endY - startY) / (rows - 1)) : 0;
+    ctx.fillStyle = '#24170c';
+    ctx.font = '600 22px Georgia, "Times New Roman", serif';
+    ctx.textAlign = 'center';
+    names.forEach((nm, idx) => {
+      const col = idx % 2, row = Math.floor(idx / 2);
+      const x = col === 0 ? 114 : 306;
+      const y = startY + row * stepY;
+      let txt = nm;
+      while (txt.length > 3 && ctx.measureText(txt).width > 164) txt = txt.slice(0, -1);
+      if (txt !== nm) txt = txt.slice(0, -1) + '…';
+      ctx.fillText(txt, x, y);
+    });
+    const ov = ctx.createLinearGradient(0, 380, 0, 560);
+    ov.addColorStop(0, 'rgba(12,10,8,0)');
+    ov.addColorStop(0.65, 'rgba(12,10,8,0.52)');
+    ov.addColorStop(1, 'rgba(10,8,6,0.84)');
+    ctx.fillStyle = ov; ctx.fillRect(0, 380, 420, 180);
+    return c.toDataURL('image/jpeg', 0.85);
+  }
+
+  const gr = ctx.createLinearGradient(0, 0, 420, 560);
+  gr.addColorStop(0, '#2a2218'); gr.addColorStop(1, '#14161c');
+  ctx.fillStyle = gr; ctx.fillRect(0, 0, 420, 560);
+  ctx.strokeStyle = '#f5c542'; ctx.lineWidth = 4; ctx.strokeRect(20, 20, 380, 520);
+  ctx.fillStyle = '#f5c542'; ctx.font = 'bold 20px system-ui'; ctx.textAlign = 'center';
+  ctx.fillText('ENQUÊTE DYNAMIQUE', 210, 96);
+  const tot = (dyn.meta && dyn.meta.nb_attendu) || sups.length;
+  ctx.fillStyle = '#9aa0b3'; ctx.font = '600 20px system-ui';
+  ctx.fillText(`${tot} suspects · ${((dyn && dyn.indices) || []).length} indices`, 210, 280);
+  return c.toDataURL('image/jpeg', 0.84);
+}
+function parseVerificationHtml(html, fileName) {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const h1 = doc.querySelector('h1');
+  const rawTitle = h1 ? h1.textContent.replace(/^[\s🕵️🔎]+/, '').trim() : (doc.title || '').replace(/^Vérification\s*[—-]\s*/i, '').trim();
+  const title = rawTitle || cleanTitle(fileName);
+  const suspects = [];
+  const blocks = [...doc.querySelectorAll('.page-bloc')];
+  const containers = blocks.length ? blocks : [doc.body];
+  let avecPages = blocks.length > 0;
+  let avecImages = false;
+  let hasLineBreaks = false;
+  containers.forEach((blk, bIdx) => {
+    const h3 = blk.querySelector('h3');
+    let pageNum = bIdx + 1;
+    if (h3) {
+      const m = h3.textContent.match(/(\d+)/);
+      if (m) pageNum = parseInt(m[1], 10);
+      avecPages = true;
+    }
+    const chipsBox = blk.querySelector('.chips');
+    if (chipsBox) {
+      hasLineBreaks = true;
+      let brNext = true, ord = 0;
+      for (const ch of chipsBox.children) {
+        if (ch.classList.contains('br')) { brNext = true; continue; }
+        if (!ch.classList.contains('chip')) continue;
+        ord++;
+        const posEl = ch.querySelector('.pos');
+        const posVal = posEl ? parseInt(posEl.textContent, 10) : ord;
+        const clone = ch.cloneNode(true);
+        const cp = clone.querySelector('.pos'); if (cp) cp.remove();
+        suspects.push({
+          id: ch.id || `p${pageNum}_${ord}`,
+          page_num: avecPages ? pageNum : undefined,
+          ordre_page: isNaN(posVal) ? ord : posVal,
+          nouvelle_ligne: brNext,
+          nom: clone.textContent.trim()
+        });
+        brNext = false;
+      }
+      return;
+    }
+    blk.querySelectorAll('.card').forEach((card, cIdx) => {
+      const photo = card.querySelector('img.photo');
+      if (photo && photo.getAttribute('src')) avecImages = true;
+      const sidEl = card.querySelector('.card-id');
+      const sid = card.id || (sidEl ? sidEl.textContent.trim() : '') || (suspects.length + 1);
+      const nom = (card.querySelector('.nom') && card.querySelector('.nom').textContent.trim()) || '';
+      const atelier = (card.querySelector('.atelier') && card.querySelector('.atelier').textContent.trim()) || '';
+      const extras = [...card.querySelectorAll('.info, .code')].map(el => el.textContent.trim()).filter(Boolean);
+      const badges = [...card.querySelectorAll('.badges img')].map(im => im.getAttribute('src')).filter(Boolean);
+      const rec = { id: sid, nom };
+      if (avecPages) { rec.page_num = pageNum; rec.ordre_page = cIdx + 1; }
+      if (atelier) rec.atelier = atelier;
+      extras.forEach((t, k) => {
+        if (/^code\s*:/i.test(t)) rec.code = t.replace(/^code\s*:\s*/i, '').trim();
+        else if (/^anciennet[eé]\s*:/i.test(t)) { const m = t.match(/\d+/); rec.anciennete = m ? parseInt(m[0], 10) : t; }
+        else if (k === 0 && !rec.poste) rec.poste = t;
+        else rec['info_' + (k + 1)] = t;
+      });
+      if (badges.length) rec.badges = badges;
+      if (photo && photo.getAttribute('src')) rec.img = photo.getAttribute('src');
+      suspects.push(rec);
+    });
+  });
+  const indices = [...doc.querySelectorAll('.indices .indice')].map((el, idx) => {
+    const tit = (el.querySelector('h4') && el.querySelector('h4').textContent.trim()) || `INDICE ${idx + 1}`;
+    const paras = [...el.querySelectorAll(':scope > p:not(.note)')].map(p => p.textContent.trim()).filter(Boolean);
+    const notes = [...el.querySelectorAll(':scope > p.note')].map(p => p.textContent.trim()).filter(Boolean);
+    const visImg = el.querySelector(':scope > .visuel-complet img');
+    const items = [...el.querySelectorAll(':scope > .ims .im, :scope > .detail-ims .ims .im')].map(imEl => {
+      const im = imEl.querySelector('img');
+      return { src: im ? im.getAttribute('src') : '', label: imEl.textContent.trim(), actif: imEl.classList.contains('actif') };
+    });
+    const cdpEl = el.querySelector('.coup-de-pouce');
+    let coup_de_pouce = null;
+    if (cdpEl) {
+      const cp = [...cdpEl.querySelectorAll(':scope > p')].map(p => p.textContent.trim()).filter(Boolean);
+      const cvis = cdpEl.querySelector('.visuel-complet img');
+      const cims = [...cdpEl.querySelectorAll('.cdp-im')].map(imEl => {
+        const im = imEl.querySelector('img');
+        return { src: im ? im.getAttribute('src') : '', label: imEl.textContent.trim(), actif: imEl.classList.contains('actif') };
+      });
+      coup_de_pouce = { texte: cp.join('\n'), visuel: cvis ? cvis.getAttribute('src') : null, images: cims };
+    }
+    return { id: idx + 1, titre: tit, texte: paras.join('\n'), notes, visuel: visImg ? visImg.getAttribute('src') : null, images: items, coup_de_pouce };
+  });
+  if (!suspects.length && !indices.length) throw new Error('HTML non reconnu');
+  const h2 = doc.querySelector('h2');
+  const mTot = h2 && h2.textContent.match(/\((\d+)\)/);
+  let extraMeta = {};
+  try {
+    const mEl = doc.querySelector('meta[name="eq-meta"]');
+    if (mEl && mEl.getAttribute('content')) extraMeta = JSON.parse(mEl.getAttribute('content')) || {};
+  } catch (_) { }
+  return {
+    meta: {
+      titre: extraMeta.titre || title,
+      nb_attendu: extraMeta.nb_attendu || (mTot ? parseInt(mTot[1], 10) : suspects.length),
+      nb_extrait: suspects.length,
+      avec_images: extraMeta.avec_images != null ? !!extraMeta.avec_images : avecImages,
+      avec_pages: extraMeta.avec_pages != null ? !!extraMeta.avec_pages : avecPages,
+      retours_ligne: extraMeta.retours_ligne != null ? !!extraMeta.retours_ligne : hasLineBreaks,
+      ordre_compte: extraMeta.ordre_compte != null ? !!extraMeta.ordre_compte : undefined,
+      reponse_champs: Array.isArray(extraMeta.reponse_champs) ? extraMeta.reponse_champs : undefined,
+      url_reponse: extraMeta.url_reponse || '',
+      cover: extraMeta.cover || ''
+    },
+    indices, suspects, assets: {}
+  };
+}
+async function attachDynImages(fileList) {
+  const imgs = [...fileList].filter(f => /\.(png|jpe?g|webp|svg|gif)$/i.test(f.name) || (f.type && f.type.startsWith('image/')));
+  if (!imgs.length) return toast('Aucune image trouvée dans la sélection');
+  if (!S.cur || S.cur.kind !== 'dynamic' || !S.dyn) return;
+  toast(`Import de ${imgs.length} image(s)…`, 6000);
+  const newMap = await buildAssetMap(imgs);
+  S.dyn.assets = Object.assign(S.dyn.assets || {}, newMap);
+  let matched = 0;
+  for (const k of collectNeededAssets(S.dyn)) if (dynAssetUrl(S.dyn, k)) matched++;
+  // Met à jour les images d'indices + coups de pouce si présentes
+  S.cur.clues.forEach(c => {
+    if (c.visuel) { const u = dynAssetUrl(S.dyn, c.visuel); if (u) c.img = u; }
+    (c.items || []).forEach(it => { if (it.fichier) { const u = dynAssetUrl(S.dyn, it.fichier); if (u) it.src = u; } });
+    if (c.cdp) {
+      if (c.cdp.visuel) { const u = dynAssetUrl(S.dyn, c.cdp.visuel); if (u) c.cdp.img = u; }
+      (c.cdp.images || []).forEach(it => { if (it.fichier) { const u = dynAssetUrl(S.dyn, it.fichier); if (u) it.src = u; } });
+    }
+  });
+  const cov = await makeDynCover(S.cur.title, S.dyn);
+  if (cov) S.cur.cover = cov;
+  await dbPut('files', JSON.parse(JSON.stringify(S.dyn)), S.cur.id);
+  await doSave(true);
+  window.FB_SYNC && window.FB_SYNC.pushBookAndFile(S.cur, true);
+  V.savePos();
+  await V.loadDynamic(S.cur, S.dyn);
+  setClue(S.cur.clueIdx || 0, true);
+  toast(`${imgs.length} image(s) chargée(s) (${matched} ressource(s) reliée(s)) ✓`, 3200);
+}
+function openDynAssetsModal() {
+  const miss = dynMissingAssets(S.dyn);
+  openModal('Associer des images', h('div', {},
+    h('p', { style: 'margin:0 0 8px' }, miss.length
+      ? `${miss.length} image(s) référencée(s) par le JSON ne sont pas encore chargées (portraits, badges ou indices).`
+      : 'Toutes les images référencées sont déjà chargées. Vous pouvez en ajouter ou remplacer si besoin.'),
+    h('p', { class: 'hint' }, 'Choisissez soit plusieurs fichiers image d’un coup, soit tout le dossier extrait (avec images_suspects, images_badges, images_indices).')),
+    [
+      { label: 'Annuler', value: 0 },
+      { label: 'Choisir des fichiers', fn: () => { $('#dynassets').click(); } },
+      { label: 'Choisir un dossier', cls: 'pri', fn: () => { $('#dynfolder').click(); } }
+    ]);
+}
+
+const foldMatch = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+const SOLVING_BOOKS = new Map();
+const SOLVE_LISTENERS = new Set();
+function notifySolveChange(bookId) {
+  for (const fn of SOLVE_LISTENERS) { try { fn(bookId); } catch (_) { } }
+}
+async function shrinkDataUrlForAi(url, maxDim = 960, quality = 0.82, maxBytes = 240000) {
+  if (typeof url !== 'string' || !url.startsWith('data:image/')) return '';
+  const isRaster = /^data:image\/(jpeg|jpg|png|webp|gif);/i.test(url);
+  if (isRaster && url.length <= maxBytes) return url;
+  return new Promise(resolve => {
+    const im = new Image();
+    im.onload = () => {
+      try {
+        const w = im.naturalWidth || 1, hgt = im.naturalHeight || 1;
+        const sc = Math.min(1, maxDim / Math.max(w, hgt));
+        const c = document.createElement('canvas');
+        c.width = Math.max(1, Math.round(w * sc));
+        c.height = Math.max(1, Math.round(hgt * sc));
+        const ctx = c.getContext('2d');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, c.width, c.height);
+        ctx.drawImage(im, 0, 0, c.width, c.height);
+        resolve(c.toDataURL('image/jpeg', quality));
+      } catch (_) { resolve(isRaster ? url : ''); }
+    };
+    im.onerror = () => resolve('');
+    im.src = url;
+  });
+}
+async function resolveBookSolution(b) {
+  if (!b) return null;
+  if (S.cur && S.cur.id === b.id && S.dyn && S.dyn._solution) {
+    b._sol = S.dyn._solution;
+    return S.dyn._solution;
+  }
+  if (b._sol) return b._sol;
+  if (b.kind !== 'dynamic') return null;
+  try {
+    const dyn = await dbGet('files', b.id);
+    if (dyn && dyn._solution) {
+      b._sol = dyn._solution;
+      return dyn._solution;
+    }
+  } catch (_) { }
+  return null;
+}
+function solveDynBook(bookId, opts = {}) {
+  const silent = opts.silent !== false;
+  if (SOLVING_BOOKS.has(bookId)) return SOLVING_BOOKS.get(bookId);
+  const p = (async () => {
+    try {
+      const b = S.books.find(x => x.id === bookId);
+      const dyn = (S.cur && S.cur.id === bookId && S.dyn) ? S.dyn : await dbGet('files', bookId);
+      if (!b || !dyn || !Array.isArray(dyn.suspects) || !Array.isArray(dyn.indices) || !dyn.indices.length) return null;
+      const skipKeys = new Set(['id', 'index', 'page', 'page_num', 'ordre_page', 'nouvelle_ligne', 'nom', 'img', 'image_locale', 'badges', 'badgeGroups', 'champs']);
+      const resolveImg = async (ref, maxDim = 960, quality = 0.82, maxBytes = 240000) => {
+        if (!ref) return '';
+        const raw = ref.startsWith('data:') ? ref : (dynAssetUrl(dyn, ref) || '');
+        return raw ? shrinkDataUrlForAi(raw, maxDim, quality, maxBytes) : '';
+      };
+      const indicesPayload = [];
+      for (let i = 0; i < dyn.indices.length; i++) {
+        const ind = dyn.indices[i] || {};
+        const visuelDataUrl = await resolveImg(ind.visuel);
+        const mapItems = async arr => {
+          const out = [];
+          for (const im of (arr || [])) {
+            const label = im.label || '';
+            const srcDataUrl = (!label && (im.src || im.img))
+              ? await resolveImg(im.src || im.img, 180, 0.75, 18000)
+              : '';
+            out.push({ label, actif: !!im.actif, ...(srcDataUrl ? { srcDataUrl } : {}) });
+          }
+          return out;
+        };
+        let cdp = null;
+        if (ind.coup_de_pouce) {
+          cdp = {
+            texte: ind.coup_de_pouce.texte || '',
+            visuelDataUrl: await resolveImg(ind.coup_de_pouce.visuel),
+            images: await mapItems(ind.coup_de_pouce.images)
+          };
+        }
+        indicesPayload.push({
+          titre: ind.titre || `Indice ${i + 1}`,
+          texte: ind.texte || '',
+          notes: Array.isArray(ind.notes) ? ind.notes : [],
+          visuelDataUrl,
+          items: await mapItems(ind.images),
+          cdp
+        });
+      }
+      const portraits = {};
+      const suspectsPayload = [];
+      for (let k = 0; k < dyn.suspects.length; k++) {
+        const s = dyn.suspects[k];
+        const sid = String(s.id != null ? s.id : `${s.page_num || 1}_${k + 1}`);
+        const fields = {};
+        if (s.atelier) fields.atelier = String(s.atelier);
+        if (s.poste) fields.poste = String(s.poste);
+        if (s.anciennete != null) fields.anciennete = String(s.anciennete);
+        if (s.code) fields.code = String(s.code);
+        for (const [k2, v2] of Object.entries(s)) {
+          if (skipKeys.has(k2) || v2 == null || v2 === '' || Array.isArray(v2)) continue;
+          fields[k2] = String(v2);
+        }
+        const badges = [...(s.badges || []), ...((s.badgeGroups || []).flat())]
+          .filter(Boolean)
+          .map(bg => baseName(String(bg)));
+        const imgRef = s.img || s.image_locale || '';
+        let hasImage = false;
+        if (imgRef) {
+          const pUrl = await resolveImg(imgRef, 256, 0.72, 24000);
+          if (pUrl) {
+            portraits[sid] = pUrl;
+            hasImage = true;
+          }
+        }
+        suspectsPayload.push({
+          sid,
+          nom: s.nom || '',
+          page_num: s.page_num != null ? s.page_num : 1,
+          ordre_page: s.ordre_page != null ? s.ordre_page : (k + 1),
+          nouvelle_ligne: !!s.nouvelle_ligne,
+          hasImage,
+          fields,
+          badges
+        });
+      }
+      const resp = await fetch('/api/solve-investigation?async=1', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          titre: b.title || (dyn.meta && dyn.meta.titre) || 'Enquête',
+          reponse_champs: (dyn.meta && dyn.meta.reponse_champs) || suspectSchemaOf(b).fields,
+          indices: indicesPayload,
+          suspects: suspectsPayload,
+          portraits
+        })
+      });
+      let data = await resp.json().catch(() => null);
+      if (resp.ok && data && data.jobId && data.status === 'running') {
+        const jobId = encodeURIComponent(data.jobId);
+        for (let poll = 0; poll < 600; poll++) {
+          await new Promise(r => setTimeout(r, 2000));
+          const sResp = await fetch('/api/solve-status/' + jobId);
+          const sData = await sResp.json().catch(() => null);
+          if (!sResp.ok) {
+            data = sData || { ok: false, error: 'Erreur serveur pendant l’analyse' };
+            break;
+          }
+          if (!sData || sData.status === 'running') continue;
+          data = sData;
+          break;
+        }
+        if (data && data.status === 'running') {
+          data = { ok: false, error: 'L’analyse a pris trop de temps. Réessayez.' };
+        }
+      }
+      if (!data || !data.ok || !data.solution) {
+        if (!silent) toast((data && data.error) || 'Impossible de résoudre cette enquête pour le moment', 3400);
+        return null;
+      }
+      dyn._solution = data.solution;
+      b._sol = data.solution;
+      if (S.cur && S.cur.id === bookId && S.dyn) S.dyn._solution = data.solution;
+      await dbPut('files', JSON.parse(JSON.stringify(dyn)), bookId);
+      await dbPut('books', JSON.parse(JSON.stringify(b)));
+      window.FB_SYNC && window.FB_SYNC.pushBookAndFile(b, true);
+      if (!silent) {
+        toast(data.solution.solved ? 'Analyse terminée ✓ Aides prêtes' : (data.solution.reason || 'Solution incertaine pour le moment'), 3200);
+      }
+      return data.solution;
+    } catch (err) {
+      console.error(err);
+      if (!silent) toast('Erreur réseau lors de l’analyse');
+      return null;
+    } finally {
+      SOLVING_BOOKS.delete(bookId);
+      notifySolveChange(bookId);
+    }
+  })();
+  SOLVING_BOOKS.set(bookId, p);
+  notifySolveChange(bookId);
+  return p;
+}
+
+async function addBooks(files) {
+  const all = [...files];
+  const pdfs = all.filter(f => /\.pdf$/i.test(f.name) || f.type === 'application/pdf');
+  const htmls = all.filter(f => /\.html?$/i.test(f.name) || f.type === 'text/html');
+  const jsons = all.filter(f => /\.json$/i.test(f.name) || f.type === 'application/json');
+  const imgs = all.filter(f => /\.(png|jpe?g|webp|svg|gif)$/i.test(f.name) || (f.type && f.type.startsWith('image/')));
+  const sharedAssets = (jsons.length && imgs.length) ? await buildAssetMap(imgs) : {};
+
+  if (!pdfs.length && !htmls.length && !jsons.length && imgs.length) {
+    toast('Sélectionnez le fichier PDF, JSON ou HTML de l’enquête (avec ou sans ses images)');
+    return;
+  }
+
+  for (const f of pdfs) {
+    try {
+      toast('Chargement de « ' + f.name + ' »…', 8000);
+      const buf = await f.arrayBuffer(); const id = await hashBuf(buf);
+      if (S.books.find(b => b.id === id)) { toast('Cette enquête est déjà dans la bibliothèque'); continue; }
+      const doc = await pdfjsLib.getDocument({ data: buf.slice(0) }).promise;
+      const c = await renderThumb(doc, 1, 420); const cover = c.toDataURL('image/jpeg', 0.8);
+      const now = Date.now();
+      const book = { id, title: cleanTitle(f.name), addedAt: now, updatedAt: now, updatedMs: now, lastOpened: 0, status: 'new', culprit: '', culpritId: '', officialUrl: '', numPages: doc.numPages, cover, clues: [], clueIdx: 0, cluePage: null, clueRect: null, notes: [], pinNote: null, disabled: [], linkDone: false, suspectTotal: null, suspectSchema: { label1: 'Prénom', label2: 'Numéro de page' }, suspectSetupDone: false, draftAttempt: null, ann: [], crossSize: null, crossTh: null, pos: null, attempts: [] };
+      const pend = await dbGet('pending', id); if (pend) { Object.assign(book, pend, { id, cover, numPages: doc.numPages }); normNotes(book); await dbDel('pending', id); }
+      await dbPut('files', new Blob([buf], { type: 'application/pdf' }), id);
+      await dbPut('books', JSON.parse(JSON.stringify(book))); S.books.push(book);
+      window.FB_SYNC && window.FB_SYNC.pushBookAndFile(book);
+      doc.destroy(); toast('Enquête ajoutée ✓');
+    } catch (e) { console.error(e); toast('Impossible de lire ce PDF'); }
+  }
+
+  const addDyn = async (dyn, buf, rawName) => {
+    const id = await hashBuf(buf);
+    if (S.books.find(b => b.id === id)) { toast('Cette enquête est déjà dans la bibliothèque'); return null; }
+    const title = (dyn.meta && dyn.meta.titre) ? cleanTitle(dyn.meta.titre) : cleanTitle(rawName);
+    const clues = dynCluesFromIndices(dyn.indices, dyn);
+    const numPages = dynPageCount(dyn);
+    const cover = await makeDynCover(title, dyn);
+    const now = Date.now();
+    const book = {
+      id, kind: 'dynamic', title, addedAt: now, updatedAt: now, updatedMs: now, lastOpened: 0, status: 'new', culprit: '', culpritId: '',
+      officialUrl: (dyn.meta && dyn.meta.url_reponse) || '',
+      numPages, cover, clues, clueIdx: 0, cluePage: null, clueRect: null, notes: [], pinNote: null, disabled: [],
+      linkDone: !!(dyn.meta && dyn.meta.url_reponse),
+      suspectTotal: (dyn.meta && dyn.meta.nb_attendu) || (dyn.suspects || []).length || null,
+      suspectSchema: inferDynSchema(dyn), suspectSetupDone: true, draftAttempt: null, ann: [],
+      crossSize: null, crossTh: null, pos: null, attempts: [], cardAsked: true,
+      orderMatters: (dyn.meta && typeof dyn.meta.ordre_compte === 'boolean') ? dyn.meta.ordre_compte : undefined
+    };
+    const pend = await dbGet('pending', id); if (pend) { Object.assign(book, pend, { id, kind: 'dynamic', cover, numPages }); normNotes(book); await dbDel('pending', id); }
+    await dbPut('files', JSON.parse(JSON.stringify(dyn)), id);
+    await dbPut('books', JSON.parse(JSON.stringify(book)));
+    S.books.push(book);
+    window.FB_SYNC && window.FB_SYNC.pushBookAndFile(book);
+    toast('Enquête dynamique ajoutée ✓');
+    if (!dyn._solution) solveDynBook(book.id, { silent: true });
+    return book;
+  };
+  window.__addDynDirect = addDyn;
+
+  for (const f of jsons) {
+    try {
+      toast('Chargement de « ' + f.name + ' »…', 8000);
+      const buf = await f.arrayBuffer();
+      const text = new TextDecoder().decode(buf);
+      const data = JSON.parse(text);
+      if (data && data.format === 'enquetes-backup') { await applyBackup(data, true); continue; }
+      if (!data || !Array.isArray(data.suspects)) { toast('JSON non reconnu (attendu : suspects et indices)'); continue; }
+      const dyn = { meta: data.meta || {}, indices: data.indices || [], suspects: data.suspects || [], assets: Object.assign({}, data.assets || {}, sharedAssets) };
+      await addDyn(dyn, buf, f.name);
+    } catch (e) { console.error(e); toast('Impossible de lire ce fichier JSON'); }
+  }
+
+  for (const f of htmls) {
+    try {
+      toast('Chargement de « ' + f.name + ' »…', 8000);
+      const buf = await f.arrayBuffer();
+      const text = new TextDecoder().decode(buf);
+      const dyn = parseVerificationHtml(text, f.name);
+      await addDyn(dyn, buf, f.name);
+    } catch (e) { console.error(e); toast('Impossible de lire ce fichier HTML'); }
+  }
+
+  await refreshPend(); renderHome();
+}
+
+/* ---------------------------------------------------------------- ouverture d'une enquête */
+async function openBook(id) {
+  const book = S.books.find(b => b.id === id); if (!book) return;
+  try {
+    toast('Ouverture…', 6000);
+    let stored = await dbGet('files', id);
+    if (!stored && window.FB_SYNC && window.FB_SYNC.getState().signedIn) {
+      toast('Téléchargement depuis le cloud…', 10000);
+      const ok = await window.FB_SYNC.downloadBookFile(book);
+      if (ok) stored = await dbGet('files', id);
+    }
+    if (!stored) { toast(book.kind === 'dynamic' ? 'Données de l’enquête introuvables' : 'PDF introuvable sur cet appareil'); return; }
+    if (book.kind === 'dynamic') {
+      const dyn = typeof stored === 'string' ? JSON.parse(stored) : stored;
+      if (S.doc) { try { S.doc.destroy(); } catch (e) { } S.doc = null; }
+      normNotes(book); S.cur = book; S.dyn = dyn; S.undo = []; S.redo = []; S.sel = null; S.tool = null; S.showAllPages = false; S.optsOpen = false; S.zen = false; S.clueCollapsed = false; S.pageStrip = false;
+      book.lastOpened = Date.now(); book.numPages = dynPageCount(dyn);
+      $('#home').classList.add('hidden'); $('#reader').classList.remove('hidden');
+      buildReader(); await V.loadDynamic(book, dyn); setClue(book.clueIdx || 0, true); setSave('saved'); changed(true);
+      $('#toast') && ($('#toast').style.display = 'none');
+      if (!S.settings.tutoReader) { await startTuto('reader'); S.settings.tutoReader = true; saveSettings(); }
+      const miss = dynMissingAssets(dyn);
+      if (miss.length) toast(`${miss.length} image(s) manquante(s) — Menu ≡ > Préparation > Associer des images`, 3600);
+      return;
+    }
+    const doc = await pdfjsLib.getDocument({ data: await stored.arrayBuffer() }).promise;
+    if (S.doc) { try { S.doc.destroy(); } catch (e) { } }
+    normNotes(book); S.cur = book; S.doc = doc; S.dyn = null; S.undo = []; S.redo = []; S.sel = null; S.tool = null; S.showAllPages = false; S.optsOpen = false; S.zen = false; S.clueCollapsed = false; S.pageStrip = false;
+    book.lastOpened = Date.now(); book.numPages = doc.numPages;
+    $('#home').classList.add('hidden'); $('#reader').classList.remove('hidden');
+    buildReader(); await V.load(doc, book); setClue(book.clueIdx || 0, true); setSave('saved'); changed(true);
+    $('#toast') && ($('#toast').style.display = 'none');
+    if (!S.settings.tutoReader) { await startTuto('reader'); S.settings.tutoReader = true; saveSettings(); }
+    if (!book.clues.length) openClueSetup({ wizard: true }); else if (!book.linkDone) openLinkSetup({ wizard: true }); else if (!book.suspectSetupDone) openSuspectSetup({ wizard: true }); else if (!book.cardAsked && !book.crossSize) setTimeout(askCards, 400);
+  } catch (e) { console.error(e); toast('Erreur à l’ouverture de l’enquête'); goHome(); }
+}
+async function goHome() {
+  if (S.uiEdit) endUiEdit();
+  S.zen = false; S.pageStrip = false;
+  V.savePos(); if (S.cur) await doSave(true);
+  S.cur = null; S.dyn = null; $('#reader').classList.add('hidden'); $('#home').classList.remove('hidden'); V.unload(); renderHome(); homeChecks();
+}
+
+/* ---------------------------------------------------------------- lecteur : interface */
+const colorOf = a => { const c = S.cur.clues.find(c => c.id === a.clue); return c ? c.color : (a.color || PALETTE[0]); };
+const curClue = () => S.cur && S.cur.clues[S.cur.clueIdx];
+const curColor = () => (curClue() || {}).color || S.lastCol;
+
+function longBtn(btn, onTap, onLong) {
+  let t = null, fired = false, down = false;
+  btn.addEventListener('pointerdown', () => { fired = false; down = true; clearTimeout(t); t = setTimeout(() => { fired = true; navigator.vibrate && navigator.vibrate(12); onLong(); }, 450); });
+  btn.addEventListener('pointerup', () => { clearTimeout(t); if (down && !fired) { down = false; onTap(); } down = false; });
+  btn.addEventListener('pointerleave', () => { clearTimeout(t); down = false; }); btn.addEventListener('pointercancel', () => { clearTimeout(t); down = false; });
+  btn.addEventListener('contextmenu', e => e.preventDefault());
+}
+function toggleZen(force) {
+  S.zen = force !== undefined ? !!force : !S.zen;
+  const r = $('#reader'); if (!r) return;
+  r.classList.toggle('zen', S.zen);
+  if (S.zen) { S.pageStrip = false; updatePageStrip(); }
+  V.layout();
+}
+function toggleClueCollapse(force) {
+  S.clueCollapsed = force !== undefined ? !!force : !S.clueCollapsed;
+  const cb = $('#cluebar'), b = $('#ccol');
+  if (cb) cb.classList.toggle('collapsed', S.clueCollapsed);
+  if (b) { b.innerHTML = ''; b.append(ic(S.clueCollapsed ? 'down' : 'up', 14)); b.setAttribute('aria-label', S.clueCollapsed ? 'Déplier l’indice' : 'Replier l’indice'); }
+  updateClueScrollHint(); V.layout();
+}
+function updateClueScrollHint() {
+  const cm = $('#cmain'), tx = $('#ctext'); if (!cm || !tx) return;
+  requestAnimationFrame(() => {
+    const more = !S.clueCollapsed && (tx.scrollHeight - tx.clientHeight > 4) && (tx.scrollTop + tx.clientHeight < tx.scrollHeight - 4);
+    cm.classList.toggle('has-more', more);
+  });
+}
+function updateSuspectBadge() {
+  const el = $('#csus'); if (!el || !S.cur) return;
+  const sp = suspectProgress(S.cur);
+  if (!sp) { el.style.display = 'none'; el.textContent = ''; return; }
+  el.style.display = '';
+  el.textContent = `${sp.crossed}/${sp.tot} · ${sp.pct}%`;
+}
+function togglePageStrip(force) {
+  S.pageStrip = force !== undefined ? !!force : !S.pageStrip;
+  updatePageStrip();
+  V.layout();
+}
+function updatePageStrip() {
+  const el = $('#pgstrip'); if (!el) return;
+  el.classList.toggle('hidden', !S.pageStrip || !S.cur);
+  if (!S.pageStrip || !S.cur) return;
+  el.innerHTML = '';
+  const dis = (S.dyn && V.isNativePaged && !V.isNativePaged()) ? [] : (S.cur.disabled || []);
+  const autoSet = V.autoDoneSet ? V.autoDoneSet() : new Set();
+  const annPgs = new Set((S.cur.ann || []).map(a => a.page));
+  const np = V.pageCount ? V.pageCount() : S.cur.numPages;
+  for (let i = 0; i < np; i++) {
+    const hidden = (!S.settings.hide.pgoff && dis.includes(i)) || autoSet.has(i);
+    if (hidden && !S.showAllPages) continue;
+    const cls = 'pgchip' + (i === V.curPage ? ' cur' : '') + (hidden ? ' dim' : '') + (annPgs.has(i) ? ' has-ann' : '');
+    el.append(h('button', { class: cls, onclick: () => { V.goTo(i); updatePageStrip(); } }, String(i + 1)));
+  }
+  const curBtn = el.querySelector('.pgchip.cur');
+  if (curBtn && curBtn.scrollIntoView) curBtn.scrollIntoView({ inline: 'center', block: 'nearest' });
+}
+function buildReader() {
+  const r = $('#reader'); r.innerHTML = ''; r.classList.remove('zen', 'is-dyn', 'is-dyn-1p');
+  const isDyn = !!(S.cur && S.cur.kind === 'dynamic');
+  r.classList.toggle('is-dyn', isDyn);
+  r.classList.toggle('is-dyn-1p', isDyn && S.cur.numPages <= 1);
+  const tool = (k, icon, label) => { const b = h('button', { class: 'tb has-long', 'data-k': k }, ic(icon), h('span', {}, label)); longBtn(b, () => setTool(k), () => longTool(k)); return b; };
+  const nb = h('button', { id: 'nbtn', 'aria-label': 'Notes' }, ic('note')); longBtn(nb, openClueNote, openNotesOverview);
+  const pgb = h('button', { id: 'pgbtn', 'aria-label': 'Pages masquées' }, ic('pgoff'), h('span', { id: 'pgbadge' })); longBtn(pgb, togglePagesAll, toggleCurPage);
+  const undoBtn = h('button', { class: 'tb has-long', 'data-k': 'undo', 'aria-label': 'Annuler (appui long = rétablir)' }, ic('undo'), h('span', {}, 'Annuler'));
+  longBtn(undoBtn, doUndo, doRedo);
+  const pbox = h('div', { id: 'pbox', class: 'has-long' },
+    h('input', { id: 'pin', type: 'text', inputmode: 'numeric', pattern: '[0-9]*', enterkeyhint: 'go', 'aria-label': 'Numéro de page',
+      onfocus: e => { e.target.placeholder = e.target.value; e.target.value = ''; }, onkeydown: e => { if (e.key === 'Enter') e.target.blur(); },
+      onblur: e => { const n = parseInt(e.target.value); const np = V.pageCount ? V.pageCount() : S.cur.numPages; if (n) V.goTo(clamp(n - 1, 0, np - 1)); V.refreshNum(); } }),
+    h('span', { id: 'ptot' }, '/ ' + S.cur.numPages));
+  longBtn(pbox, () => { const pin = $('#pin'); if (pin && document.activeElement !== pin) pin.focus(); }, () => { const pin = $('#pin'); pin && pin.blur(); togglePageStrip(); });
+  const txEl = h('div', { id: 'ctext', onscroll: updateClueScrollHint });
+  r.append(
+    h('div', { id: 'cluebar' },
+      h('div', { id: 'cleft' }, h('span', { id: 'cdot' }), nb, pgb),
+      h('div', { id: 'cwrap' }, h('div', { id: 'cmain' }, h('div', { id: 'ccount' }), txEl)),
+      h('div', { id: 'cctl' },
+        h('button', { onclick: openClueList, 'aria-label': 'Liste des indices' }, ic('list')),
+        h('button', { onclick: () => stepClue(-1), 'aria-label': 'Indice précédent' }, ic('up')),
+        h('button', { onclick: () => stepClue(1), 'aria-label': 'Indice suivant' }, ic('down')))),
+    h('div', { id: 'vp' }, h('div', { id: 'stage' })),
+    h('button', { id: 'zenexit', onclick: () => toggleZen(false), 'aria-label': 'Afficher les barres' }, ic('shrink', 16), 'Afficher'),
+    h('div', { id: 'opts', class: 'hidden' }),
+    h('div', { id: 'pgstrip', class: 'hidden' }),
+    h('div', { id: 'bar' },
+      h('div', { class: 'row a' },
+        tool('hl', 'hl', 'Surligner'),
+        h('button', { class: 'tb', id: 'colbtn', onclick: () => pickColor(curClue() ? curClue().color : S.lastCol, c => setCurColor(c), S.cur && S.cur.clues.length ? S.cur.clueIdx : null) }, h('span', { class: 'sw', id: 'colsw' }), h('span', {}, 'Couleur')),
+        tool('cross', 'cross', 'Barrer'), tool('brush', 'brush', 'Pinceau'), tool('erase', 'erase', 'Gomme'),
+        undoBtn),
+      h('div', { class: 'row b' },
+        h('button', { id: 'sv', onclick: manualSave }),
+        h('div', { id: 'pnav' }, h('button', { class: 'ar', onclick: () => V.step(-1), 'aria-label': 'Page précédente' }, ic('left')),
+          pbox,
+          h('button', { class: 'ar', onclick: () => V.step(1), 'aria-label': 'Page suivante' }, ic('right'))),
+        h('button', { id: 'zrst', class: 'zrst hidden', onclick: () => V.resetZoom(), 'aria-label': 'Réinitialiser le zoom' }, '100 %'),
+        h('button', { id: 'zenbtn', onclick: () => toggleZen(true), 'aria-label': 'Plein écran' }, ic('expand', 18)),
+        h('button', { id: 'mbtn', onclick: openDrawer }, ic('menu'), h('span', {}, 'Menu')))));
+  setSave(SV.state); updateToolUI(); V.init(); pagesUI(); applyHide();
+}
+function longTool(k) {
+  if (S.tool !== k) { S.tool = k; S.sel = null; S.optsOpen = true; } else S.optsOpen = !S.optsOpen;
+  V.redrawAll(); updateToolUI();
+}
+/* pages masquées */
+function pagesUI() {
+  const b = S.cur, btn = $('#pgbtn'); if (!btn) return;
+  const n = V.hiddenCount ? V.hiddenCount() : ((b.disabled || []).length);
+  btn.classList.toggle('on', !!S.showAllPages && n > 0); const bd = $('#pgbadge'); bd.textContent = n || ''; bd.style.display = n ? 'flex' : 'none';
+}
+function toggleCurPage() {
+  if (S.dyn && V.isNativePaged && !V.isNativePaged()) {
+    return toast('Le masquage manuel est réservé aux enquêtes avec pages (les pages terminées se masquent automatiquement).', 2800);
+  }
+  const b = S.cur; b.disabled = b.disabled || []; const i = V.curPage, k = b.disabled.indexOf(i);
+  const before = snap();
+  if (k >= 0) { b.disabled.splice(k, 1); toast(`Page ${i + 1} réactivée`); }
+  else { if (b.disabled.length + 1 >= (V.pageCount ? V.pageCount() : b.numPages)) return toast('Impossible de masquer toutes les pages'); b.disabled.push(i); toast(`Page ${i + 1} masquée – appui simple pour revoir les pages masquées`, 3000); }
+  pushUndo(before);
+  V.refreshHidden(); V.goTo(i); pagesUI(); changed();
+}
+function togglePagesAll() {
+  const n = V.hiddenCount ? V.hiddenCount() : ((S.cur.disabled || []).length);
+  if (!n) return toast('Aucune page masquée. Appui long = masquer la page en cours.', 2800);
+  S.showAllPages = !S.showAllPages; const i = V.curPage; V.refreshHidden(); V.goTo(i); pagesUI();
+  toast(S.showAllPages ? 'Toutes les pages affichées (les masquées sont estompées)' : 'Pages masquées de nouveau cachées', 2400);
+}
+/* notes : une note par indice (sous l'indice) + notes libres */
+const autoGrow = ta => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight + 2, 260) + 'px'; };
+function openClueNote() {
+  const b = S.cur; if (!b.clues.length) return openNotesOverview();
+  const c = curClue(); const idx = b.clueIdx;
+  const ta = h('textarea', { class: 'nta', placeholder: 'Votre note pour cet indice…', oninput: e => { c.note = e.target.value; setClue(idx, true); changed(true); } }); ta.value = c.note || '';
+  const ctx = h('div', { class: 'qn-ctx' }, h('span', { class: 'd', style: 'background:' + c.color }), h('div', {}, `Indice ${idx + 1} : ${c.text.length > 90 ? c.text.slice(0, 90) + '…' : c.text}`));
+  openModal('Note de l’indice', h('div', {}, ctx, ta),
+    [{ label: 'Effacer la note', value: 0, fn: () => { c.note = ''; ta.value = ''; setClue(idx, true); changed(true); return false; } }, { label: 'OK', cls: 'pri', value: 1 }], { onclose: () => { c.note = (c.note || '').trim(); setClue(idx, true); doSave(true); } });
+  setTimeout(() => ta.focus(), 120);
+}
+function openNotesOverview() {
+  const b = S.cur; const root = h('div', {});
+  const mkTa = (get, set, ph) => { const ta = h('textarea', { class: 'nta', placeholder: ph, rows: 2, oninput: e => { set(e.target.value); changed(true); autoGrow(ta); } }); ta.value = get(); setTimeout(() => autoGrow(ta), 30); return ta; };
+  const free = h('div', { id: 'freelist' });
+  const buildFree = () => {
+    free.innerHTML = '';
+    if (!b.notes.length) free.append(h('div', { class: 'hint' }, 'Aucune note libre. Utile pour une idée qui ne dépend d’aucun indice.'));
+    b.notes.forEach(n => {
+      const row = h('div', { class: 'ncard', 'data-id': n.id }, h('div', { class: 'grip', 'aria-label': 'Déplacer' }, ic('grip')), mkTa(() => n.text, v => n.text = v, 'Note libre…'),
+        h('button', { class: 'ntrash', 'aria-label': 'Supprimer', onclick: async () => { if (!n.text.trim() || await confirmBox('Supprimer cette note ?', 'Cette note sera définitivement supprimée.', 'Supprimer', 'bad')) { b.notes = b.notes.filter(x => x !== n); changed(true); buildFree(); } } }, ic('trash')));
+      row.querySelector('.grip').addEventListener('pointerdown', e => sortDrag(e, row, free, ids => { if (ids.join() !== b.notes.map(x => x.id).join()) { b.notes.sort((a, c) => ids.indexOf(a.id) - ids.indexOf(c.id)); changed(true); } buildFree(); }));
+      free.append(row);
+    });
+  };
+  root.append(h('h4', { class: 'nsec' }, 'Notes des indices'));
+  if (!b.clues.length) root.append(h('div', { class: 'hint' }, 'Aucun indice défini.'));
+  b.clues.forEach((c, i) => root.append(h('div', { class: 'ncard col' }, h('div', { class: 'qn-ctx' }, h('span', { class: 'd', style: 'background:' + c.color }), h('div', {}, `Indice ${i + 1}${c.done ? ' · validé' : ''} : ${c.text.length > 80 ? c.text.slice(0, 80) + '…' : c.text}`)), mkTa(() => c.note || '', v => c.note = v, 'Aucune note'))));
+  root.append(h('h4', { class: 'nsec' }, 'Notes libres'), free); buildFree();
+  openModal('Notes', root, [{ label: '+ Note libre', fn: () => { const n = { id: uid(), text: '' }; b.notes.push(n); buildFree(); changed(true); const t = free.querySelectorAll('textarea'); if (t.length) t[t.length - 1].focus(); return false; } }, { label: 'Fermer', cls: 'pri', value: 1 }],
+    { full: true, onclose: () => { b.notes = b.notes.filter(n => n.text.trim()); b.clues.forEach(c => { if (c.note) c.note = c.note.trim(); }); setClue(b.clueIdx, true); doSave(true); } });
+}
+/* tri par glisser des lignes (indices, notes) */
+function sortDrag(e, row, list, onCommit) {
+  e.preventDefault(); e.stopPropagation(); const grip = e.currentTarget; try { grip.setPointerCapture(e.pointerId); } catch (_) { }
+  const scroller = list.closest('.mb'); const rows = [...list.children].filter(r => r.dataset.id); const idx0 = rows.indexOf(row);
+  const mids = rows.map(r => r.offsetTop + r.offsetHeight / 2), rowH = row.offsetHeight; const startY = e.clientY, st0 = scroller.scrollTop; let t = idx0, lastY = startY;
+  row.classList.add('drag'); rows.forEach(r => { if (r !== row) r.style.transition = 'transform .12s'; });
+  const layout = () => {
+    const dy = lastY - startY + (scroller.scrollTop - st0); row.style.transform = `translateY(${dy}px)`;
+    const yc = mids[idx0] + dy; const others = rows.filter(r => r !== row); t = others.filter(r => mids[rows.indexOf(r)] < yc).length;
+    others.forEach((r, j) => { const i0 = rows.indexOf(r); const fin = j + (j >= t ? 1 : 0); r.style.transform = fin === i0 ? '' : `translateY(${i0 > idx0 ? -rowH : rowH}px)`; });
+  };
+  const move = ev => { lastY = ev.clientY; const r = scroller.getBoundingClientRect(); if (lastY < r.top + 50) scroller.scrollTop -= 14; else if (lastY > r.bottom - 50) scroller.scrollTop += 14; layout(); };
+  const up = () => {
+    grip.removeEventListener('pointermove', move); grip.removeEventListener('pointerup', up); grip.removeEventListener('pointercancel', up);
+    const ids = rows.filter(r => r !== row).map(r => r.dataset.id); ids.splice(t, 0, row.dataset.id); onCommit(ids);
+  };
+  grip.addEventListener('pointermove', move); grip.addEventListener('pointerup', up); grip.addEventListener('pointercancel', up);
+}
+/* ---------------------------------------------------------------- images liées aux indices */
+function replaceClueImg(i) {
+  const c = S.cur.clues[i]; if (!c.img) return; c.imgReplace = !(c.imgOn && c.imgReplace); c.imgOn = true; setClue(i, true); changed();
+  toast(c.imgReplace ? 'L’image remplace l’indice. Appui long sur l’image pour revenir au texte.' : 'L’image s’affiche sous le texte de l’indice', 2800);
+}
+function toggleClueImg(i) { const c = S.cur.clues[i]; c.imgOn = !c.imgOn; setClue(i, true); changed(); }
+function openImgViewer(c) {
+  let big = false; const img = h('img', { src: c.img, alt: '', style: 'display:block;width:100%;background:#fff;border-radius:6px' });
+  const box = h('div', { style: 'overflow:auto;max-height:68vh;-webkit-overflow-scrolling:touch' }, img);
+  openModal('Image de l’indice', box, [{ label: 'Agrandir / réduire', fn: () => { big = !big; img.style.width = big ? '230%' : '100%'; return false; } }, { label: 'Fermer', cls: 'pri', value: 1 }]);
+}
+function pickImageRegion(startPage, o = {}) {
+  return new Promise(resolve => {
+    const doc = S.doc, N = doc.numPages; let pg = clamp(startPage != null ? startPage : 0, 0, N - 1), rect = o.rect ? { ...o.rect } : { x: 0.08, y: 0.3, w: 0.84, h: 0.2 }, vpt = null, lt = 0, result = null;
+    const stageEl = h('div', { id: 'sst' }), pnum = h('b', {});
+    const rectEl = h('div', { id: 'sr' }, ['tl', 'tr', 'br', 'bl'].map(k => h('i', { 'data-h': k, style: (k[0] === 't' ? 'top:0;' : 'top:100%;') + (k[1] === 'l' ? 'left:0' : 'left:100%') })));
+    const nav = h('div', { style: 'display:flex;align-items:center;justify-content:center;gap:12px;margin:6px 0' }, h('button', { class: 'btn sm', onclick: () => go(-1) }, '◀'), h('span', {}, 'Page ', pnum), h('button', { class: 'btn sm', onclick: () => go(1) }, '▶'));
+    const info = h('div', { style: 'text-align:center;font-size:13px;color:var(--mut);margin:6px 0' }, o.info || 'Allez à la page de l’image, puis placez le cadre rouge autour (coins = taille, intérieur = déplacer).');
+    const drawRect = () => Object.assign(rectEl.style, { left: rect.x * 100 + '%', top: rect.y * 100 + '%', width: rect.w * 100 + '%', height: rect.h * 100 + '%' });
+    async function load() {
+      const my = ++lt; pnum.textContent = `${pg + 1} / ${N}`; stageEl.innerHTML = '';
+      const p = await doc.getPage(pg + 1); if (my !== lt) return; const base = p.getViewport({ scale: 1 }); const w = fitW(base.height / base.width, 330);
+      vpt = p.getViewport({ scale: Math.min(w * (devicePixelRatio || 1), 1600) / base.width }); const c = document.createElement('canvas'); c.width = Math.round(vpt.width); c.height = Math.round(vpt.height);
+      stageEl.style.width = w + 'px'; stageEl.append(c, rectEl); drawRect(); await p.render({ canvasContext: c.getContext('2d'), viewport: vpt }).promise;
+    }
+    function go(d) { pg = clamp(pg + d, 0, N - 1); load(); }
+    let drag = null;
+    rectEl.addEventListener('pointerdown', e => { e.preventDefault(); rectEl.setPointerCapture(e.pointerId); drag = { k: e.target.dataset.h || 'move', r: stageEl.getBoundingClientRect(), rect: { ...rect }, x: e.clientX, y: e.clientY }; });
+    rectEl.addEventListener('pointermove', e => {
+      if (!drag) return; const dx = (e.clientX - drag.x) / drag.r.width, dy = (e.clientY - drag.y) / drag.r.height, o = drag.rect; let { x, y, w, h: hh } = o;
+      if (drag.k === 'move') { x = clamp(o.x + dx, 0, 1 - o.w); y = clamp(o.y + dy, 0, 1 - o.h); }
+      else { if (drag.k[1] === 'l') { x = clamp(o.x + dx, 0, o.x + o.w - 0.03); w = o.x + o.w - x; } else w = clamp(o.w + dx, 0.03, 1 - o.x); if (drag.k[0] === 't') { y = clamp(o.y + dy, 0, o.y + o.h - 0.02); hh = o.y + o.h - y; } else hh = clamp(o.h + dy, 0.02, 1 - o.y); }
+      rect = { x, y, w, h: hh }; drawRect();
+    });
+    const end = () => { drag = null; }; rectEl.addEventListener('pointerup', end); rectEl.addEventListener('pointercancel', end);
+    async function crop() {
+      const p = await doc.getPage(pg + 1), base = p.getViewport({ scale: 1 }), fullW = clamp(1100 / rect.w, 600, 2600), v = p.getViewport({ scale: fullW / base.width });
+      const c = document.createElement('canvas'); c.width = Math.round(v.width); c.height = Math.round(v.height); await p.render({ canvasContext: c.getContext('2d'), viewport: v }).promise;
+      const sx = Math.round(rect.x * c.width), sy = Math.round(rect.y * c.height), sw = Math.max(8, Math.round(rect.w * c.width)), sh = Math.max(8, Math.round(rect.h * c.height));
+      const o = document.createElement('canvas'); o.width = sw; o.height = sh; o.getContext('2d').drawImage(c, sx, sy, sw, sh, 0, 0, sw, sh);
+      const url = o.toDataURL('image/jpeg', 0.86); c.width = c.height = 0; return url;
+    }
+    const m = openModal(o.title || 'Choisir l’image de l’indice', h('div', {}, o.intro ? h('div', { class: 'note', style: 'margin:0 0 4px;font-size:14px' }, o.intro) : null, nav, stageEl, info),
+      [{ label: o.cancel || 'Annuler', value: 0 }, { label: o.ok || 'Utiliser cette zone', cls: 'pri', value: 1, fn: async () => { try { if (o.raw) { result = { pg, rect: { ...rect }, ratio: vpt.height / vpt.width }; return; } result = await crop(); } catch (e) { console.error(e); toast('Impossible de découper cette zone'); return false; } } }], { full: true });
+    m.promise.then(v => resolve(v === 1 ? result : null)); load();
+  });
+}
+
+/* indices */
+const lum = hx => { const n = parseInt((hx || '#888888').slice(1, 7), 16); return (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255; };
+function renderClueText(el, c, onTap) {
+  el.innerHTML = ''; let wi = 0; const hl = c.hl || [];
+  for (const tok of c.text.split(/(\s+)/)) {
+    if (!tok) continue; if (/^\s+$/.test(tok)) { el.append(tok); continue; }
+    const i = wi++; const sp = h('span', { class: 'w' }, tok); if (hl.includes(i)) { sp.style.background = c.color + 'c0'; sp.style.color = lum(c.color) > 0.55 ? '#111' : '#fff'; }
+    if (onTap) {
+      let tm = null, x0 = 0, y0 = 0; const stop = () => clearTimeout(tm);
+      sp.addEventListener('pointerdown', e => { x0 = e.clientX; y0 = e.clientY; stop(); tm = setTimeout(() => { navigator.vibrate && navigator.vibrate(15); onTap(i); }, 500); });
+      sp.addEventListener('pointermove', e => { if (Math.hypot(e.clientX - x0, e.clientY - y0) > 8) stop(); });
+      ['pointerup', 'pointercancel', 'pointerleave'].forEach(ev => sp.addEventListener(ev, stop)); sp.addEventListener('contextmenu', e => e.preventDefault());
+    }
+    el.append(sp);
+  }
+}
+function openCdpModal(c, idx) {
+  const cdp = c && c.cdp; if (!cdp) return;
+  const imgSrc = cdp.img || (cdp.visuel && dynAssetUrl(S.dyn, cdp.visuel)) || '';
+  const body = h('div', {},
+    h('div', { class: 'qn-ctx' }, h('span', { class: 'd', style: 'background:' + c.color }), h('div', {}, c.titre || `Indice ${idx + 1}`)),
+    cdp.texte ? h('p', { style: 'margin:0 0 10px;white-space:pre-wrap;font-size:15px;line-height:1.4' }, cdp.texte) : null,
+    imgSrc ? h('img', { src: imgSrc, alt: 'Coup de pouce', style: 'display:block;width:100%;border-radius:10px;margin:8px 0;background:#fff' }) : null,
+    (cdp.images && cdp.images.length) ? h('div', { class: 'citems cdp' }, cdp.images.map(im => {
+      const s = im.src || dynAssetUrl(S.dyn, im.fichier);
+      return h('div', { class: 'citem' + (im.actif ? ' on' : '') },
+        s ? h('img', { src: s, alt: im.label || '' }) : null,
+        im.label ? h('span', {}, im.label) : null);
+    })) : null);
+  openModal('💡 Coup de pouce', body, [{ label: 'Fermer', cls: 'pri', value: 1 }]);
+}
+function setClue(i, silent) {
+  const b = S.cur, n = b.clues.length; const dot = $('#cdot'), tx = $('#ctext'), ct = $('#ccount'), cm = $('#cmain');
+  const st0 = tx.scrollTop, sameIdx = n && b.clueIdx === clamp(i, 0, Math.max(0, n - 1)); ct.innerHTML = '';
+  if (!n) {
+    dot.style.background = '#ccc'; tx.className = 'none'; tx.textContent = b.kind === 'dynamic' ? 'Aucun indice défini' : 'Aucun indice défini – touchez ici';
+    const sp = suspectProgress(b);
+    put(ct, h('span', { id: 'csus', class: 'csus', style: sp ? '' : 'display:none' }, sp ? `${sp.crossed}/${sp.tot} · ${sp.pct}%` : ''), h('span', { style: 'flex:1' }));
+    cm.onclick = () => b.kind === 'dynamic' ? editClues([], false) : openClueSetup({});
+    updateToolUI(); updateClueScrollHint(); V.layout(); return;
+  }
+  cm.onclick = null; b.clueIdx = clamp(i, 0, n - 1); const c = b.clues[b.clueIdx]; cm.style.setProperty('--cc', c.color);
+  dot.style.background = c.color; tx.className = c.done ? 'isdone' : '';
+  const nAct = b.clues.filter(x => !x.done).length;
+  const sp = suspectProgress(b);
+  const cImgSrc = c.img || (c.visuel && dynAssetUrl(S.dyn, c.visuel)) || '';
+  const hasItems = !!(c.items && c.items.length);
+  const hasVis = !!(cImgSrc || hasItems);
+  put(ct,
+    h('span', { class: 'ctl' }, `Indice ${b.clueIdx + 1} / ${n}`, c.done ? ' · validé' : (nAct < n ? ` · ${nAct} actif${nAct > 1 ? 's' : ''}` : '')),
+    h('span', { id: 'csus', class: 'csus', style: sp ? '' : 'display:none' }, sp ? `${sp.crossed}/${sp.tot} · ${sp.pct}%` : ''),
+    h('span', { style: 'flex:1' }),
+    hasVis ? (() => { const bt = h('button', { id: 'cimg', class: 'cvalid' + (c.imgOn ? ' on' : '') + (c.imgOn && c.imgReplace ? ' rep' : ''), 'aria-label': 'Image de l’indice : appui simple = afficher ou masquer, appui long = remplacer l’indice' }, ic('img', 14), c.imgOn && c.imgReplace ? 'Image ◼' : 'Image'); longBtn(bt, () => toggleClueImg(b.clueIdx), () => { if (cImgSrc) replaceClueImg(b.clueIdx); else toggleClueImg(b.clueIdx); }); return bt; })() : null,
+    h('button', { id: 'cvalid', class: 'cvalid' + (c.done ? ' on' : ''), 'aria-label': c.done ? 'Réactiver l’indice' : 'Marquer l’indice comme validé', onclick: () => toggleDone(b.clueIdx) }, ic('check', 14), c.done ? 'Validé' : 'Valider'));
+  const showImg = !!(hasVis && c.imgOn); cm.classList.toggle('showimg', showImg);
+  if (showImg && c.imgReplace && cImgSrc) tx.innerHTML = ''; else renderClueText(tx, c, wi => { c.hl = c.hl || []; const k = c.hl.indexOf(wi); if (k < 0) c.hl.push(wi); else c.hl.splice(k, 1); const st = tx.scrollTop; setClue(b.clueIdx, true); tx.scrollTop = st; changed(true); });
+  if (showImg) {
+    if (cImgSrc) {
+      const im = h('img', { class: 'cimg', src: cImgSrc, alt: 'Image de l’indice' });
+      longBtn(im, () => openImgViewer({ img: cImgSrc }), () => replaceClueImg(b.clueIdx));
+      tx.append(im);
+    }
+    if (hasItems) {
+      tx.append(h('div', { class: 'citems' }, c.items.map(it => {
+        const s = it.src || dynAssetUrl(S.dyn, it.fichier);
+        return h('div', { class: 'citem' + (it.actif ? ' on' : '') }, s ? h('img', { src: s, alt: it.label || '' }) : null, it.label ? h('span', {}, it.label) : null);
+      })));
+    }
+  }
+  if (c.note && c.note.trim()) tx.append(h('div', { class: 'cnote', onclick: openClueNote }, c.note));
+  tx.scrollTop = sameIdx ? st0 : 0; updateToolUI(); updateClueScrollHint(); V.layout(); if (!silent) changed(true);
+}
+function toggleDone(i) {
+  const c = S.cur.clues[i]; c.done = !c.done; setClue(i, true); changed();
+  toast(c.done ? 'Indice validé – les flèches le sautent. Retouchez le bouton pour le réactiver.' : 'Indice réactivé', 2400);
+}
+function stepClue(d) {
+  const b = S.cur, n = b.clues.length; if (!n) return toast('Définissez d’abord les indices');
+  const i0 = b.clueIdx; let j = -1;
+  for (let k = 1; k <= n; k++) { const t = ((i0 + d * k) % n + n) % n; if (!b.clues[t].done) { j = t; break; } }
+  if (j < 0) return toast('Tous les indices sont validés', 1800);
+  if (j === i0) return toast('Un seul indice actif', 1600);
+  const wrapped = d > 0 ? j < i0 : j > i0; setClue(j);
+  if (wrapped) { toast(d > 0 ? 'Retour au premier indice' : 'Retour au dernier indice', 1100); navigator.vibrate && navigator.vibrate(10); }
+}
+function setCurColor(c) { const cl = curClue(); S.lastCol = c; if (cl) { cl.color = c; setClue(S.cur.clueIdx, true); V.redrawAll(); changed(); } else updateToolUI(); }
+function pickColor(cur, cb, clueIdx = null) {
+  const used = new Map();
+  if (S.cur && S.cur.clues) {
+    S.cur.clues.forEach((cl, idx) => {
+      if (!cl.color) return;
+      const k = cl.color.toLowerCase();
+      if (!used.has(k)) used.set(k, idx + 1);
+    });
+  }
+  const active = (cur || PALETTE[0]).toLowerCase();
+  const cNum = clueIdx != null ? clueIdx + 1 : (S.cur && S.cur.clues.length ? S.cur.clueIdx + 1 : '');
+  const mkDot = (col, xPct, yPct) => {
+    const isOn = col.toLowerCase() === active;
+    const n = used.get(col.toLowerCase());
+    const fg = lum(col) > 0.55 ? '#14161c' : '#fff';
+    return h('button', {
+      type: 'button',
+      class: 'cw-dot' + (isOn ? ' on' : ''),
+      style: `left:${xPct.toFixed(2)}%;top:${yPct.toFixed(2)}%;background:${col};color:${fg}`,
+      'aria-label': `Couleur ${col}` + (n ? ` (Indice ${n})` : ''),
+      onclick: () => { cb(col); m.close(); }
+    }, n && !isOn ? String(n) : '');
+  };
+  const wheel = h('div', { class: 'cwheel' },
+    h('div', {
+      class: 'cw-center',
+      style: `background:${cur || PALETTE[0]};color:${lum(cur || PALETTE[0]) > 0.55 ? '#14161c' : '#fff'}`
+    }, cNum ? h('b', {}, String(cNum)) : null, h('span', {}, 'INDICE')),
+    ...PALETTE_INNER.map((col, k) => {
+      const a = (-75 + k * 45) * Math.PI / 180;
+      return mkDot(col, 50 + 24.5 * Math.cos(a), 50 + 24.5 * Math.sin(a));
+    }),
+    ...PALETTE_OUTER.map((col, k) => {
+      const a = (-85 + k * 22.5) * Math.PI / 180;
+      return mkDot(col, 50 + 42.5 * Math.cos(a), 50 + 42.5 * Math.sin(a));
+    })
+  );
+  const m = openModal('Couleur de l’indice', h('div', {}, wheel,
+    h('div', { class: 'line' }, h('span', {}, 'Autre couleur'), h('input', { type: 'color', value: cur || '#ff243b', onchange: e => { cb(e.target.value); m.close(); } }))));
+}
+function openClueList() {
+  const b = S.cur; if (!b.clues.length) return b.kind === 'dynamic' ? editClues([], false) : openClueSetup({});
+  const list = h('div', { id: 'cllist' });
+  const dragRow = (e, row) => sortDrag(e, row, list, ids => {
+    const cur = b.clues[b.clueIdx];
+    if (ids.join() !== b.clues.map(c => c.id).join()) { b.clues.sort((x, y) => ids.indexOf(x.id) - ids.indexOf(y.id)); b.clueIdx = Math.max(0, b.clues.indexOf(cur)); setClue(b.clueIdx, true); changed(); }
+    build();
+  });
+  const build = () => {
+    list.innerHTML = '';
+    b.clues.forEach((c, i) => {
+      const tx = h('div', { class: 'tx' }); renderClueText(tx, c, null);
+      if (c.note && c.note.trim()) tx.append(h('div', { class: 'cnote' }, c.note));
+      if (c.cdp && (c.cdp.texte || c.cdp.img || c.cdp.visuel || (c.cdp.images && c.cdp.images.length))) {
+        tx.append(h('div', { class: 'cl-cdp' },
+          h('button', { type: 'button', class: 'cvalid cdp-btn', onclick: e => { e.stopPropagation(); openCdpModal(c, i); } }, '💡 Aide')));
+      }
+      const row = h('div', { class: 'clrow' + (i === b.clueIdx ? ' cur' : '') + (c.done ? ' done' : ''), 'data-id': c.id, onclick: () => { setClue(i); m.close(); } },
+        h('div', { class: 'grip', 'aria-label': 'Déplacer l’indice', onclick: e => e.stopPropagation() }, ic('grip')),
+        h('button', { class: 'd', style: 'background:' + c.color, onclick: e => { e.stopPropagation(); pickColor(c.color, col => { c.color = col; if (i === b.clueIdx) setClue(i, true); V.redrawAll(); changed(); build(); }, i); } }),
+        tx, h('button', { class: 'dn' + (c.done ? ' on' : ''), 'aria-label': c.done ? 'Réactiver' : 'Valider', onclick: e => { e.stopPropagation(); c.done = !c.done; setClue(b.clueIdx, true); changed(); build(); } }, ic('check')), h('div', { class: 'ck' }, ic('check')));
+      row.querySelector('.grip').addEventListener('pointerdown', e => dragRow(e, row)); list.append(row);
+    });
+  };
+  build();
+  const m = openModal(`Indices (${b.clues.length})`, h('div', {}, h('div', { class: 'hint' }, 'Poignée ⋮⋮ : changer l’ordre · rond ✓ : indice validé (sauté par les flèches, retouchez pour réactiver) · carré : indice affiché.'), list), [{ label: 'Modifier les indices', fn: () => { setTimeout(() => b.kind === 'dynamic' ? editClues(b.clues.map(c => c.text), false) : openClueSetup({}), 50); } }, { label: 'Fermer', cls: 'pri', value: 1 }], { full: true });
+}
+
+/* outils : tap = activer / désactiver, appui long = options */
+function setTool(t) { S.tool = S.tool === t ? null : t; S.sel = null; S.optsOpen = false; V.redrawAll(); updateToolUI(); }
+function updateToolUI() {
+  document.querySelectorAll('#bar .tb[data-k]').forEach(b => { if (['hl', 'cross', 'brush', 'erase'].includes(b.dataset.k)) b.classList.toggle('on', S.tool === b.dataset.k); });
+  const sw = $('#colsw'); if (sw) sw.style.background = curColor();
+  const o = $('#opts'); if (!o) return; o.innerHTML = '';
+  const t = S.tool, a = S.sel && S.cur.ann.find(x => x.id === S.sel);
+  const show = (t === 'cross' && a) || (S.optsOpen && (t === 'cross' || t === 'brush' || t === 'hl' || t === 'erase'));
+  o.classList.toggle('hidden', !show);
+  if (show) {
+    const ok = h('button', { class: 'ob go', onclick: () => { S.optsOpen = false; S.sel = null; V.redrawAll(); updateToolUI(); } }, ic('check', 16), 'OK');
+    if (t === 'cross') {
+      const val = a ? a.th : (S.cur.crossTh || S.settings.thick);
+      o.append(h('span', {}, 'Épaisseur'), h('input', { type: 'range', min: 0.003, max: 0.04, step: 0.001, value: val, oninput: e => setThick(parseFloat(e.target.value), false), onchange: e => setThick(parseFloat(e.target.value), true) }));
+      if (a) o.append(h('button', { class: 'ob', onclick: () => removeAnn(a.id) }, ic('trash', 16), 'Suppr.'));
+      else if (!S.cur || S.cur.kind !== 'dynamic') o.append(h('button', { class: 'ob', onclick: () => openCardSetup() }, 'Fiches ⚙'));
+      o.append(ok);
+    } else if (t === 'brush') {
+      o.append(h('span', {}, 'Épaisseur'), h('input', { type: 'range', min: 0.002, max: 0.02, step: 0.001, value: S.settings.brushW, onchange: e => { S.settings.brushW = parseFloat(e.target.value); saveSettings(); } }), ok);
+    } else if (t === 'erase') {
+      const md = S.settings.eraseMode; const mb = (k, l) => h('button', { class: 'ob' + (md === k ? ' go' : ''), onclick: () => { S.settings.eraseMode = k; saveSettings(); updateToolUI(); } }, l);
+      o.append(mb('el', 'Élément entier'), mb('part', 'Au trait'));
+      if (md === 'part') o.append(h('input', { type: 'range', min: 6, max: 40, step: 1, value: S.settings.eraseR, onchange: e => { S.settings.eraseR = parseInt(e.target.value); saveSettings(); } }));
+      o.append(ok);
+    } else if (t === 'hl') {
+      o.append(h('span', {}, 'Opacité'), h('input', { type: 'range', min: 0.2, max: 0.9, step: 0.05, value: S.settings.hlOp, oninput: e => { S.settings.hlOp = parseFloat(e.target.value); V.redrawAll(); }, onchange: () => saveSettings() }), ok);
+    }
+  }
+  V.layout();
+}
+function setThick(v, commit) {
+  const a = S.sel && S.cur.ann.find(x => x.id === S.sel);
+  if (a) a.th = v; S.cur.crossTh = v; V.redrawAll(); if (commit) changed();
+}
+
+/* annotations & annulation */
+const snap = () => JSON.stringify({ ann: S.cur.ann || [], dis: S.cur.disabled || [] });
+function pushUndo(before) { if (before !== snap()) { S.undo.push(before); if (S.undo.length > 50) S.undo.shift(); S.redo = []; return true; } return false; }
+function applySnap(raw) {
+  const st = JSON.parse(raw);
+  const prevDis = S.cur.disabled || [];
+  const ann = Array.isArray(st) ? st : (st.ann || []);
+  const dis = Array.isArray(st) ? prevDis : (st.dis || []);
+  const disChanged = JSON.stringify(prevDis) !== JSON.stringify(dis);
+  const newlyShown = disChanged ? prevDis.find(p => !dis.includes(p)) : null;
+  S.cur.ann = ann;
+  S.cur.disabled = dis;
+  if (S.sel && !S.cur.ann.find(a => a.id === S.sel)) S.sel = null;
+  if (!S.dyn && disChanged) {
+    V.refreshHidden();
+    V.goTo(newlyShown != null ? newlyShown : V.curPage);
+    pagesUI();
+  }
+  V.redrawAll(); updateToolUI(); updateSuspectBadge(); updatePageStrip(); changed();
+}
+function doUndo() {
+  if (!S.undo.length) return toast('Rien à annuler');
+  S.redo.push(snap()); if (S.redo.length > 50) S.redo.shift();
+  applySnap(S.undo.pop());
+}
+function doRedo() {
+  if (!S.redo.length) return toast('Rien à rétablir');
+  S.undo.push(snap()); if (S.undo.length > 50) S.undo.shift();
+  applySnap(S.redo.pop());
+  toast('Action rétablie ✓', 1600);
+}
+function addAnn(a) {
+  const before = snap(); a.id = uid(); a.clue = (curClue() || {}).id || null; if (!a.clue) a.color = S.lastCol;
+  S.cur.ann.push(a); pushUndo(before);
+  if (S.cur.status === 'new') S.cur.status = 'doing';
+  V.drawPage(a.page); updateSuspectBadge(); updatePageStrip(); changed(); return a;
+}
+function removeAnn(id) { const before = snap(); const a = S.cur.ann.find(x => x.id === id); S.cur.ann = S.cur.ann.filter(x => x.id !== id); pushUndo(before); if (S.sel === id) S.sel = null; if (a) V.drawPage(a.page); updateToolUI(); updateSuspectBadge(); updatePageStrip(); changed(); }
+
+/* tiroir */
+function openDrawer() {
+  const b = S.cur, isDyn = b.kind === 'dynamic', open = S.drawerOpen || (S.drawerOpen = {});
+  const bg = h('div', { class: 'drawer-bg' }); const close = () => { bg.remove(); d.remove(); };
+  const it = (icon, label, fn) => h('button', { class: 'it', onclick: () => { close(); setTimeout(fn, 30); } }, ic(icon), label);
+  const todo = isDyn ? !(b.clues.length && b.suspectSetupDone) : !(b.clues.length && b.linkDone && b.suspectSetupDone);
+  const missCount = isDyn && S.dyn ? dynMissingAssets(S.dyn).length : 0;
+  const grp = (key, title, hint, items, dflt) => {
+    const det = h('details', { class: 'dg' }, h('summary', {}, h('span', {}, title), hint ? h('small', {}, hint) : null), ...items);
+    det.open = key in open ? open[key] : dflt; det.addEventListener('toggle', () => { open[key] = det.open; }); return det;
+  };
+  const u = normUI();
+  const colLocked = isDyn && hasDynLineBreaks(S.dyn);
+  const colRow = h('div', { class: 'dcol-box' + (colLocked ? ' is-locked' : '') },
+    h('div', { class: 'dcol-lbl' }, 'Colonnes des cartes',
+      colLocked ? h('small', { class: 'dcol-lock' }, 'Désactivé : retours à la ligne imposés par l’enquête') : null),
+    h('div', { class: 'dcol-btns' }, [0, 1, 2, 3, 4, 5, 6].map(n =>
+      h('button', {
+        disabled: colLocked,
+        class: ((colLocked ? n === 0 : u.dynCols === n) ? 'on' : ''),
+        onclick: () => {
+          if (colLocked) return;
+          u.dynCols = n; saveSettings(); applyUI();
+          colRow.querySelectorAll('button').forEach((bt, idx) => bt.classList.toggle('on', idx === n));
+        }
+      }, n === 0 ? 'Auto' : String(n)))));
+  const ordVal = dynOrderMatters(b, S.dyn);
+  const hideHlRow = isDyn ? h('div', { class: 'dcol-box dhide-box' },
+    h('div', { class: 'line', style: 'padding:0;border:0' },
+      h('div', {}, 'Masquer les surlignés / barrés',
+        h('small', {}, ordVal ? 'Cache les suspects sans changer l’ordre' : 'Masque les suspects pour rapprocher les restants')),
+      h('label', { class: 'sw2' },
+        h('input', { type: 'checkbox', checked: !!b.hideHl, onchange: e => { V.setDynHideHl(e.target.checked); } }),
+        h('i')))) : null;
+  const scrollRow = h('div', { class: 'dcol-box' },
+    h('div', { class: 'dcol-lbl' }, 'Défilement des pages'),
+    h('div', { class: 'dcol-btns' }, [['v', 'Vertical ↕'], ['h', 'Horizontal ↔']].map(([k, lbl]) =>
+      h('button', {
+        class: (S.settings.scroll === k ? 'on' : ''),
+        onclick: () => {
+          S.settings.scroll = k; saveSettings();
+          scrollRow.querySelectorAll('button').forEach((bt, idx) => bt.classList.toggle('on', (idx === 0 ? 'v' : 'h') === k));
+          if (V.setScrollMode) V.setScrollMode(k); else { const p = V.curPage; V.layout(); V.goTo(p); }
+        }
+      }, lbl))));
+  const d = h('div', { class: 'drawer' }, h('div', { class: 't' }, b.title),
+    it('home', 'Accueil', goHome),
+    it('flag', 'Valider le suspect', openValidate),
+    isDyn ? it('help', 'Aides d’enquête', openAidsModal) : null,
+    grp('clues', 'Indices', '', [
+      it('list', 'Liste des indices', openClueList),
+      !isDyn ? it('right', 'Aller à la page d’indices', () => b.cluePage != null ? V.goTo(b.cluePage) : toast('Page d’indices non définie')) : null], false),
+    grp('prep', 'Préparation de l’enquête', todo ? 'à faire' : (missCount ? `${missCount} img` : 'réglages'), isDyn ? [
+      it('pencil', 'Modifier les indices', () => editClues(b.clues.map(c => c.text), false)),
+      it('flag', 'Lien officiel', () => openLinkSetup({})),
+      it('list', 'Suspects & infos de validation', () => openSuspectSetup({})),
+      it('img', missCount ? `Associer les images (${missCount})` : 'Associer des images', openDynAssetsModal)
+    ] : [
+      it('pencil', 'Choisir la page et détecter les indices', () => openClueSetup({})),
+      it('flag', 'Lien officiel (QR code)', () => openLinkSetup({})),
+      it('list', 'Suspects & infos de validation', () => openSuspectSetup({})),
+      it('pencil', 'Fiches à barrer (taille)', openCardSetup)
+    ], todo || missCount > 0),
+    grp('ui', 'Interface', '', [
+      hideHlRow,
+      isDyn ? colRow : null,
+      scrollRow,
+      it('pencil', 'Personnaliser l’interface', startUiEdit),
+      it('play', 'Tutoriel du lecteur', () => startTuto('reader'))], isDyn),
+    !isDyn ? it('down', 'Exporter le PDF annoté', openExportPdf) : null,
+    it('gear', 'Paramètres', openSettings),
+    h('div', { class: 'sp' }));
+  bg.addEventListener('pointerdown', close); document.body.append(bg, d);
+}
+
+/* valider le suspect */
+function suspectSchemaOf(b) {
+  const s = (b && b.suspectSchema) || {};
+  if (Array.isArray(s.fields) && s.fields.length) {
+    const fields = s.fields.map(x => String(x || '').trim()).filter(Boolean);
+    if (fields.length) return { fields, label1: fields[0], label2: fields[1] || '' };
+  }
+  const l1 = (s.label1 || 'Prénom').trim() || 'Prénom';
+  const l2 = s.label2 === undefined ? 'Numéro de page' : (s.label2 || '').trim();
+  return { fields: l2 ? [l1, l2] : [l1], label1: l1, label2: l2 };
+}
+function copyTextBtn(text, btn) {
+  const ok = () => { btn.classList.add('ok'); btn.innerHTML = ''; btn.append(ic('check', 16), 'Copié'); setTimeout(() => { btn.classList.remove('ok'); btn.innerHTML = ''; btn.append(ic('copy', 16), 'Copier'); }, 1800); };
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(ok).catch(() => fallbackCopy(text, ok));
+  else fallbackCopy(text, ok);
+}
+function fallbackCopy(text, done) {
+  const ta = h('textarea', { style: 'position:fixed;opacity:0;left:-9999px' }); ta.value = text; document.body.append(ta); ta.select();
+  try { document.execCommand('copy'); done(); } catch (e) { toast('Copie impossible sur ce navigateur'); } ta.remove();
+}
+function doesGuessMatchSolution(vals, sol, dyn, sc) {
+  if (!sol || !sol.solved || !Array.isArray(vals) || !vals.length) return false;
+  const target = (dyn && Array.isArray(dyn.suspects))
+    ? dyn.suspects.find((s, k) => String(s.id != null ? s.id : `${s.page_num || 1}_${k + 1}`) === String(sol.sid || ''))
+    : null;
+  const ansVals = Array.isArray(sol.values) ? sol.values : (Array.isArray(sol.answerValues) ? sol.answerValues : []);
+  const rec = (sol.culprit && typeof sol.culprit === 'object') ? sol.culprit : {};
+  const recName = sol.name || rec.nom || '';
+  const recPageNum = sol.pageNum != null ? sol.pageNum : rec.page_num;
+  const recFields = (sol.fields && typeof sol.fields === 'object') ? sol.fields : ((rec.fields && typeof rec.fields === 'object') ? rec.fields : {});
+  const normCode = v => foldMatch(v).replace(/[\s\-_]/g, '');
+  const normNum = v => { const m = String(v || '').match(/\d+/); return m ? m[0] : ''; };
+
+  const matchValue = (guessRaw, expRaw, lblRaw) => {
+    const g = foldMatch(guessRaw);
+    const e = foldMatch(expRaw);
+    if (!g || !e) return false;
+    if (g === e) return true;
+    const lbl = foldMatch(lblRaw);
+    if (lbl.includes('code') && normCode(g) === normCode(e)) return true;
+    if ((lbl.includes('ancien') || lbl.includes('age') || lbl.includes('page')) && normNum(g) && normNum(g) === normNum(e)) return true;
+    return false;
+  };
+
+  const candidatesForField = (lblRaw, idx) => {
+    const out = [];
+    if (ansVals[idx] != null && String(ansVals[idx]).trim()) out.push(ansVals[idx]);
+    const lbl = foldMatch(lblRaw);
+    if (lbl.includes('prenom') || lbl === 'nom' || lbl.includes('nom du suspect') || idx === 0) {
+      if (recName) out.push(recName);
+      if (target && target.nom) out.push(target.nom);
+    }
+    if (lbl.includes('page') || lbl.includes('numero')) {
+      if (recPageNum != null) out.push(String(recPageNum));
+      if (target && target.page_num != null) out.push(String(target.page_num));
+    }
+    if (lbl.includes('atelier')) {
+      if (recFields.atelier || (target && target.atelier)) out.push(recFields.atelier || target.atelier);
+    }
+    if (lbl.includes('poste') || lbl.includes('metier') || lbl.includes('fonction')) {
+      if (recFields.poste || (target && target.poste)) out.push(recFields.poste || target.poste);
+    }
+    if (lbl.includes('ancien')) {
+      if (recFields.anciennete || (target && target.anciennete != null)) out.push(recFields.anciennete || String(target.anciennete));
+    }
+    if (lbl.includes('code')) {
+      if (recFields.code || (target && target.code)) out.push(recFields.code || target.code);
+    }
+    for (const [k, v] of Object.entries(recFields)) {
+      if (lbl && (foldMatch(k) === lbl || lbl.includes(foldMatch(k)))) out.push(v);
+    }
+    if (target) {
+      for (const [k, v] of Object.entries(target)) {
+        if (v != null && typeof v !== 'object' && lbl && (foldMatch(k) === lbl || lbl.includes(foldMatch(k)))) out.push(String(v));
+      }
+    }
+    return [...new Set(out.map(x => String(x || '').trim()).filter(Boolean))];
+  };
+
+  for (let i = 0; i < sc.fields.length; i++) {
+    const g = (vals[i] || '').trim();
+    if (!g) return false;
+    const cands = candidatesForField(sc.fields[i], i);
+    if (!cands.length) return false;
+    if (!cands.some(c => matchValue(g, c, sc.fields[i]))) return false;
+  }
+  return true;
+}
+
+async function openValidate() {
+  const b = S.cur;
+  if (b.status === 'done') {
+    const sc = suspectSchemaOf(b);
+    const vals = Array.isArray(b.culpritValues) && b.culpritValues.length
+      ? b.culpritValues
+      : [b.culprit || '—', ...(b.culpritId ? [b.culpritId] : [])];
+    const body = h('div', {},
+      sc.fields.map((lbl, i) => h('div', { class: 'val-card' },
+        h('div', { class: 'vc-txt' },
+          h('div', { class: 'vc-lbl' }, lbl),
+          h('div', { class: 'vc-val' }, vals[i] || '—')))),
+      (b.attempts && b.attempts.length) ? h('div', { style: 'margin-top:8px' }, h('div', { class: 'hint' }, 'Historique des essais :'),
+        h('div', { class: 'att-list' }, b.attempts.map(a => h('span', { class: 'att-pill' + (a.ok ? ' ok' : '') }, (a.ok ? '✓ ' : '✕ ') + (Array.isArray(a.values) ? a.values.filter(Boolean).join(' · ') : (a.name + (a.idVal ? ' · ' + a.idVal : ''))))))) : null);
+    const r = await openModal('Enquête terminée', body, [{ label: 'Fermer', value: 0 }, { label: 'Recommencer l’enquête', cls: 'bad', value: 1 }]).promise;
+    if (r === 1 && await confirmBox('Recommencer ?', 'Surlignages, croix et avancement seront effacés (indices conservés).', 'Recommencer', 'bad')) { resetBook(b); S.undo = []; S.redo = []; setClue(0, true); V.redrawAll(); updateSuspectBadge(); await doSave(); toast('Enquête remise à zéro'); }
+    return;
+  }
+  let sol = await resolveBookSolution(b);
+  const sc = suspectSchemaOf(b);
+  const initVals = sc.fields.map((_, i) => {
+    if (b.draftAttempt && Array.isArray(b.draftAttempt.values)) return b.draftAttempt.values[i] || '';
+    if (i === 0) return (b.draftAttempt && b.draftAttempt.name) || '';
+    if (i === 1) return (b.draftAttempt && b.draftAttempt.idVal) || '';
+    return '';
+  });
+  let step = b.draftAttempt && (b.draftAttempt.name || (Array.isArray(b.draftAttempt.values) && b.draftAttempt.values[0])) ? 2 : 1;
+  let draft = { values: initVals, name: initVals[0] || '', idVal: initVals.slice(1).filter(Boolean).join(' · ') };
+  const body = h('div', {}); const mf = [];
+  let m = null;
+  function renderStep() {
+    body.innerHTML = '';
+    const ftr = m && m.el.querySelector('.mf'); if (ftr) ftr.innerHTML = '';
+    const setBtns = btns => {
+      if (!ftr) { mf.length = 0; mf.push(...btns); return; }
+      btns.forEach(bt => ftr.append(h('button', { class: 'btn ' + (bt.cls || ''), onclick: async () => { if (bt.fn) { const r = await bt.fn(m); if (r === false) return; } if (bt.close !== false) m.close(bt.value); } }, bt.label)));
+    };
+    if (step === 1) {
+      const inputs = sc.fields.map((lbl, i) =>
+        h('input', { type: 'text', placeholder: lbl + '…', value: draft.values[i] || '', style: 'font-size:17px' }));
+      put(body,
+        h('p', { style: 'margin:0 0 10px' }, (sol && sol.solved)
+          ? 'Indiquez les informations du suspect que vous pensez être le coupable pour le vérifier dans l’application :'
+          : 'Indiquez les informations du suspect que vous pensez être le coupable avant de vérifier :'),
+        inputs.map((inp, i) => h('div', { style: 'margin-bottom:10px' }, h('div', { style: 'font-size:13px;color:var(--mut);margin-bottom:4px' }, sc.fields[i]), inp)),
+        h('div', { style: 'display:flex;justify-content:flex-end;margin-bottom:6px' },
+          h('button', { class: 'btn sm', onclick: () => { m.close(); setTimeout(() => openSuspectSetup({ onDone: () => openValidate() }), 50); } }, 'Modifier les infos demandées')),
+        (b.attempts && b.attempts.length) ? h('div', { style: 'margin-top:8px' }, h('div', { class: 'hint' }, 'Déjà testés (incorrects) :'),
+          h('div', { class: 'att-list' }, b.attempts.filter(a => !a.ok).map(a => h('span', { class: 'att-pill' }, '✕ ' + (Array.isArray(a.values) ? a.values.filter(Boolean).join(' · ') : (a.name + (a.idVal ? ' · ' + a.idVal : ''))))))) : null);
+      setBtns([
+        { label: 'Annuler', value: 0 },
+        { label: 'Continuer →', cls: 'pri', close: false, fn: () => {
+          const vals = inputs.map(inp => inp.value.trim());
+          for (let i = 0; i < vals.length; i++) {
+            if (!vals[i]) { toast('Indiquez : ' + sc.fields[i]); inputs[i].focus(); return false; }
+          }
+          draft = { values: vals, name: vals[0] || '', idVal: vals.slice(1).join(' · ') };
+          b.draftAttempt = draft; changed(true); step = 2; renderStep();
+        } }
+      ]);
+      setTimeout(() => inputs[0] && inputs[0].focus(), 80);
+    } else {
+      const mkCard = (lbl, val) => {
+        const cp = h('button', { class: 'vc-copy', onclick: () => copyTextBtn(val, cp) }, ic('copy', 16), 'Copier');
+        return h('div', { class: 'val-card' }, h('div', { class: 'vc-txt' }, h('div', { class: 'vc-lbl' }, lbl), h('div', { class: 'vc-val' }, val)), cp);
+      };
+      const url = h('input', { type: 'url', placeholder: 'https://… (lien du site officiel)', value: b.officialUrl || '' });
+      const verifyInApp = async () => {
+        if (!sol || !sol.solved) return;
+        const ok = doesGuessMatchSolution(draft.values, sol, S.dyn, sc);
+        if (ok) {
+          b.culprit = draft.name; b.culpritId = draft.idVal || ''; b.culpritValues = draft.values; b.status = 'done';
+          (b.attempts = b.attempts || []).push({ name: b.culprit, idVal: b.culpritId, values: draft.values, ok: true, at: Date.now() });
+          b.draftAttempt = null; V.redrawAll(); updateSuspectBadge(); await doSave();
+          toast('Bravo ! C’est bien le coupable 🎉', 3400);
+          m.close(1);
+          if (S.settings.backupDays) setTimeout(() => backupPrompt('end'), 900);
+        } else {
+          (b.attempts = b.attempts || []).push({ name: draft.name, idVal: draft.idVal, values: draft.values, ok: false, at: Date.now() });
+          b.draftAttempt = null; changed();
+          toast('Ce n’est pas le bon coupable ❌', 3000);
+          m.close(0);
+        }
+      };
+
+      const siteBox = h('div', { style: 'margin-top:8px' },
+        h('div', { style: 'margin:0 0 6px;font-size:13px;color:var(--mut)' }, 'Lien du site officiel :'),
+        url,
+        h('div', { style: 'margin:8px 0 10px' }, h('button', { class: 'btn' + ((sol && sol.solved) ? '' : ' pri'), style: 'width:100%', onclick: () => { let u = url.value.trim(); if (/^(?!https?:)[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}(\/|$)/i.test(u)) { u = 'https://' + u; url.value = u; } if (!/^https?:\/\//i.test(u)) return toast('Collez un lien valide'); b.officialUrl = u; changed(true); window.open(u, '_blank', 'noopener'); } }, 'Ouvrir le site officiel')),
+        (sol && sol.solved) ? h('div', { class: 'aid-btns' },
+          h('button', { class: 'btn bad sm', onclick: () => { (b.attempts = b.attempts || []).push({ name: draft.name, idVal: draft.idVal, values: draft.values, ok: false, at: Date.now() }); b.draftAttempt = null; changed(); toast('Essai noté. Bonne continuation !', 2500); m.close(0); } }, '✕ Pas le bon'),
+          h('button', { class: 'btn ok sm', onclick: () => { b.culprit = draft.name; b.culpritId = draft.idVal || ''; b.culpritValues = draft.values; b.status = 'done'; (b.attempts = b.attempts || []).push({ name: b.culprit, idVal: b.culpritId, values: draft.values, ok: true, at: Date.now() }); b.draftAttempt = null; V.redrawAll(); updateSuspectBadge(); doSave(); toast('Enquête terminée 🎉'); m.close(1); if (S.settings.backupDays) setTimeout(() => backupPrompt('end'), 900); } }, '✓ C’était le bon !')) : null);
+
+      const analyzeBtn = (!sol || !sol.solved) && b.kind === 'dynamic'
+        ? h('div', { style: 'margin:10px 0 6px' },
+          h('button', {
+            class: 'btn pri',
+            style: 'width:100%',
+            disabled: SOLVING_BOOKS.has(b.id),
+            onclick: async () => {
+              sol = await solveDynBook(b.id, { silent: false });
+              if (m && document.body.contains(m.el)) renderStep();
+            }
+          }, SOLVING_BOOKS.has(b.id) ? 'Analyse automatique en cours…' : 'Analyser pour vérifier directement dans l’app'))
+        : null;
+
+      put(body,
+        h('div', { class: 'hint' }, 'Proposition retenue :'),
+        sc.fields.map((lbl, i) => draft.values[i] ? mkCard(lbl, draft.values[i]) : null),
+        (sol && sol.solved)
+          ? [
+            h('div', { style: 'margin:12px 0 8px' },
+              h('button', { class: 'btn pri', style: 'width:100%;padding:12px 14px;font-size:15px', onclick: verifyInApp }, '✓ Vérifier directement dans l’app')),
+            h('details', { class: 'dg', style: 'margin-top:10px;border-top:1px solid var(--bd);padding-top:6px' },
+              h('summary', { style: 'font-size:13px;color:var(--mut)' }, h('span', {}, 'Ou vérifier sur le site officiel')),
+              siteBox)
+          ]
+          : [
+            analyzeBtn,
+            h('div', { style: 'margin:10px 0 4px;font-size:13px;color:var(--mut)' }, '1. Vérifiez sur le site officiel :'),
+            siteBox,
+            h('div', { style: 'font-size:13px;color:var(--mut);margin-top:6px' }, '2. De retour ici, quel est le verdict du site ?')
+          ]);
+
+      if (sol && sol.solved) {
+        setBtns([
+          { label: '← Modifier', close: false, fn: () => { step = 1; renderStep(); } },
+          { label: 'Fermer', value: 0 }
+        ]);
+      } else {
+        setBtns([
+          { label: '← Modifier', close: false, fn: () => { step = 1; renderStep(); } },
+          { label: '✕ Pas le bon', cls: 'bad', fn: () => {
+            (b.attempts = b.attempts || []).push({ name: draft.name, idVal: draft.idVal, values: draft.values, ok: false, at: Date.now() });
+            b.draftAttempt = null; changed();
+            toast('Essai noté. Bonne continuation !', 2500);
+          } },
+          { label: '✓ C’était le bon !', cls: 'ok', fn: () => {
+            b.culprit = draft.name; b.culpritId = draft.idVal || ''; b.culpritValues = draft.values; b.status = 'done';
+            (b.attempts = b.attempts || []).push({ name: b.culprit, idVal: b.culpritId, values: draft.values, ok: true, at: Date.now() });
+            b.draftAttempt = null; V.redrawAll(); updateSuspectBadge(); doSave(); toast('Enquête terminée 🎉');
+            if (S.settings.backupDays) setTimeout(() => backupPrompt('end'), 900);
+          } }
+        ]);
+      }
+    }
+  }
+  renderStep();
+  m = openModal('Valider le suspect', body, mf.map(bt => ({ ...bt, fn: bt.close === false ? async () => { await bt.fn(m); return false; } : bt.fn })));
+}
+
+async function openAidsModal() {
+  const b = S.cur, dyn = S.dyn;
+  if (!b || b.kind !== 'dynamic' || !dyn) return toast('Aides disponibles uniquement sur les enquêtes scannées');
+  let sol = await resolveBookSolution(b);
+  const body = h('div', {});
+  let checkFeedback = null;
+  let zoneFeedback = '';
+
+  const buildMarkedSet = () => {
+    const s = new Set();
+    for (const a of (b.ann || [])) {
+      if (a.sid != null && (a.t === 'x' || a.t === 'h')) s.add(String(a.sid));
+    }
+    return s;
+  };
+
+  const getCanonicalList = () => (dyn.suspects || []).map((s, k) => ({
+    s,
+    k,
+    sid: String(s.id != null ? s.id : `${s.page_num || 1}_${k + 1}`)
+  }));
+
+  const resolveCulpritSid = () => {
+    if (!sol || !sol.solved) return '';
+    const list = getCanonicalList();
+    if (sol.sid && list.some(x => x.sid === String(sol.sid))) return String(sol.sid);
+    const nom = (sol.name || (sol.culprit && sol.culprit.nom)) ? foldMatch(sol.name || sol.culprit.nom) : '';
+    if (nom) {
+      const m = list.find(x => foldMatch(x.s.nom) === nom);
+      if (m) return m.sid;
+    }
+    return String(sol.sid || '');
+  };
+
+  const renderBody = () => {
+    body.innerHTML = '';
+    const isSolving = SOLVING_BOOKS.has(b.id);
+    if (isSolving) {
+      put(body,
+        h('div', { class: 'aid-card' },
+          h('strong', {}, 'Analyse automatique en cours…'),
+          h('small', {}, 'L’application déduit la solution en arrière-plan sans jamais vous la révéler. Selon les indices, cela peut prendre 1 à 3 minutes.')));
+      return;
+    }
+    if (!sol || !sol.solved) {
+      put(body,
+        h('div', { class: 'aid-card' },
+          h('strong', {}, 'Solution cachée non disponible'),
+          h('small', {}, (sol && sol.reason)
+            ? `Dernière analyse : ${sol.reason}`
+            : 'Cette enquête n’a pas encore été analysée en arrière-plan (ou a été importée avant cette mise à jour).'),
+          h('div', { class: 'aid-btns' },
+            h('button', {
+              class: 'btn pri',
+              onclick: async () => {
+                await solveDynBook(b.id, { silent: false });
+                sol = await resolveBookSolution(b);
+                renderBody();
+              }
+            }, 'Analyser l’enquête maintenant'))));
+      return;
+    }
+
+    const culpritSid = resolveCulpritSid();
+    const allList = getCanonicalList();
+    const markedSet = buildMarkedSet();
+    const unmarkedInnocents = allList.filter(x => x.sid !== culpritSid && !markedSet.has(x.sid));
+    const meta = (V.getDynAidMeta && V.getDynAidMeta()) || { isNativePaged: false, pages: [], cardMap: [] };
+    const pIdxBySid = new Map(meta.cardMap.map(c => [String(c.sid), c.pIdx]));
+    const innocentPages = (meta.isNativePaged && meta.pages.length > 1)
+      ? meta.pages.filter(p => !p.sids.includes(culpritSid) && !(b.disabled || []).includes(p.idx) && !p.hidden)
+      : [];
+
+    const eliminateInnocents = frac => {
+      if (!unmarkedInnocents.length) return toast('Tous les suspects innocents sont déjà marqués');
+      const count = Math.max(1, Math.min(unmarkedInnocents.length, Math.round(unmarkedInnocents.length * frac)));
+      const pool = [...unmarkedInnocents];
+      for (let i = pool.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [pool[i], pool[j]] = [pool[j], pool[i]];
+      }
+      const picked = pool.slice(0, count);
+      const before = snap();
+      for (const item of picked) {
+        const pIdx = pIdxBySid.has(item.sid) ? pIdxBySid.get(item.sid) : 0;
+        b.ann.push({ id: uid(), t: 'x', sid: item.sid, page: pIdx, clue: null, color: '#ef4444' });
+      }
+      pushUndo(before);
+      if (b.status === 'new') b.status = 'doing';
+      V.redrawDynAll();
+      if (V.repackDyn) V.repackDyn();
+      updateSuspectBadge();
+      updatePageStrip();
+      changed();
+      checkFeedback = null;
+      toast(`${picked.length} suspect${picked.length > 1 ? 's' : ''} innocent${picked.length > 1 ? 's' : ''} retiré${picked.length > 1 ? 's' : ''} ✓`, 2600);
+      renderBody();
+    };
+
+    const hideInnocentPages = () => {
+      if (!innocentPages.length) return toast('Aucune page innocente restante à masquer');
+      const count = Math.max(1, Math.ceil(innocentPages.length * 0.5));
+      const pool = [...innocentPages];
+      for (let i = pool.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [pool[i], pool[j]] = [pool[j], pool[i]];
+      }
+      const picked = pool.slice(0, count);
+      const before = snap();
+      b.disabled = [...new Set([...(b.disabled || []), ...picked.map(p => p.idx)])];
+      pushUndo(before);
+      if (b.status === 'new') b.status = 'doing';
+      V.refreshHidden();
+      V.redrawDynAll();
+      if (picked.some(p => p.idx === V.curPage)) {
+        const nxt = meta.pages.find(p => !b.disabled.includes(p.idx) && !p.hidden);
+        if (nxt) V.goTo(nxt.idx, true);
+      }
+      pagesUI();
+      updatePageStrip();
+      changed();
+      toast(`${picked.length} page${picked.length > 1 ? 's' : ''} innocente${picked.length > 1 ? 's' : ''} masquée${picked.length > 1 ? 's' : ''} ✓`, 2600);
+      renderBody();
+    };
+
+    const culpritIdx = allList.findIndex(x => x.sid === culpritSid);
+    const halfText = culpritIdx >= 0
+      ? (culpritIdx < Math.ceil(allList.length / 2)
+        ? 'Le coupable se trouve dans la première moitié des suspects.'
+        : 'Le coupable se trouve dans la seconde moitié des suspects.')
+      : 'Position exacte indisponible.';
+
+    put(body,
+      h('div', { class: 'hint', style: 'margin-bottom:10px' }, 'Ces aides utilisent la solution enregistrée en arrière-plan sans jamais révéler le coupable.'),
+      h('div', { class: 'aid-card' },
+        h('strong', {}, 'Vérifier votre avancée'),
+        h('small', {}, 'Contrôle si vous avez déjà barré ou surligné le coupable par erreur.'),
+        h('div', { class: 'aid-btns' },
+          h('button', {
+            class: 'btn pri sm',
+            onclick: () => {
+              const hit = buildMarkedSet().has(culpritSid);
+              checkFeedback = hit ? 'hit' : 'safe';
+              renderBody();
+            }
+          }, 'Le coupable est-il barré ?')),
+        checkFeedback === 'safe' ? h('div', { class: 'aid-res ok' }, 'Rassurez-vous : le coupable est toujours en jeu (non barré / non surligné).') : null,
+        checkFeedback === 'hit' ? h('div', { class: 'aid-res warn' },
+          h('div', {}, 'Attention : vous avez barré ou surligné le coupable !'),
+          h('div', { class: 'aid-btns' },
+            h('button', {
+              class: 'btn sm',
+              onclick: () => {
+                const before = snap();
+                b.ann = (b.ann || []).filter(a => String(a.sid || '') !== culpritSid);
+                pushUndo(before);
+                V.redrawDynAll();
+                if (V.repackDyn) V.repackDyn();
+                updateSuspectBadge();
+                updatePageStrip();
+                changed();
+                checkFeedback = 'cleared';
+                toast('Marquage du coupable retiré sans le révéler ✓');
+                renderBody();
+              }
+            }, 'Retirer discrètement son marquage'))) : null,
+        checkFeedback === 'cleared' ? h('div', { class: 'aid-res ok' }, 'Marquage du coupable retiré sans révéler son identité ✓') : null),
+
+      h('div', { class: 'aid-card' },
+        h('strong', {}, 'Éliminer des suspects innocents'),
+        h('small', {}, unmarkedInnocents.length
+          ? `${unmarkedInnocents.length} suspect${unmarkedInnocents.length > 1 ? 's' : ''} innocent${unmarkedInnocents.length > 1 ? 's' : ''} restant${unmarkedInnocents.length > 1 ? 's' : ''} non marqué${unmarkedInnocents.length > 1 ? 's' : ''}.`
+          : 'Tous les suspects innocents ont déjà été marqués !'),
+        h('div', { class: 'aid-btns' },
+          h('button', { class: 'btn sm', disabled: !unmarkedInnocents.length, onclick: () => eliminateInnocents(0.25) }, 'Retirer 25 %'),
+          h('button', { class: 'btn sm', disabled: !unmarkedInnocents.length, onclick: () => eliminateInnocents(0.5) }, 'Retirer 50 %'))),
+
+      innocentPages.length ? h('div', { class: 'aid-card' },
+        h('strong', {}, 'Masquer des pages innocentes'),
+        h('small', {}, `${innocentPages.length} page${innocentPages.length > 1 ? 's' : ''} sans le coupable encore affichée${innocentPages.length > 1 ? 's' : ''}.`),
+        h('div', { class: 'aid-btns' },
+          h('button', { class: 'btn sm', onclick: hideInnocentPages },
+            `Masquer ${Math.max(1, Math.ceil(innocentPages.length * 0.5))} page${Math.ceil(innocentPages.length * 0.5) > 1 ? 's' : ''}`))) : null,
+
+      h('div', { class: 'aid-card' },
+        h('strong', {}, 'Indice de zone'),
+        h('small', {}, 'Indique dans quelle moitié de l’enquête chercher.'),
+        h('div', { class: 'aid-btns' },
+          h('button', { class: 'btn sm', onclick: () => { zoneFeedback = halfText; renderBody(); } }, 'Afficher la moitié')),
+        zoneFeedback ? h('div', { class: 'aid-res ok' }, zoneFeedback) : null),
+
+      h('div', { style: 'display:flex;justify-content:flex-end;margin-top:6px' },
+        h('button', {
+          class: 'btn sm',
+          onclick: async () => {
+            await solveDynBook(b.id, { silent: false });
+            sol = await resolveBookSolution(b);
+            checkFeedback = null;
+            zoneFeedback = '';
+            renderBody();
+          }
+        }, 'Ré-analyser l’enquête')));
+  };
+
+  renderBody();
+  const onSolveUpdate = id => {
+    if (id !== b.id) return;
+    resolveBookSolution(b).then(nextSol => { sol = nextSol; renderBody(); });
+  };
+  SOLVE_LISTENERS.add(onSolveUpdate);
+  const modal = openModal('Aides d’enquête', body, [{ label: 'Fermer', value: 0 }]);
+  modal.promise.finally(() => SOLVE_LISTENERS.delete(onSolveUpdate));
+}
+
+/* ---------------------------------------------------------------- détection mots (pixels) */
+function detectWord(g, w, hgt, px, py, sens) {
+  const T = 115; const gapRows = Math.max(2, Math.round(w / 600));
+  px = Math.round(px); py = Math.round(py); if (px < 0 || py < 0 || px >= w || py >= hgt) return null;
+  const x0 = Math.max(0, Math.round(px - w * 0.17)), x1 = Math.min(w - 1, Math.round(px + w * 0.17));
+  /* colonnes « barre » (bord sombre, trait vertical) : ignorées */
+  const bc = new Map(), yA = Math.max(0, py - Math.round(w * 0.1)), yB = Math.min(hgt - 1, py + Math.round(w * 0.1));
+  const isBar = x => { let v = bc.get(x); if (v === undefined) { let n = 0; for (let y = yA; y <= yB; y++) if (g[y * w + x] < T) n++; v = n > 0.9 * (yB - yA + 1); bc.set(x, v); } return v; };
+  const rowInk = y => { let c = 0; for (let x = x0; x <= x1; x++) if (g[y * w + x] < T && !isBar(x) && ++c >= 2) return true; return false; };
+  const tol = Math.round(w * 0.012); let y = -1;
+  for (let d = 0; d <= tol; d++) { if (py - d >= 0 && rowInk(py - d)) { y = py - d; break; } if (py + d < hgt && rowInk(py + d)) { y = py + d; break; } }
+  if (y < 0) return null;
+  let ya = y, yb = y, miss = 0;
+  for (let yy = y - 1; yy >= 0; yy--) { if (rowInk(yy)) { ya = yy; miss = 0; } else if (++miss > gapRows) break; }
+  miss = 0; for (let yy = y + 1; yy < hgt; yy++) { if (rowInk(yy)) { yb = yy; miss = 0; } else if (++miss > gapRows) break; }
+  const bandH = yb - ya + 1; if (bandH > w * 0.12) return null;
+  const colInk = x => { if (isBar(x)) return false; let c = 0; for (let yy = ya; yy <= yb; yy++) if (g[yy * w + x] < T && ++c >= 2) return true; return false; };
+  let x = -1; for (let d = 0; d <= tol * 2; d++) { if (px - d >= 0 && colInk(px - d)) { x = px - d; break; } if (px + d < w && colInk(px + d)) { x = px + d; break; } }
+  if (x < 0) return null;
+  const thr = Math.max(3, Math.round(bandH * 0.2 * sens));
+  let xa = x, xb = x; miss = 0;
+  for (let xx = x - 1; xx >= 0; xx--) { if (colInk(xx)) { xa = xx; miss = 0; } else if (++miss > thr) break; }
+  miss = 0; for (let xx = x + 1; xx < w; xx++) { if (colInk(xx)) { xb = xx; miss = 0; } else if (++miss > thr) break; }
+  let ya2 = yb, yb2 = ya; for (let yy = ya; yy <= yb; yy++) for (let xx = xa; xx <= xb; xx++) if (g[yy * w + xx] < T && !isBar(xx)) { if (yy < ya2) ya2 = yy; if (yy > yb2) yb2 = yy; break; }
+  const padx = Math.max(2, bandH * 0.1), pady = Math.max(2, bandH * 0.08);
+  return { x: (xa - padx) / w, y: (ya2 - pady) / w, w: (xb - xa + 1 + padx * 2) / w, h: (yb2 - ya2 + 1 + pady * 2) / w };
+}
+const grayCache = new Map();
+async function getGray(i) {
+  if (grayCache.has(i)) return grayCache.get(i);
+  const c = await renderThumb(S.doc, i + 1, 1800); const ctx = c.getContext('2d'); const d = ctx.getImageData(0, 0, c.width, c.height).data;
+  const g = new Uint8Array(c.width * c.height); for (let k = 0, j = 0; k < d.length; k += 4, j++) g[j] = (d[k] * 0.3 + d[k + 1] * 0.59 + d[k + 2] * 0.11);
+  const o = { data: g, w: c.width, h: c.height }; grayCache.set(i, o); if (grayCache.size > 3) grayCache.delete(grayCache.keys().next().value); return o;
+}
+
+/* ---------------------------------------------------------------- visionneuse */
+const V = (() => {
+  let vp, stage, doc, book, dynData = null, dynStageEl = null, dynCardMap = new Map(), pages = [], TW = 0, TH = 0, s = 1, tx = 0, ty = 0, GAP = 8, M = 8, MAXZ = 6;
+  let ready = false, laid = false, userMoved = false, snapT = 0;
+  let dynNativePaged = false, dynSourceEntries = [], dynSig = '', isRebuildingDyn = false;
+  let ptrs = new Map(), gest = null, raf = 0, vis = 0, hiT = 0, posT = 0, pinchUntil = 0, lastTap = { t: 0, x: 0, y: 0 }, docGen = 0, lastDynSid = null;
+  const dpr = Math.min(window.devicePixelRatio || 1, 3);
+  const api = { curPage: 0 };
+  const NS = 'http://www.w3.org/2000/svg';
+  const horiz = () => S.settings.scroll === 'h';
+  api.isNativePaged = () => dynNativePaged;
+  api.pageCount = () => pages.length || (book ? book.numPages : 1) || 1;
+
+  api.init = () => {
+    vp = $('#vp'); stage = $('#stage');
+    vp.addEventListener('pointerdown', onDown); vp.addEventListener('pointermove', onMove);
+    vp.addEventListener('pointerup', onUp); vp.addEventListener('pointercancel', onUp);
+    vp.addEventListener('scroll', () => { vp.scrollTop = 0; vp.scrollLeft = 0; });
+    vp.addEventListener('wheel', e => {
+      e.preventDefault();
+      if (e.ctrlKey) {
+        const r = vp.getBoundingClientRect();
+        zoomAt(e.clientX - r.left, e.clientY - r.top, s * Math.exp(-e.deltaY * 0.01));
+      } else if (horiz() && s <= 1.02) {
+        const delta = Math.abs(e.deltaX) >= Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+        tx -= delta;
+        ty = 0;
+        clampT(); applyT();
+      } else {
+        tx -= e.deltaX; ty -= e.deltaY; clampT(); applyT();
+      }
+    }, { passive: false });
+    new ResizeObserver(() => api.layout()).observe(vp);
+  };
+  api.setScrollMode = () => {
+    const p = api.curPage;
+    s = 1; tx = 0; ty = 0;
+    if (dynData && !dynNativePaged) {
+      rebuildDynDom(true);
+      return;
+    }
+    doLayout();
+    api.goTo(p, false);
+  };
+  api.unload = () => {
+    ready = false; laid = false; docGen++; pages = []; dynData = null; dynStageEl = null; dynCardMap.clear(); lastDynSid = null;
+    dynNativePaged = false; dynSourceEntries = []; dynSig = '';
+    if (stage) stage.innerHTML = ''; doc = null; grayCache.clear();
+    const zr = $('#zrst'); if (zr) zr.classList.add('hidden');
+  };
+  api.refreshNum = () => { const pin = $('#pin'); if (pin && document.activeElement !== pin) pin.value = api.curPage + 1; const pt = $('#ptot'); if (pt) pt.textContent = '/ ' + api.pageCount(); };
+  api.resetZoom = () => { if (!vp || (!doc && !dynData)) return; zoomAt(vp.clientWidth / 2, vp.clientHeight / 2, 1); };
+
+  const DYN_SKIP_KEYS = new Set(['id', 'page_num', 'ordre_page', 'nouvelle_ligne', 'nom', 'atelier', 'poste', 'anciennete', 'code', 'img', 'badges', 'badgeGroups']);
+  const initialsOf = n => String(n || '?').trim().split(/[\s-]+/).slice(0, 2).map(w => w[0] || '').join('').toUpperCase() || '?';
+  const isChipsList = list => list.length > 0 && list.every(x => !x.img && !x.atelier && !x.poste && x.anciennete == null && !x.code && !(x.badges && x.badges.length) && !(x.badgeGroups && x.badgeGroups.length));
+  function mkBadgeEl(bg, dyn) {
+    const u = dynAssetUrl(dyn, bg);
+    if (u) return h('img', { class: 'dbadge', src: u, alt: '', loading: 'lazy' });
+    const bn = baseName(bg), active = /_1\.[a-z]+$/i.test(bn), idxM = bn.match(/(\d+)/);
+    const kind = idxM ? parseInt(idxM[1], 10) % 4 : 0;
+    const glyph = [
+      '<circle cx="10" cy="9" r="3"/><path d="M10 12v5M10 15h2.5"/>',
+      '<rect x="6" y="8.5" width="8" height="6.5" rx="1"/><path d="M10 8.5V15M6 11h8M8 8.5c0-1.5 2-1.5 2 0s2-1.5 2 0"/>',
+      '<rect x="5.5" y="7.5" width="9" height="6" rx="1"/><path d="M5.5 8l4.5 3.5L14.5 8"/>',
+      '<path d="M10 6.5c2 0 3.5 1.8 3.5 4 0 2-1.5 3.5-3.5 3.5s-3.5-1.5-3.5-3.5c0-2.2 1.5-4 3.5-4z"/><path d="M7.5 7L6 4.5M12.5 7L14 4.5"/>'
+    ][kind];
+    return h('span', { class: 'dbadge-fb' + (active ? ' on' : ''), html: `<svg viewBox="0 0 20 20">${glyph}</svg>` });
+  }
+  function dynCrossSvg(col, strokeW = 12) {
+    const sh = S.settings.shape || 'cross';
+    let inner = '<path d="M14 14L86 86M86 14L14 86"/>';
+    if (sh === 'square') inner = '<rect x="10" y="10" width="80" height="80" rx="8"/>';
+    else if (sh === 'custom' && S.settings.custom && S.settings.custom.length) {
+      inner = '<path d="' + S.settings.custom.map(st => st.map((p, k) => (k ? 'L' : 'M') + (8 + p[0] * 84).toFixed(1) + ' ' + (8 + p[1] * 84).toFixed(1)).join('')).join('') + '"/>';
+    }
+    return `<g fill="none" stroke="${col}" stroke-width="${strokeW}" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.92">${inner}</g>`;
+  }
+
+  function findAnchorCandidates() {
+    if (!dynData || !vp || !pages[api.curPage]) return null;
+    const pgEl = pages[api.curPage].el;
+    if (!pgEl || pgEl.style.display === 'none') return null;
+    const vr = vp.getBoundingClientRect();
+    const vis = [];
+    for (const el of pgEl.querySelectorAll('[data-sid]')) {
+      const cs = getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) continue;
+      const visW = Math.max(0, Math.min(r.right, vr.right) - Math.max(r.left, vr.left));
+      const visH = Math.max(0, Math.min(r.bottom, vr.bottom) - Math.max(r.top, vr.top));
+      const visRatio = (visW * visH) / Math.max(1, r.width * r.height);
+      vis.push({ el, sid: el.dataset.sid, r, visW, visH, visRatio });
+    }
+    if (!vis.length) return null;
+    const inView = vis.filter(v => v.visW > 12 && v.visH > 24);
+    const mostly = inView.filter(v => v.visRatio >= 0.5 || (v.visH >= Math.min(v.r.height * 0.55, vr.height * 0.5) && v.visW >= v.r.width * 0.55));
+    let pool;
+    if (mostly.length) {
+      pool = [...mostly];
+      const cx = (vr.left + vr.right) / 2;
+      pool.sort((a, b) => {
+        const dy = a.r.top - b.r.top;
+        if (Math.abs(dy) > 18) return dy;
+        if (s > 1.05) {
+          const da = Math.abs((a.r.left + a.r.right) / 2 - cx);
+          const db = Math.abs((b.r.left + b.r.right) / 2 - cx);
+          return da - db;
+        }
+        return a.r.left - b.r.left;
+      });
+      if (lastDynSid) {
+        const idxLast = pool.findIndex(v => v.sid === lastDynSid);
+        if (idxLast > 0) {
+          const [picked] = pool.splice(idxLast, 1);
+          pool.unshift(picked);
+        }
+      }
+    } else if (inView.length) {
+      pool = [...inView].sort((a, b) => b.visRatio - a.visRatio);
+    } else {
+      pool = vis;
+    }
+    return { vr, list: pool.map((v, k) => ({ sid: v.sid, el: v.el, dx: v.r.left - vr.left, dy: v.r.top - vr.top, first: k === 0 })) };
+  }
+  function applyAnchor(anchor) {
+    if (!anchor || !anchor.list.length) return;
+    const targetDy = anchor.list[0].dy;
+    for (const item of anchor.list) {
+      const cs = getComputedStyle(item.el);
+      if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+      const nr = item.el.getBoundingClientRect();
+      if (nr.width <= 0 || nr.height <= 0) continue;
+      if (item.first && s > 1.02) tx += (anchor.vr.left + item.dx) - nr.left;
+      ty += (anchor.vr.top + (item.first ? item.dy : targetDy)) - nr.top;
+      clampT();
+      applyT();
+      break;
+    }
+  }
+  function dynPageDoneSet() {
+    const done = new Set();
+    if (!dynData || !book || pages.length <= 1) return done;
+    const marked = new Set();
+    for (const a of (book.ann || [])) {
+      if (a.sid != null && (a.t === 'x' || a.t === 'h')) marked.add(String(a.sid));
+    }
+    pages.forEach((p, i) => {
+      if (p.sids && p.sids.length && p.sids.every(sid => marked.has(sid))) done.add(i);
+    });
+    return done;
+  }
+  api.autoDoneSet = () => dynPageDoneSet();
+  api.hiddenCount = () => {
+    if (!book) return 0;
+    const off = S.settings && S.settings.hide && S.settings.hide.pgoff;
+    const dis = (dynData && !dynNativePaged) ? [] : (book.disabled || []);
+    const man = off ? [] : dis;
+    const auto = dynPageDoneSet();
+    const all = new Set(man);
+    auto.forEach(i => all.add(i));
+    return all.size;
+  };
+  function syncDynStageMode() {
+    if (!dynStageEl || !dynData || !book) return;
+    const ordered = dynOrderMatters(book, dynData);
+    dynStageEl.classList.toggle('dyn-order', ordered);
+    dynStageEl.classList.toggle('dyn-free', !ordered);
+    dynStageEl.classList.toggle('hide-hl', !!book.hideHl);
+    dynStageEl.classList.toggle('dyn-cont', !dynNativePaged && !horiz());
+  }
+  function syncDynEmptyPages() {
+    if (!dynData || !book) return;
+    const hideFree = !!book.hideHl && !dynOrderMatters(book, dynData);
+    for (const p of pages) {
+      const items = [...p.el.querySelectorAll('[data-sid]')];
+      const allHidden = !p.hidden && hideFree && pages.length <= 1 && (items.length === 0 || items.every(el => el.classList.contains('is-h') || el.classList.contains('is-x')));
+      let msg = p.el.querySelector('.dyn-empty-msg');
+      if (allHidden && !msg) {
+        msg = h('div', { class: 'dyn-empty-msg' }, 'Tous les suspects sont marqués. Désactivez « Masquer les surlignés / barrés » dans Menu ≡ pour les revoir.');
+        p.el.append(msg);
+      } else if (!allHidden && msg) {
+        msg.remove();
+      }
+    }
+  }
+  function syncDynAllDoneBox() {
+    if (!dynStageEl || !dynData) return;
+    let box = dynStageEl.querySelector('.dyn-all-done');
+    const allHidden = pages.length > 1 && pages.every(p => p.hidden);
+    if (allHidden) {
+      if (!box) {
+        box = h('div', { class: 'dyn-all-done' },
+          h('b', {}, 'Toutes les pages sont complètes ✓'),
+          h('p', {}, 'Tous les suspects de chaque page ont été marqués et les pages ont été masquées.'),
+          h('div', { class: 'dad-acts' },
+            h('button', { class: 'btn pri', onclick: openValidate }, 'Valider le coupable'),
+            h('button', { class: 'btn', onclick: togglePagesAll }, 'Réafficher les pages')));
+        dynStageEl.append(box);
+      }
+    } else if (box) {
+      box.remove();
+    }
+  }
+  function fitParchmentFont(pgEl, vh = 0, fitWidthOnly = false) {
+    if (!dynData || !pgEl || pgEl.style.display === 'none') return;
+    const chipsEl = pgEl.querySelector('.dchips');
+    const parchEl = pgEl.querySelector('.dparchment');
+    if (!chipsEl || !parchEl) return;
+    const freeHide = !!(dynStageEl && dynStageEl.classList.contains('dyn-free') && dynStageEl.classList.contains('hide-hl'));
+    chipsEl.style.removeProperty('--chip-fs');
+    chipsEl.style.removeProperty('--chip-gap');
+    chipsEl.style.removeProperty('--chip-lh');
+    parchEl.style.removeProperty('--parch-py');
+    pgEl.style.minHeight = '';
+    pgEl.style.height = '';
+    pgEl.style.alignSelf = '';
+    parchEl.style.flex = '';
+    if (freeHide) return;
+
+    pgEl.style.minHeight = '0';
+    pgEl.style.height = 'auto';
+    pgEl.style.alignSelf = 'flex-start';
+    parchEl.style.flex = '0 0 auto';
+
+    const isFitLines = chipsEl.classList.contains('fit-lines');
+    const avail = chipsEl.clientWidth;
+    let fs = isFitLines ? 15.5 : 15;
+    if (isFitLines && avail > 40) {
+      chipsEl.style.setProperty('--chip-fs', fs + 'px');
+      const lines = [...chipsEl.querySelectorAll('.dline')];
+      let maxW = 0;
+      for (const ln of lines) if (ln.scrollWidth > maxW) maxW = ln.scrollWidth;
+      if (maxW > avail) {
+        fs = clamp((fs * (avail - 3)) / maxW, 6.5, 15.5);
+        chipsEl.style.setProperty('--chip-fs', fs.toFixed(2) + 'px');
+        for (let step = 0; step < 8; step++) {
+          maxW = 0;
+          for (const ln of lines) if (ln.scrollWidth > maxW) maxW = ln.scrollWidth;
+          if (maxW <= avail || fs <= 6.5) break;
+          fs = Math.max(6.5, fs - 0.35);
+          chipsEl.style.setProperty('--chip-fs', fs.toFixed(2) + 'px');
+        }
+      }
+    }
+
+    const maxParchH = (!fitWidthOnly && vh > 140) ? Math.max(140, vh - 20) : 0;
+    if (maxParchH > 0 && parchEl.offsetHeight > maxParchH) {
+      chipsEl.style.setProperty('--chip-gap', '3px');
+      chipsEl.style.setProperty('--chip-lh', '1.12');
+      parchEl.style.setProperty('--parch-py', '6px');
+      if (parchEl.offsetHeight > maxParchH) {
+        const ratio = maxParchH / Math.max(1, parchEl.offsetHeight);
+        fs = clamp(fs * Math.sqrt(ratio), 5.5, fs);
+        chipsEl.style.setProperty('--chip-fs', fs.toFixed(2) + 'px');
+        for (let step = 0; step < 18; step++) {
+          if (parchEl.offsetHeight <= maxParchH || fs <= 5.5) break;
+          fs = Math.max(5.5, fs - 0.45);
+          chipsEl.style.setProperty('--chip-fs', fs.toFixed(2) + 'px');
+        }
+        if (parchEl.offsetHeight > maxParchH) {
+          chipsEl.style.setProperty('--chip-gap', '0px');
+          chipsEl.style.setProperty('--chip-lh', '1.0');
+          parchEl.style.setProperty('--parch-py', '4px');
+        }
+      }
+    }
+
+    pgEl.style.minHeight = '';
+    pgEl.style.height = '';
+    pgEl.style.alignSelf = '';
+    parchEl.style.flex = '';
+  }
+  function fitDynCards(pgEl, vh = 0) {
+    if (!dynData || !pgEl || pgEl.style.display === 'none') return;
+    const gridEl = pgEl.querySelector('.dgrid');
+    if (!gridEl) return;
+    gridEl.style.removeProperty('--card-gap');
+    gridEl.style.removeProperty('--card-zoom');
+    if (!dynNativePaged && !horiz()) return;
+    const maxH = vh > 140 ? Math.max(160, vh - 18) : 0;
+    if (!maxH) return;
+    pgEl.style.minHeight = '0';
+    pgEl.style.height = 'auto';
+    pgEl.style.alignSelf = 'flex-start';
+    gridEl.style.flex = '0 0 auto';
+    if (gridEl.scrollHeight > maxH) {
+      const locked = hasDynLineBreaks(dynData);
+      const pref = locked ? 0 : (normUI().dynCols || 0);
+      if (pref === 0 && dynNativePaged) {
+        let curC = parseInt(dynStageEl.style.getPropertyValue('--dcol') || '2', 10) || 2;
+        while (curC < 6 && gridEl.scrollHeight > maxH) {
+          curC++;
+          gridEl.style.setProperty('--dcol', String(curC));
+          gridEl.className = 'dgrid cols-' + curC;
+        }
+      }
+      if (gridEl.scrollHeight > maxH) {
+        gridEl.style.setProperty('--card-gap', '4px');
+      }
+      if (gridEl.scrollHeight > maxH) {
+        const z = clamp((maxH - 4) / Math.max(1, gridEl.scrollHeight), 0.45, 0.99);
+        gridEl.style.setProperty('--card-zoom', z.toFixed(3));
+      }
+    }
+    pgEl.style.minHeight = '';
+    pgEl.style.height = '';
+    pgEl.style.alignSelf = '';
+    gridEl.style.flex = '';
+  }
+  function dynColsValue(vw) {
+    const locked = hasDynLineBreaks(dynData);
+    const pref = locked ? 0 : (normUI().dynCols || 0);
+    const cols = pref > 0 ? pref : (vw >= 1020 ? 5 : vw >= 720 ? 4 : vw >= 480 ? 3 : 2);
+    return { locked, pref, cols };
+  }
+  function buildChipNode(s, sid) {
+    const mkSvg = document.createElementNS(NS, 'svg');
+    mkSvg.setAttribute('class', 'dcmark'); mkSvg.setAttribute('viewBox', '0 0 100 100'); mkSvg.setAttribute('preserveAspectRatio', 'none');
+    return h('button', { type: 'button', class: 'dchip', 'data-sid': sid },
+      h('span', { class: 'dcnom' }, s.nom || sid),
+      mkSvg);
+  }
+  function buildCardNode(s, sid, hasImgsMeta) {
+    const imgUrl = dynAssetUrl(dynData, s.img);
+    const mkSvg = document.createElementNS(NS, 'svg');
+    mkSvg.setAttribute('class', 'dmark'); mkSvg.setAttribute('viewBox', '0 0 100 100'); mkSvg.setAttribute('preserveAspectRatio', 'none');
+    const media = (imgUrl || s.img || hasImgsMeta)
+      ? h('div', { class: 'dmedia' },
+          imgUrl ? h('img', { class: 'dphoto', src: imgUrl, alt: s.nom || '', loading: 'lazy' })
+            : h('div', { class: 'dnoimg' }, h('span', {}, initialsOf(s.nom))),
+          mkSvg)
+      : h('div', { class: 'dmedia dmedia-txt' }, mkSvg);
+    const extras = [];
+    for (const [key, val] of Object.entries(s)) {
+      if (DYN_SKIP_KEYS.has(key) || val == null || val === '') continue;
+      if (Array.isArray(val)) continue;
+      extras.push(h('div', { class: 'dinfo' }, String(val)));
+    }
+    const badgeList = [...(s.badges || []), ...((s.badgeGroups || []).flat())].filter(Boolean);
+    return h('div', { class: 'dcard', 'data-sid': sid },
+      h('span', { class: 'dpin', 'aria-hidden': 'true' }),
+      media,
+      h('div', { class: 'dnom' }, s.nom || (`Suspect ${sid}`)),
+      s.atelier ? h('div', { class: 'datelier' }, s.atelier) : null,
+      s.poste ? h('div', { class: 'dinfo' }, s.poste) : null,
+      s.anciennete != null ? h('div', { class: 'dinfo' }, typeof s.anciennete === 'number' ? `Ancienneté : ${s.anciennete} ans` : String(s.anciennete)) : null,
+      s.code ? h('div', { class: 'dcode' }, `Code : ${s.code}`) : null,
+      ...extras,
+      badgeList.length ? h('div', { class: 'dbadges' }, badgeList.map(bg => mkBadgeEl(bg, dynData))) : null);
+  }
+  function paintDynMarks() {
+    if (!dynData || !book) return;
+    const xMap = new Map(), hMap = new Map();
+    for (const a of (book.ann || [])) {
+      if (a.sid == null) continue;
+      const k = String(a.sid);
+      if (a.t === 'x') xMap.set(k, a);
+      else if (a.t === 'h') hMap.set(k, a);
+    }
+    const op = clamp(S.settings.hlOp != null ? S.settings.hlOp : 0.5, 0.2, 0.9);
+    for (const [sid, entry] of dynCardMap.entries()) {
+      const xa = xMap.get(sid) || null, ha = hMap.get(sid) || null;
+      const el = entry.el;
+      el.classList.toggle('is-x', !!xa);
+      el.classList.toggle('is-h', !!ha);
+      const xc = xa ? colorOf(xa) : '';
+      const hc = ha ? colorOf(ha) : '';
+      if (xc) el.style.setProperty('--xc', xc); else el.style.removeProperty('--xc');
+      if (hc) { el.style.setProperty('--hc', hc); el.style.setProperty('--hop', String(op)); }
+      else { el.style.removeProperty('--hc'); }
+      const mkSvg = el.querySelector(entry.isChip ? '.dcmark' : '.dmark');
+      if (mkSvg) mkSvg.innerHTML = xa ? dynCrossSvg(xc, entry.isChip ? 8 : 13) : '';
+    }
+  }
+  function rebuildDynDom(preserveAnchor = true) {
+    if (!dynData || !book || !vp || isRebuildingDyn) return;
+    isRebuildingDyn = true;
+    try {
+      const vw = vp.clientWidth || window.innerWidth || 375;
+      const vh = vp.clientHeight || window.innerHeight || 600;
+      const hz = horiz();
+      const { locked, pref, cols } = dynColsValue(vw);
+      const hideFree = !!book.hideHl && !dynOrderMatters(book, dynData);
+      let anchorSid = null;
+      if (preserveAnchor && laid) {
+        const cand = findAnchorCandidates();
+        anchorSid = (cand && cand.list && cand.list[0] && cand.list[0].sid) || lastDynSid || null;
+      }
+      dynSig = `${hz ? 'h' : 'v'}|${cols}|${pref}|${Math.round(vw / 4)}|${Math.round(vh / 4)}|${hideFree ? 1 : 0}`;
+      pages = [];
+      dynCardMap.clear();
+      stage.innerHTML = '';
+      dynStageEl = h('div', { id: 'dynstage' });
+      dynStageEl.classList.toggle('hz', hz);
+      dynStageEl.style.setProperty('--pvh', vh + 'px');
+      dynStageEl.style.setProperty('--pvw', vw + 'px');
+      dynStageEl.style.setProperty('--dcol', String(cols));
+      syncDynStageMode();
+      stage.append(dynStageEl);
+
+      const hasImgsMeta = !!(dynData.meta && dynData.meta.avec_images);
+      const markedSids = new Set();
+      if (hideFree) {
+        for (const a of (book.ann || [])) {
+          if (a.sid != null && (a.t === 'x' || a.t === 'h')) markedSids.add(String(a.sid));
+        }
+      }
+
+      if (dynNativePaged || !hz) {
+        dynSourceEntries.forEach(([pLabel, items], pIdx) => {
+          const pgEl = h('section', { class: 'dyn-page', 'data-pidx': String(pIdx) });
+          const rawList = items.map(x => x.s);
+          const pageSids = [];
+          if (isChipsList(rawList)) {
+            pgEl.classList.add('is-names');
+            const chipsEl = h('div', { class: 'dchips' + (locked ? ' fit-lines' : (pref > 0 ? ' forced cols-' + cols : '')) });
+            const hasLines = hasDynLineBreaks(dynData) || items.some(({ s }, k) => k > 0 && s.nouvelle_ligne);
+            let curLine = h('div', { class: 'dline' });
+            items.forEach(({ s, idx }, k) => {
+              const sid = String(s.id != null ? s.id : `${pLabel}_${k + 1}`);
+              pageSids.push(sid);
+              if (k > 0 && (hasLines ? s.nouvelle_ligne : (pref > 0 ? (k % cols === 0) : (k % 5 === 0)))) {
+                if (curLine.children.length) chipsEl.append(curLine);
+                curLine = h('div', { class: 'dline' });
+              }
+              const chip = buildChipNode(s, sid);
+              curLine.append(chip);
+              dynCardMap.set(sid, { el: chip, s, pIdx, idx, isChip: true });
+            });
+            if (curLine.children.length) chipsEl.append(curLine);
+            pgEl.append(h('div', { class: 'dparchment' }, chipsEl));
+          } else {
+            const gridEl = h('div', { class: 'dgrid cols-' + cols });
+            items.forEach(({ s, idx }, k) => {
+              const sid = String(s.id != null ? s.id : `${pLabel}_${k + 1}`);
+              pageSids.push(sid);
+              const card = buildCardNode(s, sid, hasImgsMeta);
+              gridEl.append(card);
+              dynCardMap.set(sid, { el: card, s, pIdx, idx, isChip: false });
+            });
+            pgEl.append(gridEl);
+          }
+          dynStageEl.append(pgEl);
+          pages.push({ el: pgEl, pageNum: pLabel, sids: pageSids, hidden: false, top: 0, left: 0, w: 1, h: 1 });
+        });
+      } else {
+        // Virtual auto-pagination for non-paged investigation in Horizontal mode
+        const [pLabel, allItems] = dynSourceEntries[0] || [1, []];
+        const enriched = allItems.map((it, k) => ({
+          ...it,
+          k,
+          sid: String(it.s.id != null ? it.s.id : `${pLabel}_${k + 1}`)
+        }));
+        const active = hideFree ? enriched.filter(it => !markedSids.has(it.sid)) : enriched;
+        const rawList = allItems.map(x => x.s);
+        dynStageEl.style.width = vw + 'px';
+
+        if (!active.length) {
+          const pgEl = h('section', { class: 'dyn-page' + (isChipsList(rawList) ? ' is-names' : ''), 'data-pidx': '0' });
+          if (isChipsList(rawList)) pgEl.append(h('div', { class: 'dparchment' }, h('div', { class: 'dchips' })));
+          else pgEl.append(h('div', { class: 'dgrid cols-' + cols }));
+          dynStageEl.append(pgEl);
+          pages.push({ el: pgEl, pageNum: 1, sids: [], hidden: false, top: 0, left: 0, w: 1, h: 1 });
+        } else if (isChipsList(rawList)) {
+          const hasLines = hasDynLineBreaks(dynData) || allItems.some(({ s }, k) => k > 0 && s.nouvelle_ligne);
+          const perRow = locked ? 0 : (pref > 0 ? cols : 5);
+          const lineGroups = [];
+          let curLine = [];
+          if (hasLines) {
+            const origBreakSet = new Set(enriched.filter((it, k) => k > 0 && it.s.nouvelle_ligne).map(it => it.sid));
+            active.forEach((it, k) => {
+              if (k > 0 && origBreakSet.has(it.sid) && curLine.length) {
+                lineGroups.push(curLine);
+                curLine = [];
+              }
+              curLine.push(it);
+            });
+          } else {
+            active.forEach((it, k) => {
+              if (k > 0 && perRow > 0 && k % perRow === 0 && curLine.length) {
+                lineGroups.push(curLine);
+                curLine = [];
+              }
+              curLine.push(it);
+            });
+          }
+          if (curLine.length) lineGroups.push(curLine);
+
+          const measPg = h('section', { class: 'dyn-page is-names' });
+          measPg.style.cssText = `width:${Math.min(560, Math.max(240, vw - 20))}px;height:auto;min-height:0;align-self:flex-start;flex:none`;
+          const measChips = h('div', { class: 'dchips' + (locked ? ' fit-lines' : (pref > 0 ? ' forced cols-' + cols : '')) });
+          const measParch = h('div', { class: 'dparchment' }, measChips);
+          measParch.style.flex = '0 0 auto';
+          const rowRefs = lineGroups.map(grp => {
+            const lnEl = h('div', { class: 'dline' });
+            const chipEls = grp.map(it => {
+              const ch = buildChipNode(it.s, it.sid);
+              lnEl.append(ch);
+              return ch;
+            });
+            measChips.append(lnEl);
+            return { grp, lnEl, chipEls };
+          });
+          measPg.append(measParch);
+          dynStageEl.append(measPg);
+
+          fitParchmentFont(measPg, 0, true);
+          const fixedFs = measChips.style.getPropertyValue('--chip-fs');
+          const rowGap = parseFloat(getComputedStyle(measChips).rowGap) || 6;
+          const availLinesH = Math.max(120, vh - 44);
+          const rowHeights = rowRefs.map(({ lnEl, chipEls }) => {
+            if (pref > 0 && !locked) {
+              return Math.max(18, ...chipEls.map(ch => ch.getBoundingClientRect().height || 20));
+            }
+            return Math.max(18, lnEl.getBoundingClientRect().height || 20);
+          });
+          measPg.remove();
+
+          const pageGroups = [];
+          let curPg = [], curH = 0;
+          rowRefs.forEach((ref, rIdx) => {
+            const rh = rowHeights[rIdx];
+            const nextH = curPg.length ? (curH + rowGap + rh) : rh;
+            if (curPg.length && nextH > availLinesH) {
+              pageGroups.push(curPg);
+              curPg = [ref];
+              curH = rh;
+            } else {
+              curPg.push(ref);
+              curH = nextH;
+            }
+          });
+          if (curPg.length) pageGroups.push(curPg);
+
+          pageGroups.forEach((pgRows, pIdx) => {
+            const pgEl = h('section', { class: 'dyn-page is-names', 'data-pidx': String(pIdx) });
+            const chipsEl = h('div', { class: 'dchips' + (locked ? ' fit-lines' : (pref > 0 ? ' forced cols-' + cols : '')) });
+            if (fixedFs) chipsEl.style.setProperty('--chip-fs', fixedFs);
+            const pageSids = [];
+            pgRows.forEach(({ grp, lnEl, chipEls }) => {
+              if (pref > 0 && !locked) {
+                grp.forEach((it, idxInRow) => {
+                  const ch = chipEls[idxInRow];
+                  chipsEl.append(ch);
+                  pageSids.push(it.sid);
+                  dynCardMap.set(it.sid, { el: ch, s: it.s, pIdx, idx: it.idx, isChip: true });
+                });
+              } else {
+                chipsEl.append(lnEl);
+                grp.forEach(it => {
+                  const ch = chipEls[grp.indexOf(it)];
+                  pageSids.push(it.sid);
+                  dynCardMap.set(it.sid, { el: ch, s: it.s, pIdx, idx: it.idx, isChip: true });
+                });
+              }
+            });
+            pgEl.append(h('div', { class: 'dparchment' }, chipsEl));
+            dynStageEl.append(pgEl);
+            pages.push({ el: pgEl, pageNum: pIdx + 1, sids: pageSids, hidden: false, top: 0, left: 0, w: 1, h: 1 });
+          });
+        } else {
+          // Cards: build once, measure grid rows, pack whole rows per virtual horizontal page
+          const measPg = h('section', { class: 'dyn-page' });
+          measPg.style.cssText = `width:${vw}px;height:auto;min-height:0;align-self:flex-start;flex:none`;
+          const measGrid = h('div', { class: 'dgrid cols-' + cols });
+          measGrid.style.flex = '0 0 auto';
+          const built = active.map(it => {
+            const card = buildCardNode(it.s, it.sid, hasImgsMeta);
+            measGrid.append(card);
+            return { ...it, card };
+          });
+          measPg.append(measGrid);
+          dynStageEl.append(measPg);
+
+          const rowGap = parseFloat(getComputedStyle(measGrid).rowGap) || (cols >= 5 ? 4 : cols === 4 ? 6 : cols === 1 ? 12 : 9);
+          const availCardsH = Math.max(150, vh - 20);
+          const cardRows = [];
+          for (let r = 0; r < built.length; r += cols) {
+            const slice = built.slice(r, r + cols);
+            const tops = slice.map(x => x.card.getBoundingClientRect().top);
+            const bots = slice.map(x => x.card.getBoundingClientRect().bottom);
+            const rh = Math.max(40, Math.max(...bots) - Math.min(...tops));
+            cardRows.push({ slice, rh });
+          }
+          measPg.remove();
+
+          const pageRowGroups = [];
+          let curPg = [], curH = 0;
+          cardRows.forEach(row => {
+            const nextH = curPg.length ? (curH + rowGap + row.rh) : row.rh;
+            if (curPg.length && nextH > availCardsH) {
+              pageRowGroups.push(curPg);
+              curPg = [row];
+              curH = row.rh;
+            } else {
+              curPg.push(row);
+              curH = nextH;
+            }
+          });
+          if (curPg.length) pageRowGroups.push(curPg);
+
+          pageRowGroups.forEach((pgRows, pIdx) => {
+            const pgEl = h('section', { class: 'dyn-page', 'data-pidx': String(pIdx) });
+            const gridEl = h('div', { class: 'dgrid cols-' + cols });
+            const pageSids = [];
+            pgRows.forEach(row => {
+              row.slice.forEach(it => {
+                gridEl.append(it.card);
+                pageSids.push(it.sid);
+                dynCardMap.set(it.sid, { el: it.card, s: it.s, pIdx, idx: it.idx, isChip: false });
+              });
+            });
+            pgEl.append(gridEl);
+            dynStageEl.append(pgEl);
+            pages.push({ el: pgEl, pageNum: pIdx + 1, sids: pageSids, hidden: false, top: 0, left: 0, w: 1, h: 1 });
+          });
+        }
+        dynStageEl.style.width = '';
+      }
+
+      book.numPages = pages.length;
+      const rEl = $('#reader');
+      if (rEl) rEl.classList.toggle('is-dyn-1p', pages.length <= 1);
+      paintDynMarks();
+      api.refreshHidden(false);
+      syncDynEmptyPages();
+      syncDynAllDoneBox();
+      doLayout(true);
+
+      let targetPage = visIdx(clamp(api.curPage, 0, Math.max(0, pages.length - 1)));
+      if (anchorSid && dynCardMap.has(String(anchorSid))) {
+        const entry = dynCardMap.get(String(anchorSid));
+        if (entry && pages[entry.pIdx] && !pages[entry.pIdx].hidden) targetPage = entry.pIdx;
+      }
+      api.goTo(targetPage, false);
+      if (anchorSid && dynCardMap.has(String(anchorSid)) && !hz && !dynNativePaged) {
+        const el = dynCardMap.get(String(anchorSid)).el;
+        if (el) {
+          const er = el.getBoundingClientRect(), vr = vp.getBoundingClientRect();
+          ty += (vr.top + vr.height * 0.25) - er.top;
+          clampT(); applyT();
+        }
+      }
+      api.refreshNum();
+      pagesUI();
+      updatePageStrip();
+    } finally {
+      isRebuildingDyn = false;
+    }
+  }
+  api.setDynOrderMatters = val => {
+    if (!dynData || !book || !dynStageEl) return;
+    book.orderMatters = !!val;
+    if (!dynNativePaged && horiz()) {
+      rebuildDynDom(true);
+    } else {
+      const anchor = findAnchorCandidates();
+      syncDynStageMode();
+      syncDynEmptyPages();
+      doLayout();
+      applyAnchor(anchor);
+    }
+    api.savePos();
+    changed();
+  };
+  api.setDynHideHl = on => {
+    if (!dynData || !book || !dynStageEl) return;
+    book.hideHl = !!on;
+    if (!dynNativePaged && horiz()) {
+      rebuildDynDom(true);
+    } else {
+      const anchor = findAnchorCandidates();
+      syncDynStageMode();
+      syncDynEmptyPages();
+      doLayout();
+      applyAnchor(anchor);
+    }
+    api.savePos();
+    changed();
+  };
+
+  api.applyDynCols = (relayout = true) => {
+    if (!dynData || !dynStageEl || !vp) return;
+    if (!dynNativePaged && horiz()) {
+      if (relayout && ready) rebuildDynDom(true);
+      return;
+    }
+    const vw = vp.clientWidth || window.innerWidth || 375;
+    const { locked, pref, cols } = dynColsValue(vw);
+    dynStageEl.style.setProperty('--dcol', String(cols));
+    dynStageEl.querySelectorAll('.dgrid').forEach(g => {
+      g.style.removeProperty('--dcol');
+      g.style.removeProperty('--card-gap');
+      g.style.removeProperty('--card-zoom');
+      g.className = 'dgrid cols-' + cols;
+    });
+    dynStageEl.querySelectorAll('.dchips').forEach(c => {
+      c.className = 'dchips' + (locked ? ' fit-lines' : (pref > 0 ? ' forced cols-' + cols : ''));
+    });
+    if (relayout && ready) doLayout();
+  };
+
+  api.redrawDynAll = () => {
+    if (!dynData || !book) return;
+    const prevCurHidden = !!(pages[api.curPage] && pages[api.curPage].hidden);
+    const prevHiddenArr = pages.map(p => p.hidden);
+    const freeHidden = ready && !!book.hideHl && !dynOrderMatters(book, dynData);
+    const anchor = freeHidden ? findAnchorCandidates() : null;
+    paintDynMarks();
+    syncDynStageMode();
+    api.refreshHidden(false);
+    const curJustHidden = ready && !prevCurHidden && !!(pages[api.curPage] && pages[api.curPage].hidden);
+    const unhiddenIdx = ready ? pages.findIndex((p, i) => prevHiddenArr[i] && !p.hidden) : -1;
+    const hiddenChanged = pages.some((p, i) => p.hidden !== prevHiddenArr[i]);
+    syncDynEmptyPages();
+    syncDynAllDoneBox();
+    if (hiddenChanged || freeHidden) {
+      const completedPageNum = api.curPage + 1;
+      doLayout();
+      const allHidden = pages.length > 0 && pages.every(p => p.hidden);
+      if (curJustHidden && !allHidden) {
+        const nxt = visIdx(api.curPage);
+        api.goTo(nxt, true);
+        toast(`Page ${completedPageNum} complète et masquée ✓`, 2600);
+      } else if (curJustHidden && allHidden) {
+        tx = 0; ty = 0; clampT(); applyT();
+        toast('Toutes les pages sont complètes ✓', 2800);
+      } else if (unhiddenIdx >= 0 && unhiddenIdx !== api.curPage) {
+        api.goTo(unhiddenIdx, false);
+      } else if (freeHidden && anchor) {
+        applyAnchor(anchor);
+      }
+      pagesUI();
+      updatePageStrip();
+    }
+  };
+
+  api.loadDynamic = async (b, dyn) => {
+    ready = false; laid = false; docGen++; doc = null; dynData = dyn; book = b; pages = []; dynCardMap.clear();
+    stage.innerHTML = ''; grayCache.clear(); api.curPage = 0;
+    const byPage = new Map();
+    (dyn.suspects || []).forEach((s, idx) => {
+      const pKey = s.page_num != null ? s.page_num : 1;
+      if (!byPage.has(pKey)) byPage.set(pKey, []);
+      byPage.get(pKey).push({ s, idx });
+    });
+    if (!byPage.size) byPage.set(1, []);
+    dynSourceEntries = [...byPage.entries()];
+    dynNativePaged = dynSourceEntries.length > 1;
+
+    rebuildDynDom(false);
+    const p0 = b.pos;
+    if (p0 && p0.v === 3 && pages[p0.page]) {
+      s = clamp(p0.zoom || 1, 1, MAXZ); const pg = pages[p0.page];
+      if (horiz() || pg.hidden || s <= 1.02) api.goTo(p0.page);
+      else { const ref = pg.top + (p0.frac || 0) * pg.h; ty = -(ref - vp.clientHeight * 0.3 / s) * s; tx = (p0.txn || 0) * vp.clientWidth; api.curPage = p0.page; }
+    } else api.goTo(visIdx(0));
+    clampT(); ready = true; applyT(); api.redrawAll(); api.refreshNum(); pagesUI(); updatePageStrip(); vp.scrollTop = 0; vp.scrollLeft = 0;
+  };
+
+  api.load = async (d, b) => {
+    ready = false; laid = false; docGen++; doc = d; dynData = null; dynStageEl = null; dynCardMap.clear(); dynNativePaged = d.numPages > 1; dynSourceEntries = []; dynSig = ''; book = b; pages = []; stage.innerHTML = ''; grayCache.clear(); api.curPage = 0;
+    for (let i = 1; i <= d.numPages; i++) {
+      const pg = await d.getPage(i); const v = pg.getViewport({ scale: 1 }); const ratio = v.height / v.width;
+      const el = h('div', { class: 'pg' }); const cv = document.createElement('canvas'); cv.width = 2; cv.height = 2;
+      const mk = cls => { const e = document.createElementNS(NS, 'svg'); e.setAttribute('class', cls); e.setAttribute('viewBox', `0 0 1 ${ratio}`); e.setAttribute('preserveAspectRatio', 'none'); return e; };
+      const hl = mk('hl'), dr = mk('dr'), tmp = mk('tmp'); el.append(cv, hl, dr, tmp); stage.append(el);
+      pages.push({ el, cv, hl, dr, tmp, ratio, rw: 0, want: 0, gen: 0, task: null, top: 0, left: 0, w: 1, h: 1, hidden: false });
+    }
+    s = 1; tx = 0; ty = 0; api.refreshHidden(false); doLayout();
+    const p0 = b.pos;
+    if (p0 && p0.v === 2 && pages[p0.page]) {
+      s = clamp(p0.zoom || 1, 1, MAXZ); const pg = pages[p0.page];
+      if (horiz() || pg.hidden || s <= 1.02) api.goTo(p0.page);
+      else { const ref = pg.top + p0.frac * pg.h; ty = -(ref - vp.clientHeight * 0.3 / s) * s; tx = (p0.txn || 0) * vp.clientWidth; }
+    } else api.goTo(0);
+    clampT(); ready = true; applyT(); api.redrawAll(); vp.scrollTop = 0; vp.scrollLeft = 0;
+    if (!(p0 && p0.v === 2)) { setTimeout(() => { if (ready && !userMoved) api.goTo(0); }, 400); }
+  };
+
+  api.layout = () => { if (ready) doLayout(); };
+  function doLayout(fromRebuild = false) {
+    if ((!doc && !dynData) || !vp) return; const vw = vp.clientWidth, vh = vp.clientHeight; if (!vw || !vh) return;
+    const hz = horiz();
+    if (dynData && !dynNativePaged && !fromRebuild) {
+      const { pref, cols } = dynColsValue(vw);
+      const hideFree = !!book.hideHl && !dynOrderMatters(book, dynData);
+      const wantSig = `${hz ? 'h' : 'v'}|${cols}|${pref}|${Math.round(vw / 4)}|${Math.round(vh / 4)}|${hideFree ? 1 : 0}`;
+      if (wantSig !== dynSig) {
+        rebuildDynDom(laid);
+        return;
+      }
+    }
+    let anchor = null; if (laid && pages.length) { const ref = refLine(), i = pageAt(ref), pp = pages[i]; if (pp && (hz ? pp.w : pp.h) > 0) anchor = { i, f: clamp((ref - (hz ? pp.left : pp.top)) / (hz ? pp.w : pp.h), 0, 1) }; }
+    if (dynData && dynStageEl) {
+      dynStageEl.classList.toggle('hz', hz);
+      dynStageEl.classList.toggle('dyn-cont', !dynNativePaged && !hz);
+      dynStageEl.style.setProperty('--pvh', vh + 'px');
+      dynStageEl.style.setProperty('--pvw', vw + 'px');
+      dynStageEl.style.width = hz ? '' : (vw + 'px');
+      pages.forEach(p => {
+        p.el.style.display = p.hidden ? 'none' : '';
+        if (!p.hidden && hz) {
+          const pw = p.el.classList.contains('is-names') ? Math.min(560, Math.max(240, vw - 20)) : Math.max(240, vw - 20);
+          p.el.style.width = pw + 'px';
+        } else {
+          p.el.style.width = '';
+        }
+      });
+      if (dynNativePaged || !hz) api.applyDynCols(false);
+      const fitNamesWidthOnly = !dynNativePaged && !hz;
+      pages.forEach(p => {
+        if (p.hidden) return;
+        fitParchmentFont(p.el, vh, fitNamesWidthOnly);
+        fitDynCards(p.el, vh);
+      });
+      for (const p of pages) {
+        if (p.hidden) continue;
+        p.left = p.el.offsetLeft; p.top = p.el.offsetTop; p.w = p.el.offsetWidth || vw; p.h = p.el.offsetHeight || vh;
+      }
+      TW = hz ? Math.max(vw, dynStageEl.scrollWidth || vw) : vw;
+      TH = hz ? vh : Math.max(vh, dynStageEl.scrollHeight || vh);
+      stage.style.width = TW + 'px'; stage.style.height = TH + 'px';
+      api.curPage = visIdx(clamp(api.curPage, 0, pages.length - 1));
+      if (anchor) { const pp = pages[anchor.i]; if (pp && !pp.hidden) { if (hz) tx = vp.clientWidth * 0.5 - (pp.left + anchor.f * pp.w) * s; else if (s > 1.02) ty = vp.clientHeight * 0.3 - (pp.top + anchor.f * pp.h) * s; else if (dynNativePaged) ty = -Math.max(0, pp.top - 8); } }
+      if (hz && s <= 1.02) ty = 0;
+      laid = true; clampT(); applyT(); return;
+    }
+    const visPages = pages.filter(p => !p.hidden);
+    let pos = M;
+    for (const p of pages) {
+      if (p.hidden) { p.el.style.display = 'none'; continue; }
+      let w, hh;
+      if (hz) {
+        hh = vh - 2 * M; w = hh / p.ratio;
+        if (w > vw - 2 * M) { w = vw - 2 * M; hh = w * p.ratio; }
+        p.left = pos; p.top = (vh - hh) / 2; pos += w + GAP;
+      } else {
+        w = vw - 2 * M; hh = w * p.ratio;
+        if (hh > vh - 2 * M) { hh = vh - 2 * M; w = hh / p.ratio; }
+        p.left = (vw - w) / 2;
+        p.top = (visPages.length === 1 && hh < vh - 2 * M) ? (vh - hh) / 2 : pos;
+        pos += hh + GAP;
+      }
+      p.w = w; p.h = hh; p.el.style.cssText = `display:block;left:${p.left}px;top:${p.top}px;width:${w}px;height:${hh}px`;
+    }
+    if (hz) { TW = pos - GAP + M; TH = vh; } else { TW = vw; TH = Math.max(vh, pos - GAP + M); }
+    stage.style.width = TW + 'px'; stage.style.height = TH + 'px';
+    if (anchor) { const pp = pages[anchor.i]; if (hz) tx = vp.clientWidth * 0.5 - (pp.left + anchor.f * pp.w) * s; else ty = vp.clientHeight * 0.3 - (pp.top + anchor.f * pp.h) * s; }
+    if (hz && s <= 1.02) ty = 0;
+    laid = true; clampT(); applyT();
+  }
+  function clampT() {
+    const vw = vp.clientWidth, vh = vp.clientHeight, cw = TW * s, ch = TH * s;
+    tx = cw <= vw + 0.5 ? (vw - cw) / 2 : clamp(tx, vw - cw, 0);
+    if (horiz() && s <= 1.02) { ty = 0; return; }
+    ty = ch <= vh ? (horiz() && !dynData ? (vh - ch) / 2 : 0) : clamp(ty, vh - ch, 0);
+  }
+  function applyT() {
+    stage.style.transform = `translate(${tx}px,${ty}px) scale(${s})`;
+    const zr = $('#zrst'); if (zr) { zr.classList.toggle('hidden', s <= 1.05); if (s > 1.05) zr.textContent = Math.round(s * 100) + ' %'; }
+    if (!vis) vis = requestAnimationFrame(() => { vis = 0; updateVisible(); });
+    clearTimeout(hiT); hiT = setTimeout(() => { updateVisible(true); if (S.sel) api.redrawAll(); }, 160);
+    if (ready) { clearTimeout(posT); posT = setTimeout(() => { api.savePos(); changed(true); }, 900); }
+  }
+  function refLine() { return horiz() ? (-tx + vp.clientWidth * 0.5) / s : (-ty + vp.clientHeight * 0.3) / s; }
+  function pageAt(v) { const hz = horiz(); let lastV = 0; for (let i = 0; i < pages.length; i++) { const p = pages[i]; if (p.hidden) continue; lastV = i; if (v < (hz ? p.left + p.w : p.top + p.h) + GAP / 2) return i; } return lastV; }
+  api.refreshHidden = (relayout = true) => {
+    const dis = (dynData && !dynNativePaged) ? [] : ((book && book.disabled) || []);
+    const auto = dynPageDoneSet();
+    const off = S.settings.hide.pgoff;
+    pages.forEach((p, i) => {
+      const isMan = !off && dis.includes(i);
+      const isAuto = auto.has(i);
+      const d = isMan || isAuto;
+      p.hidden = d && !S.showAllPages;
+      p.el.classList.toggle('dim', d && !!S.showAllPages);
+      if (isAuto) p.el.dataset.doneAuto = '1'; else delete p.el.dataset.doneAuto;
+    });
+    if (relayout) doLayout();
+  };
+  const visIdx = i => { if (!pages[i] || !pages[i].hidden) return i; for (let k = i + 1; k < pages.length; k++) if (!pages[k].hidden) return k; for (let k = i - 1; k >= 0; k--) if (!pages[k].hidden) return k; return i; };
+  function updateVisible(force) {
+    if ((!doc && !dynData) || !pages.length) return;
+    const cp = pageAt(refLine()); if (cp !== api.curPage || force === undefined) { api.curPage = cp; api.refreshNum(); updatePageStrip(); }
+    if (dynData) return;
+    const vw = vp.clientWidth, vh = vp.clientHeight;
+    const L = -tx / s, T = -ty / s, R = L + vw / s, B = T + vh / s, mx = (R - L) * 0.5, my = (B - T) * 0.5;
+    pages.forEach((p, i) => {
+      const v = !p.hidden && p.left < R + mx && p.left + p.w > L - mx && p.top < B + my && p.top + p.h > T - my;
+      const far = p.hidden || p.left > R + mx * 3 || p.left + p.w < L - mx * 3 || p.top > B + my * 3 || p.top + p.h < T - my * 3;
+      if (v) { const Q = clamp(Math.ceil(s - 0.05), 1, 4); const maxW = Math.sqrt(9e6 / p.ratio); const pxW = Math.round(Math.min(p.w * dpr * Q, maxW)); if (force || !p.rw) renderPage(i, pxW); else if (pxW > p.rw * 1.15 && force !== undefined) renderPage(i, pxW); }
+      else if (far && p.rw) { if (p.task) { try { p.task.cancel(); } catch (e) { } } p.gen++; const c = document.createElement('canvas'); c.width = 2; c.height = 2; p.cv.replaceWith(c); p.cv = c; p.rw = 0; p.want = 0; }
+    });
+  }
+  async function renderPage(i, pxW) {
+    const p = pages[i]; if (!p || p.rw === pxW || p.want === pxW) return; p.want = pxW; if (p.task) { try { p.task.cancel(); } catch (e) { } }
+    const gen = ++p.gen, dg = docGen;
+    try {
+      const pg = await doc.getPage(i + 1); const base = pg.getViewport({ scale: 1 }); const v = pg.getViewport({ scale: pxW / base.width });
+      const c = document.createElement('canvas'); c.width = Math.round(v.width); c.height = Math.round(v.height);
+      const task = pg.render({ canvasContext: c.getContext('2d'), viewport: v }); p.task = task; await task.promise;
+      if (gen !== p.gen || dg !== docGen) return; p.cv.replaceWith(c); p.cv = c; p.rw = pxW;
+    } catch (e) { if (!(e && e.name === 'RenderingCancelledException')) console.error(e); }
+    finally { if (p.gen === gen) p.want = 0; }
+  }
+  function zoomAt(cx, cy, ns) { ns = clamp(ns, 1, MAXZ); const sx = (cx - tx) / s, sy = (cy - ty) / s; s = ns; tx = cx - sx * s; ty = cy - sy * s; clampT(); applyT(); }
+
+  api.goTo = (i, anim = false) => {
+    if (!pages.length) return; i = visIdx(clamp(i, 0, pages.length - 1)); const p = pages[i]; if (!p) return;
+    if (anim) {
+      stage.classList.add('snapping');
+      clearTimeout(snapT);
+      snapT = setTimeout(() => stage.classList.remove('snapping'), 220);
+    } else {
+      stage.classList.remove('snapping');
+    }
+    if (dynData) {
+      if (horiz()) { tx = (vp.clientWidth - p.w * s) / 2 - p.left * s; if (s <= 1.02) ty = 0; }
+      else ty = -Math.max(0, p.top - 8) * s;
+      api.curPage = i;
+      clampT(); applyT(); api.refreshNum(); updatePageStrip(); return;
+    }
+    if (horiz()) { tx = (vp.clientWidth - p.w * s) / 2 - p.left * s; if (s <= 1.02) ty = 0; }
+    else ty = -(p.top - M) * s;
+    api.curPage = i;
+    clampT(); applyT(); updateVisible(true);
+  };
+  api.step = d => { let i = api.curPage + d; while (i >= 0 && i < pages.length && pages[i].hidden) i += d; if (i < 0 || i >= pages.length) return; api.goTo(i, true); };
+  api.savePos = () => {
+    if (!book || !pages.length || (!doc && !dynData) || !vp || !ready) return;
+    const ref = refLine(), i = pageAt(ref), p = pages[i], hz = horiz();
+    const denom = (hz ? (p && p.w) : (p && p.h)) || 1;
+    const base = (hz ? (p && p.left) : (p && p.top)) || 0;
+    book.pos = { v: dynData ? 3 : 2, page: i, frac: clamp((ref - base) / denom, 0, 1), zoom: s, txn: tx / (vp.clientWidth || 1) };
+  };
+
+  /* --- dessin des annotations --- */
+  const esc = n => +n.toFixed(5);
+  function crossPath(a) {
+    const sh = a.shape || S.settings.shape;
+    if (sh === 'square') return `<rect x="${a.x}" y="${a.y}" width="${a.w}" height="${a.h}" rx="0.004"/>`;
+    if (sh === 'custom' && S.settings.custom && S.settings.custom.length) return '<path d="' + S.settings.custom.map(st => st.map((p, k) => (k ? 'L' : 'M') + esc(a.x + p[0] * a.w) + ' ' + esc(a.y + p[1] * a.h)).join('')).join('') + '"/>';
+    return `<path d="M${a.x} ${a.y}L${a.x + a.w} ${a.y + a.h}M${a.x + a.w} ${a.y}L${a.x} ${a.y + a.h}"/>`;
+  }
+  const ptsD = pts => pts.map((q, k) => (k ? 'L' : 'M') + q[0] + ' ' + q[1]).join('') + (pts.length === 1 ? `L${pts[0][0] + 0.0001} ${pts[0][1]}` : '');
+  api.annMarkup = (i, withSel) => {
+    const p = pages[i]; let hl = '', dr = ''; if (!p || !book) return { hl, dr };
+    const op = S.settings.hlOp, hr = 13 / (p.w * s || 1);
+    for (const a of book.ann) {
+      if (a.page !== i) continue; const c = colorOf(a);
+      if (a.t === 'h') hl += `<rect x="${esc(a.x)}" y="${esc(a.y)}" width="${esc(a.w)}" height="${esc(a.h)}" rx="0.003" fill="${c}" fill-opacity="${op}"/>`;
+      else if (a.t === 'x') {
+        dr += `<g fill="none" stroke="${c}" stroke-width="${a.th}" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.92">${crossPath(a)}</g>`;
+        if (withSel && S.sel === a.id) { dr += `<rect x="${a.x}" y="${a.y}" width="${a.w}" height="${a.h}" fill="none" stroke="#2563eb" stroke-width="${hr * 0.15}" stroke-dasharray="${hr * 0.5} ${hr * 0.4}"/>`; for (const [cx, cy] of [[a.x, a.y], [a.x + a.w, a.y], [a.x + a.w, a.y + a.h], [a.x, a.y + a.h]]) dr += `<circle cx="${cx}" cy="${cy}" r="${hr}" fill="#fff" stroke="#2563eb" stroke-width="${hr * 0.2}"/>`; }
+      } else if (a.t === 'b') dr += `<path d="${ptsD(a.pts)}" fill="none" stroke="${c}" stroke-width="${a.w}" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.9"/>`;
+    }
+    return { hl, dr };
+  };
+  api.drawPage = i => {
+    if (dynData) { api.redrawDynAll(); return; }
+    const p = pages[i]; if (!p || !book) return; const m = api.annMarkup(i, true); p.hl.innerHTML = m.hl; p.dr.innerHTML = m.dr;
+  };
+  api.redrawAll = () => {
+    if (dynData) { api.redrawDynAll(); return; }
+    for (let i = 0; i < pages.length; i++) api.drawPage(i);
+  };
+  const tmpDraw = (i, html) => { if (pages[i] && pages[i].tmp) pages[i].tmp.innerHTML = html; };
+  const clearTmp = () => pages.forEach(p => { if (p.tmp && p.tmp.innerHTML) p.tmp.innerHTML = ''; });
+
+  function handleDynTap(sid, pgIdx, forceTool) {
+    const tool = forceTool || S.tool || 'hl';
+    if (tool === 'cross') {
+      const ex = (book.ann || []).find(a => a.t === 'x' && String(a.sid) === sid);
+      if (ex) return;
+      addAnn({ t: 'x', sid, page: pgIdx });
+    } else if (tool === 'hl') {
+      const ex = (book.ann || []).find(a => a.t === 'h' && String(a.sid) === sid);
+      if (ex) return;
+      addAnn({ t: 'h', sid, page: pgIdx });
+    } else if (tool === 'erase') {
+      const had = (book.ann || []).some(a => String(a.sid) === sid);
+      if (!had) return;
+      const before = snap();
+      book.ann = book.ann.filter(a => String(a.sid) !== sid);
+      pushUndo(before); if (book.status === 'new') book.status = 'doing';
+      api.redrawDynAll(); updateSuspectBadge(); updatePageStrip(); changed();
+    }
+  }
+
+  /* --- gestes --- */
+  const P = e => { const r = vp.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+  function toPage(x, y, fixed) {
+    const sy = (y - ty) / s, sx = (x - tx) / s; const i = fixed != null ? fixed : pageAt(horiz() ? sx : sy); const p = pages[i];
+    return { i, x: (sx - p.left) / p.w, y: (sy - p.top) / p.w };
+  }
+  const toScreen = (i, ux, uy) => { const p = pages[i]; return { x: tx + (p.left + ux * p.w) * s, y: ty + (p.top + uy * p.w) * s }; };
+  const segDist = (px, py, x1, y1, x2, y2) => { const dx = x2 - x1, dy = y2 - y1, L = dx * dx + dy * dy; let t = L ? ((px - x1) * dx + (py - y1) * dy) / L : 0; t = clamp(t, 0, 1); return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy)); };
+  const hitAnn = (i, ux, uy, tolPx) => {
+    const tol = tolPx / (pages[i].w * s); const A = book.ann;
+    for (let k = A.length - 1; k >= 0; k--) {
+      const a = A[k]; if (a.page !== i) continue;
+      if (a.t === 'h' || a.t === 'x') { if (ux >= a.x - tol && ux <= a.x + a.w + tol && uy >= a.y - tol && uy <= a.y + a.h + tol) return a; }
+      else if (a.t === 'b') { const pts = a.pts; for (let j = 0; j < pts.length; j++) { const q = pts[j], q2 = pts[j + 1] || q; if (segDist(ux, uy, q[0], q[1], q2[0], q2[1]) < tol + a.w) return a; } }
+    }
+    return null;
+  };
+
+  function onDown(e) {
+    if (!doc && !dynData) return; userMoved = true; cancelAnimationFrame(raf);
+    clearTimeout(snapT); stage.classList.remove('snapping');
+    const dynHit = dynData && e.target && e.target.closest ? e.target.closest('[data-sid]') : null;
+    const dynPgEl = dynData && e.target && e.target.closest ? e.target.closest('.dyn-page') : null;
+    try { vp.setPointerCapture(e.pointerId); } catch (_) { }
+    const q = P(e); ptrs.set(e.pointerId, { x: q.x, y: q.y });
+    if (ptrs.size === 2) {
+      gest && gest.cancel && gest.cancel();
+      pinchUntil = performance.now() + 300;
+      const [a, b] = [...ptrs.values()]; const c = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      gest = { type: 'pinch', d0: Math.hypot(a.x - b.x, a.y - b.y) || 1, s0: s, sx: (c.x - tx) / s, sy: (c.y - ty) / s };
+      return;
+    }
+    if (ptrs.size > 2) { gest && gest.cancel && gest.cancel(); gest = { type: 'none' }; return; }
+    if (dynData) {
+      const sid = dynHit ? dynHit.dataset.sid : null;
+      const pgIdx = dynPgEl ? parseInt(dynPgEl.dataset.pidx, 10) : api.curPage;
+      const allowTap = performance.now() >= pinchUntil && !!sid;
+      if (allowTap) lastDynSid = sid;
+      const g = { type: 'dyn', lx: q.x, ly: q.y, lt: performance.now(), vx: 0, vy: 0, moved: false, x0: q.x, y0: q.y, startPage: api.curPage, sid: allowTap ? sid : null, pgIdx: isNaN(pgIdx) ? 0 : pgIdx, longFired: false };
+      if (allowTap) {
+        g.timer = setTimeout(() => {
+          if (gest === g && !g.moved && ptrs.size === 1) {
+            g.longFired = true; navigator.vibrate && navigator.vibrate(15);
+            openSuspectDetail(g.sid, g.pgIdx);
+          }
+        }, 460);
+        g.cancel = () => clearTimeout(g.timer);
+      }
+      gest = g; return;
+    }
+    startSingle(q, e);
+  }
+  function startSingle(q, e) {
+    const t = S.tool;
+    if (!t) { gest = { type: 'pan', lx: q.x, ly: q.y, lt: performance.now(), vx: 0, vy: 0, moved: false, x0: q.x, y0: q.y, startPage: api.curPage }; return; }
+    const pp = toPage(q.x, q.y); const base = { x0: q.x, y0: q.y, p0: pp, moved: false };
+    if (t === 'hl') {
+      const g = { type: 'hl', ...base, cancel: clearTmp, words: [], last: pp }; gest = g;
+      getGray(pp.i).then(gr => { g.gray = gr; g.onWord = !!detectWord(gr.data, gr.w, gr.h, pp.x * gr.w, pp.y * gr.w, S.settings.sens); }).catch(() => { });
+    }
+    else if (t === 'brush') { gest = { type: 'brush', ...base, pts: [[esc(pp.x), esc(pp.y)]], cancel: clearTmp }; tmpDraw(pp.i, brushTmp(pp.i, gest.pts)); }
+    else if (t === 'erase') { gest = { type: 'erase', ...base, before: snap(), prev: null }; eraseAt(q); }
+    else if (t === 'cross') {
+      const sel = S.sel && book.ann.find(a => a.id === S.sel);
+      if (sel) {
+        const cs = [[sel.x, sel.y], [sel.x + sel.w, sel.y], [sel.x + sel.w, sel.y + sel.h], [sel.x, sel.y + sel.h]];
+        for (let k = 0; k < 4; k++) { const sp = toScreen(sel.page, cs[k][0], cs[k][1]); if (Math.hypot(sp.x - q.x, sp.y - q.y) < 26) { gest = { type: 'resize', ...base, a: sel, k, opp: cs[(k + 2) % 4], before: snap() }; return; } }
+        const hit = pp.i === sel.page && pp.x >= sel.x && pp.x <= sel.x + sel.w && pp.y >= sel.y && pp.y <= sel.y + sel.h;
+        if (hit) { gest = { type: 'move', ...base, a: sel, ox: pp.x - sel.x, oy: pp.y - sel.y, before: snap() }; return; }
+        gest = { type: 'desel', ...base }; return;
+      }
+      const hit = hitAnn(pp.i, pp.x, pp.y, 8);
+      if (hit && hit.t === 'x') {
+        /* appui long sur une croix posée : la sélectionner pour la modifier */
+        const g = { type: 'cpress', ...base }; g.timer = setTimeout(() => { if (gest === g && !g.moved) { S.sel = hit.id; api.redrawAll(); updateToolUI(); navigator.vibrate && navigator.vibrate(15); gest = { type: 'none' }; } }, 450);
+        g.cancel = () => clearTimeout(g.timer); gest = g; return;
+      }
+      gest = { type: 'cdraw', ...base, cancel: clearTmp };
+    }
+  }
+  const brushTmp = (i, pts) => `<path d="${ptsD(pts)}" fill="none" stroke="${curColor()}" stroke-width="${S.settings.brushW}" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.9"/>`;
+  function eraseAt(q) {
+    const pp = toPage(q.x, q.y), pr = gest.prev && gest.prev.i === pp.i ? gest.prev : null; gest.prev = pp; const part = S.settings.eraseMode === 'part';
+    const r = (part ? (S.settings.eraseR || 16) : 14) / (pages[pp.i].w * s); const samples = [pp];
+    if (pr) { const d = Math.hypot(pp.x - pr.x, pp.y - pr.y), n = Math.min(60, Math.ceil(d / (r * 0.5))); for (let k = 1; k < n; k++) samples.push({ x: pr.x + (pp.x - pr.x) * k / n, y: pr.y + (pp.y - pr.y) * k / n }); }
+    let did = false;
+    for (const e of samples) {
+      if (!part) { const a = hitAnn(pp.i, e.x, e.y, 14); if (a) { book.ann = book.ann.filter(x => x.id !== a.id); if (S.sel === a.id) S.sel = null; did = true; } continue; }
+      for (let k = book.ann.length - 1; k >= 0; k--) {
+        const a = book.ann[k]; if (a.page !== pp.i) continue;
+        if (a.t === 'b') {
+          const dense = []; a.pts.forEach((q, j) => { dense.push(q); const n2 = a.pts[j + 1]; if (n2) { const d = Math.hypot(n2[0] - q[0], n2[1] - q[1]), m = Math.ceil(d / (r * 0.4)); for (let u = 1; u < m; u++) dense.push([q[0] + (n2[0] - q[0]) * u / m, q[1] + (n2[1] - q[1]) * u / m]); } });
+          const keep = dense.map(q => Math.hypot(q[0] - e.x, q[1] - e.y) >= r + a.w / 2); if (keep.every(Boolean)) continue;
+          const runs = []; let cur = []; dense.forEach((q, j) => { if (keep[j]) cur.push(q); else { if (cur.length) runs.push(cur); cur = []; } }); if (cur.length) runs.push(cur);
+          book.ann.splice(k, 1, ...runs.map(rn => ({ ...a, id: uid(), pts: rn.map(q => [esc(q[0]), esc(q[1])]) }))); did = true;
+        } else if (e.x >= a.x - r && e.x <= a.x + a.w + r && e.y >= a.y - r && e.y <= a.y + a.h + r) { if (a.t === 'x' && S.sel !== a.id && false) continue; book.ann.splice(k, 1); did = true; }
+      }
+    }
+    if (did) { api.drawPage(pp.i); gest.did = true; }
+  }
+  const rectOf = (p0, p1) => ({ x: Math.min(p0.x, p1.x), y: Math.min(p0.y, p1.y), w: Math.abs(p1.x - p0.x), h: Math.abs(p1.y - p0.y) });
+
+  /* un doigt qui glisse depuis un espace vide fait défiler la page */
+  function toPan(q) {
+    const g = gest; clearTmp();
+    const lockV = horiz() && s <= 1.02;
+    gest = { type: 'pan', lx: q.x, ly: q.y, lt: performance.now(), vx: 0, vy: 0, moved: true, x0: g.x0, y0: g.y0, startPage: api.curPage };
+    tx += q.x - g.x0;
+    if (lockV) ty = 0; else ty += q.y - g.y0;
+    clampT(); applyT();
+  }
+  function onMove(e) {
+    if (!ptrs.has(e.pointerId)) return; const q = P(e); ptrs.set(e.pointerId, { x: q.x, y: q.y });
+    if (!gest) return;
+    if (gest.type === 'pinch') {
+      pinchUntil = performance.now() + 300;
+      if (ptrs.size < 2) return; const [a, b] = [...ptrs.values()]; const d = Math.hypot(a.x - b.x, a.y - b.y) || 1; const c = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      const ns = clamp(gest.s0 * d / gest.d0, 1, MAXZ); s = ns; tx = c.x - gest.sx * ns; ty = c.y - gest.sy * ns; clampT(); applyT(); return;
+    }
+    const lockV = horiz() && s <= 1.02;
+    const moved = lockV
+      ? (Math.abs(q.x - (gest.x0 ?? q.x)) > 8 || (!gest.sid && Math.hypot(q.x - (gest.x0 ?? q.x), q.y - (gest.y0 ?? q.y)) > 14))
+      : Math.hypot(q.x - (gest.x0 ?? q.x), q.y - (gest.y0 ?? q.y)) > 8;
+    if (moved) { gest.moved = true; if (gest.timer) clearTimeout(gest.timer); }
+    switch (gest.type) {
+      case 'dyn': {
+        if (gest.moved) {
+          lastDynSid = null;
+          const now = performance.now(), dt = Math.max(1, now - gest.lt);
+          const dx = q.x - gest.lx, dy = lockV ? 0 : (q.y - gest.ly);
+          tx += dx;
+          if (lockV) { ty = 0; gest.vy = 0; } else { ty += dy; gest.vy = 0.8 * (dy / dt) + 0.2 * gest.vy; }
+          gest.vx = 0.8 * (dx / dt) + 0.2 * gest.vx;
+          gest.lx = q.x; gest.ly = q.y; gest.lt = now; clampT(); applyT();
+        } else { gest.lx = q.x; gest.ly = q.y; gest.lt = performance.now(); }
+        break;
+      }
+      case 'pan': {
+        const now = performance.now(), dt = Math.max(1, now - gest.lt);
+        const dx = q.x - gest.lx, dy = lockV ? 0 : (q.y - gest.ly);
+        tx += dx;
+        if (lockV) { ty = 0; gest.vy = 0; } else { ty += dy; gest.vy = 0.8 * (dy / dt) + 0.2 * gest.vy; }
+        gest.vx = 0.8 * (dx / dt) + 0.2 * gest.vx;
+        gest.lx = q.x; gest.ly = q.y; gest.lt = now; clampT(); applyT(); break;
+      }
+      case 'cpress': if (gest.moved) { clearTimeout(gest.timer); toPan(q); } break;
+      case 'desel': if (gest.moved) toPan(q); break;
+      case 'hl': case 'cdraw': if (gest.moved && gest.type === 'cdraw' && book.cardGrid) { toPan(q); break; }
+        if (gest.moved && gest.type === 'hl') { toPan(q); break; }
+        if (gest.moved) { const p1 = toPage(q.x, q.y, gest.p0.i); const r = rectOf(gest.p0, p1); tmpDraw(gest.p0.i, gest.type === 'hl' ? `<rect x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" fill="${curColor()}" fill-opacity="0.35" stroke="${curColor()}" stroke-width="0.002"/>` : `<rect x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" fill="none" stroke="${curColor()}" stroke-width="0.004" stroke-dasharray="0.01 0.01"/>`); } break;
+      case 'brush': { const p1 = toPage(q.x, q.y, gest.p0.i); const l = gest.pts[gest.pts.length - 1]; if (Math.hypot(p1.x - l[0], p1.y - l[1]) > 0.0012) { gest.pts.push([esc(p1.x), esc(p1.y)]); tmpDraw(gest.p0.i, brushTmp(gest.p0.i, gest.pts)); } break; }
+      case 'erase': eraseAt(q); break;
+      case 'move': { const p1 = toPage(q.x, q.y, gest.a.page); gest.a.x = p1.x - gest.ox; gest.a.y = p1.y - gest.oy; api.drawPage(gest.a.page); break; }
+      case 'resize': { const p1 = toPage(q.x, q.y, gest.a.page); const r = rectOf({ x: gest.opp[0], y: gest.opp[1] }, p1); if (r.w > 0.02 && r.h > 0.02) { Object.assign(gest.a, r); api.drawPage(gest.a.page); } break; }
+    }
+  }
+  function snapHorizPage(g, q) {
+    const sp = g.startPage != null ? g.startPage : api.curPage;
+    const vw = vp.clientWidth || 360;
+    const dxTot = q.x - g.x0;
+    const fast = performance.now() - g.lt < 120;
+    let dir = 0;
+    if (dxTot < -vw * 0.16 || (fast && g.vx < -0.25)) dir = 1;
+    else if (dxTot > vw * 0.16 || (fast && g.vx > 0.25)) dir = -1;
+    if (dir !== 0) {
+      let target = sp + dir;
+      while (target >= 0 && target < pages.length && pages[target].hidden) target += dir;
+      if (target >= 0 && target < pages.length && !pages[target].hidden) {
+        api.goTo(target, true);
+        return;
+      }
+    }
+    api.goTo(pageAt(refLine()), true);
+  }
+  function onUp(e) {
+    if (!ptrs.has(e.pointerId)) return; const q = P(e); ptrs.delete(e.pointerId); const g = gest;
+    if (g && g.type === 'pinch') { pinchUntil = performance.now() + 300; if (ptrs.size < 2) gest = ptrs.size ? { type: 'none' } : null; return; }
+    if (ptrs.size) return; gest = null; if (!g || g.type === 'none') return;
+    switch (g.type) {
+      case 'dyn': {
+        if (g.timer) clearTimeout(g.timer);
+        if (g.moved) {
+          if (horiz() && s <= 1.02) snapHorizPage(g, q);
+          else if (Math.hypot(g.vx, g.vy) > 0.15 && performance.now() - g.lt < 80) inertia(g.vx, g.vy);
+          break;
+        }
+        if (g.longFired || performance.now() < pinchUntil) break;
+        if (g.sid) {
+          const entry = dynCardMap.get(g.sid);
+          const defTool = (entry && entry.isChip) || !dynHasImages(dynData) ? 'hl' : 'cross';
+          handleDynTap(g.sid, g.pgIdx, S.tool || defTool);
+          break;
+        }
+        const now = performance.now();
+        if (now - lastTap.t < 320 && Math.hypot(q.x - lastTap.x, q.y - lastTap.y) < 30) { zoomAt(q.x, q.y, s > 1.3 ? 1 : 2.3); lastTap.t = 0; }
+        else lastTap = { t: now, x: q.x, y: q.y };
+        break;
+      }
+      case 'cpress': clearTimeout(g.timer); break;
+      case 'pan': {
+        if (!g.moved) { const now = performance.now(); if (now - lastTap.t < 320 && Math.hypot(q.x - lastTap.x, q.y - lastTap.y) < 30) { zoomAt(q.x, q.y, s > 1.3 ? 1 : 2.5); lastTap.t = 0; } else lastTap = { t: now, x: q.x, y: q.y }; }
+        else if (horiz() && s <= 1.02) snapHorizPage(g, q);
+        else if (Math.hypot(g.vx, g.vy) > 0.15 && performance.now() - g.lt < 80) inertia(g.vx, g.vy);
+        break;
+      }
+      case 'hl': {
+        clearTmp();
+        if (g.moved) {
+          const ws = (g.words || []).filter(r => !hasHighlightAt(g.p0.i, null, r)); if (ws.length) { const before = snap(); const cl = (curClue() || {}).id || null; ws.forEach(r => { const a = { t: 'h', page: g.p0.i, ...r, id: uid(), clue: cl }; if (!cl) a.color = S.lastCol; S.cur.ann.push(a); }); pushUndo(before); if (S.cur.status === 'new') S.cur.status = 'doing'; api.drawPage(g.p0.i); changed(); }
+        }
+        else tapWord(g.p0); break;
+      }
+      case 'cdraw': {
+        clearTmp();
+        if (g.moved) { const p1 = toPage(q.x, q.y, g.p0.i); const r = rectOf(g.p0, p1); if (r.w > 0.02 && r.h > 0.02) newCross(g.p0.i, r); }
+        else if (!book.crossSize) toast('Première croix : faites glisser du doigt pour tracer la taille d’une fiche (ou Menu ≡ > Fiches à barrer). Ensuite un simple tap suffira.', 4500);
+        else cardFit(g.p0).then(r => newCross(g.p0.i, r, true)); break;
+      }
+      case 'brush': { clearTmp(); if (g.pts.length) addAnn({ t: 'b', page: g.p0.i, pts: g.pts, w: S.settings.brushW }); break; }
+      case 'erase': if (g.did) { pushUndo(g.before); if (S.cur.status === 'new') S.cur.status = 'doing'; updateToolUI(); updateSuspectBadge(); updatePageStrip(); changed(); } break;
+      case 'move': case 'resize': if (g.a) { book.crossSize = { w: g.a.w, h: g.a.h }; if (pushUndo(g.before)) changed(); } break;
+      case 'desel': if (!g.moved) { S.sel = null; api.redrawAll(); updateToolUI(); } break;
+    }
+  }
+  function gridCell(p) {
+    const sz = book.crossSize, g = book.cardGrid; let cx = p.x, cy = p.y, snapped = false;
+    if (g) {
+      const gx = g.x + g.w / 2, gy = g.y + g.h / 2; let sx = cx, sy = cy;
+      if (g.px) sx = gx + Math.round((p.x - gx) / g.px) * g.px;
+      if (g.py) sy = gy + Math.round((p.y - gy) / g.py) * g.py;
+      if (Math.abs(p.x - sx) <= sz.w / 2 && Math.abs(p.y - sy) <= sz.h / 2) { cx = sx; cy = sy; snapped = true; }
+    }
+    return { cx, cy, snapped };
+  }
+  const grabCache = new Map();
+  async function grab(i, W) {
+    const k = book.id + '|' + i + '|' + W; if (grabCache.has(k)) return grabCache.get(k);
+    const pg = await S.doc.getPage(i + 1), base = pg.getViewport({ scale: 1 }), v = pg.getViewport({ scale: W / base.width });
+    const c = document.createElement('canvas'); c.width = Math.round(v.width); c.height = Math.round(v.height); const ctx = c.getContext('2d', { willReadFrequently: true });
+    await pg.render({ canvasContext: ctx, viewport: v }).promise; const d = ctx.getImageData(0, 0, c.width, c.height); c.width = c.height = 0;
+    const o = { w: d.width, h: d.height, d: d.data }; grabCache.set(k, o); if (grabCache.size > 8) grabCache.delete(grabCache.keys().next().value); return o;
+  }
+  /* retrouve la fiche exacte sous le doigt : on compare l'aspect de la fiche modèle avec la page, autour de la case prévue par la grille */
+  async function cardFit(p) {
+    const sz = book.crossSize, g = book.cardGrid, R = pages[p.i].ratio; const c = gridCell(p); let cx = c.cx, cy = c.cy, how = c.snapped ? 'grille' : 'doigt';
+    if (g) {
+      try {
+        const W = 320, A = await grab(g.page, W), B = await grab(p.i, W);
+        const tw = Math.max(8, Math.round(g.w * W)), th = Math.max(8, Math.round(g.h * W)), tx = Math.round(g.x * W), ty = Math.round(g.y * W);
+        const x0 = Math.round(cx * W - tw / 2), y0 = Math.round(cy * W - th / 2);
+        const rx = Math.round((g.px ? Math.abs(g.px) * 0.4 : g.w * 0.4) * W), ry = Math.round((g.py ? Math.abs(g.py) * 0.4 : g.h * 0.4) * W);
+        let best = 1e18, bx = x0, by = y0, sum = 0, n = 0;
+        for (let dy = -ry; dy <= ry; dy++) for (let dx = -rx; dx <= rx; dx++) {
+          const ox = x0 + dx, oy = y0 + dy; if (ox < 0 || oy < 0 || ox + tw > B.w || oy + th > B.h) continue;
+          let sad = 0, m = 0;
+          for (let yy = 0; yy < th; yy += 3) { let ia = ((ty + yy) * A.w + tx) * 4, ib = ((oy + yy) * B.w + ox) * 4; for (let xx = 0; xx < tw; xx += 3, ia += 12, ib += 12) { sad += Math.abs(A.d[ia] - B.d[ib]) + Math.abs(A.d[ia + 1] - B.d[ib + 1]) + Math.abs(A.d[ia + 2] - B.d[ib + 2]); m++; } }
+          sad /= m; sum += sad; n++; if (sad < best) { best = sad; bx = ox; by = oy; }
+        }
+        const mean = n ? sum / n : 0; const nx = (bx + tw / 2) / W, ny = (by + th / 2) / W;
+        if (n > 4 && best < mean * 0.8 && Math.abs(p.x - nx) <= sz.w * 0.6 && Math.abs(p.y - ny) <= sz.h * 0.6) { cx = nx; cy = ny; how = 'fiche'; }
+      } catch (e) { console.error(e); }
+    }
+    const ins = Math.min(sz.w, sz.h) * 0.015 + (book.crossTh || S.settings.thick) * 0.5, w = Math.max(0.02, sz.w - 2 * ins), hh = Math.max(0.02, sz.h - 2 * ins);
+    S.lastFit = how;
+    return { x: clamp(cx - w / 2, 0, Math.max(0, 1 - w)), y: clamp(cy - hh / 2, 0, Math.max(0, R - hh)), w, h: hh };
+  }
+  function newCross(i, r, keep) { addAnn({ t: 'x', page: i, ...r, th: book.crossTh || S.settings.thick, shape: S.settings.shape }); if (!keep) book.crossSize = { w: r.w, h: r.h }; }
+  function hasHighlightAt(pageIdx, pt, rect) {
+    for (const a of (book.ann || [])) {
+      if (a.t !== 'h' || a.page !== pageIdx) continue;
+      if (pt && pt.x >= a.x && pt.x <= a.x + a.w && pt.y >= a.y && pt.y <= a.y + a.h) return true;
+      if (rect) {
+        const ix = Math.max(0, Math.min(rect.x + rect.w, a.x + a.w) - Math.max(rect.x, a.x));
+        const iy = Math.max(0, Math.min(rect.y + rect.h, a.y + a.h) - Math.max(rect.y, a.y));
+        const inter = ix * iy, minA = Math.min(rect.w * rect.h, a.w * a.h);
+        if (minA > 0 && inter / minA > 0.25) return true;
+      }
+    }
+    return false;
+  }
+  async function tapWord(p0) {
+    if (hasHighlightAt(p0.i, p0, null)) return;
+    try {
+      const g = await getGray(p0.i); const r = detectWord(g.data, g.w, g.h, p0.x * g.w, p0.y * g.w, S.settings.sens);
+      if (r && !hasHighlightAt(p0.i, p0, r)) addAnn({ t: 'h', page: p0.i, ...r });
+    } catch (e) { console.error(e); }
+  }
+  function inertia(vx, vy) {
+    let last = performance.now();
+    const step = now => {
+      const dt = Math.min(40, now - last); last = now;
+      if (horiz() && s <= 1.02) vy = 0;
+      tx += vx * dt; ty += vy * dt;
+      vx *= Math.pow(0.94, dt / 16); vy *= Math.pow(0.94, dt / 16);
+      clampT(); applyT();
+      if (Math.hypot(vx, vy) > 0.03) raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+  }
+  api.getDynAidMeta = () => ({
+    isNativePaged: dynNativePaged,
+    pages: pages.map((p, i) => ({ idx: i, pageNum: p.pageNum, sids: p.sids || [], hidden: !!p.hidden })),
+    cardMap: [...dynCardMap.entries()].map(([sid, v]) => ({ sid, pIdx: v.pIdx, idx: v.idx }))
+  });
+  api.repackDyn = () => { if (dynData && !dynNativePaged && horiz()) rebuildDynDom(true); };
+  return api;
+})();
+
+function openSuspectDetail(sid, pgIdx) {
+  const b = S.cur, dyn = S.dyn; if (!b || !dyn) return;
+  const s = (dyn.suspects || []).find((x, k) => String(x.id != null ? x.id : `${x.page_num || 1}_${k + 1}`) === sid);
+  if (!s) return;
+  const imgUrl = dynAssetUrl(dyn, s.img);
+  const skip = new Set(['id', 'page_num', 'ordre_page', 'nouvelle_ligne', 'nom', 'atelier', 'poste', 'anciennete', 'code', 'img', 'badges', 'badgeGroups']);
+  const metaRows = [];
+  if (s.atelier) metaRows.push(['Atelier', s.atelier]);
+  if (s.poste) metaRows.push(['Poste', s.poste]);
+  if (s.anciennete != null) metaRows.push(['Ancienneté', typeof s.anciennete === 'number' ? `${s.anciennete} ans` : String(s.anciennete)]);
+  if (s.code) metaRows.push(['Code', s.code]);
+  if (s.page_num != null) metaRows.push(['Page', String(s.page_num) + (s.ordre_page != null ? ` · n°${s.ordre_page}` : '')]);
+  for (const [k, v] of Object.entries(s)) {
+    if (skip.has(k) || v == null || v === '' || Array.isArray(v)) continue;
+    metaRows.push([k.replace(/_/g, ' '), String(v)]);
+  }
+  const badgeList = [...(s.badges || []), ...((s.badgeGroups || []).flat())].filter(Boolean);
+  const body = h('div', { class: 'sdet' });
+  let m = null;
+  function draw() {
+    body.innerHTML = '';
+    const xa = (b.ann || []).find(a => a.t === 'x' && String(a.sid) === sid);
+    const ha = (b.ann || []).find(a => a.t === 'h' && String(a.sid) === sid);
+    const clName = ann => {
+      const ci = ann && ann.clue ? (b.clues || []).findIndex(c => c.id === ann.clue) : -1;
+      return ci >= 0 ? `Indice ${ci + 1}` : 'sans indice';
+    };
+    const mkBadge = bg => {
+      const u = dynAssetUrl(dyn, bg);
+      if (u) return h('img', { class: 'dbadge', src: u, alt: '' });
+      const active = /_1\.[a-z]+$/i.test(baseName(bg));
+      return h('span', { class: 'att-pill' + (active ? ' ok' : '') }, active ? '✓ Accès' : '✕ Pas d’accès');
+    };
+    put(body,
+      imgUrl ? h('img', { class: 'sdet-img', src: imgUrl, alt: s.nom || '' }) : null,
+      h('div', { class: 'sdet-nom' }, s.nom || `Suspect ${sid}`),
+      metaRows.length ? h('div', { class: 'sdet-meta' }, metaRows.map(([k, v]) => h('div', { class: 'line' }, h('span', { style: 'color:var(--mut);text-transform:capitalize' }, k), h('b', {}, v)))) : null,
+      badgeList.length ? h('div', { class: 'sdet-badges' }, badgeList.map(mkBadge)) : null,
+      (xa || ha) ? h('div', { class: 'att-list', style: 'margin:10px 0' },
+        xa ? h('span', { class: 'att-pill', style: 'border-color:' + colorOf(xa) }, `✕ Barré (${clName(xa)})`) : null,
+        ha ? h('span', { class: 'att-pill', style: 'border-color:' + colorOf(ha) }, `★ Surligné (${clName(ha)})`) : null) : null,
+      h('div', { class: 'sdet-actions' },
+        h('button', { class: 'btn' + (xa ? ' bad' : ' pri'), onclick: () => { if (xa) removeAnn(xa.id); else addAnn({ t: 'x', sid, page: pgIdx || 0 }); draw(); } }, xa ? 'Retirer le barré' : 'Barrer'),
+        h('button', { class: 'btn', onclick: () => { if (ha) removeAnn(ha.id); else addAnn({ t: 'h', sid, page: pgIdx || 0 }); draw(); } }, ha ? 'Retirer surlignage' : 'Surligner'),
+        h('button', { class: 'btn ok', onclick: () => {
+          b.draftAttempt = { name: s.nom || '', idVal: s.code || (s.page_num != null ? String(s.page_num) : String(sid)) };
+          changed(true); m && m.close(); setTimeout(openValidate, 40);
+        } }, 'Tester comme coupable')));
+  }
+  draw();
+  m = openModal(s.nom || 'Fiche suspect', body, [{ label: 'Fermer', cls: 'pri', value: 1 }]);
+}
+
+/* ---------------------------------------------------------------- détection des indices */
+const fitW = (ratio, reserve) => Math.max(170, Math.min(document.body.clientWidth - 28, 620, (innerHeight - reserve) / ratio));
+async function openClueSetup(opts = {}) {
+  const b = S.cur, doc = S.doc, N = doc.numPages, wiz = !!opts.wizard;
+  let pg = b.cluePage != null ? b.cluePage : Math.min(1, N - 1), rect = b.clueRect ? { ...b.clueRect } : null, vpt = null, items = [];
+  const stageEl = h('div', { id: 'sst' }); const info = h('div', { style: 'text-align:center;font-size:13px;color:var(--mut);margin:6px 0' });
+  const pnum = h('b', {}); const rectEl = h('div', { id: 'sr' }, ['tl', 'tr', 'br', 'bl'].map(k => h('i', { 'data-h': k, style: (k[0] === 't' ? 'top:0;' : 'top:100%;') + (k[1] === 'l' ? 'left:0' : 'left:100%') })));
+  const nav = h('div', { style: 'display:flex;align-items:center;justify-content:center;gap:12px;margin:6px 0' },
+    h('button', { class: 'btn sm', onclick: () => go(-1) }, '◀'), h('span', {}, 'Page ', pnum), h('button', { class: 'btn sm', onclick: () => go(1) }, '▶'));
+  const intro = wiz ? h('div', { class: 'note', style: 'font-size:15px;margin:0 0 4px' }, h('b', {}, 'Étape 1 sur 3 – Les indices. '), 'Allez à la page qui liste les indices, puis ajustez le cadre rouge autour du texte des indices uniquement.')
+    : h('p', { style: 'margin:0 0 4px;font-size:13px' }, 'Choisissez la page des indices et ajustez le cadre rouge (coins = taille, intérieur = déplacer).');
+  const afterSave = wiz ? () => { if (!b.linkDone) openLinkSetup({ wizard: true }); else if (!b.suspectSetupDone) openSuspectSetup({ wizard: true }); } : null;
+  const detect = { label: 'Détecter les indices', cls: 'pri', value: 1, fn: async () => { const txt = extract(); if (!txt) return false; b.cluePage = pg; b.clueRect = { ...rect }; setTimeout(() => editClues(txt, true, afterSave), 30); } };
+  const left = wiz ? { label: 'Passer', value: 0, fn: async () => { if (!await confirmBox('Passer cette étape ?', 'Sans les indices, l’indice épinglé en haut ne fonctionnera pas. Vous pourrez les définir plus tard depuis le menu.', 'Passer', 'bad')) return false; setTimeout(() => { if (!b.linkDone) openLinkSetup({ wizard: true }); else if (!b.suspectSetupDone) openSuspectSetup({ wizard: true }); }, 50); } }
+    : { label: b.clues.length ? 'Modifier sans détecter' : 'Annuler', value: 0, fn: () => { if (b.clues.length) setTimeout(() => editClues(b.clues.map(c => c.text), false), 30); } };
+  openModal(wiz ? 'Étape 1/3 – Page des indices' : 'Page des indices', h('div', {}, intro, nav, stageEl, info), [left, detect], { full: true, noclose: wiz });
+  let lt = 0;
+  async function load() {
+    const my = ++lt; pnum.textContent = `${pg + 1} / ${N}`; stageEl.innerHTML = ''; info.textContent = 'Chargement…';
+    const p = await doc.getPage(pg + 1); if (my !== lt) return; const base = p.getViewport({ scale: 1 }); const w = fitW(base.height / base.width, 330);
+    vpt = p.getViewport({ scale: Math.min(w * (devicePixelRatio || 1), 1600) / base.width });
+    const c = document.createElement('canvas'); c.width = Math.round(vpt.width); c.height = Math.round(vpt.height); stageEl.style.width = w + 'px'; stageEl.append(c, rectEl);
+    await p.render({ canvasContext: c.getContext('2d'), viewport: vpt }).promise; if (my !== lt) return;
+    const tc = await p.getTextContent(); if (my !== lt) return; items = tc.items.filter(i => i.str && i.str.trim()).map(i => { const t = pdfjsLib.Util.transform(vpt.transform, i.transform); return { str: i.str, x: t[4], y: t[5], w: i.width * vpt.scale, fs: Math.hypot(t[2], t[3]) || 10 }; });
+    if (!rect || b.cluePage !== pg) autoRect(); drawRect(); info.textContent = items.length ? `${items.length} morceaux de texte trouvés sur cette page.` : 'Aucun texte sélectionnable sur cette page.';
+  }
+  function autoRect() {
+    const cw = vpt.width, ch = vpt.height;
+    if (!items.length) { rect = { x: 0.1, y: 0.3, w: 0.8, h: 0.3 }; return; }
+    const x0 = Math.min(...items.map(i => i.x)), x1 = Math.max(...items.map(i => i.x + i.w)), y0 = Math.min(...items.map(i => i.y - i.fs)), y1 = Math.max(...items.map(i => i.y + i.fs * 0.3));
+    rect = { x: clamp(x0 / cw - 0.02, 0, 1), y: clamp(y0 / ch - 0.01, 0, 1), w: 0, h: 0 }; rect.w = clamp(x1 / cw + 0.02, 0, 1) - rect.x; rect.h = clamp(y1 / ch + 0.01, 0, 1) - rect.y;
+  }
+  function drawRect() { Object.assign(rectEl.style, { left: rect.x * 100 + '%', top: rect.y * 100 + '%', width: rect.w * 100 + '%', height: rect.h * 100 + '%' }); }
+  function go(d) { pg = clamp(pg + d, 0, N - 1); rect = null; load(); }
+  let drag = null;
+  rectEl.addEventListener('pointerdown', e => { e.preventDefault(); rectEl.setPointerCapture(e.pointerId); const r = stageEl.getBoundingClientRect(); drag = { k: e.target.dataset.h || 'move', r, rect: { ...rect }, x: e.clientX, y: e.clientY }; });
+  rectEl.addEventListener('pointermove', e => {
+    if (!drag) return; const dx = (e.clientX - drag.x) / drag.r.width, dy = (e.clientY - drag.y) / drag.r.height, o = drag.rect; let { x, y, w, h: hh } = o;
+    if (drag.k === 'move') { x = clamp(o.x + dx, 0, 1 - o.w); y = clamp(o.y + dy, 0, 1 - o.h); }
+    else { if (drag.k[1] === 'l') { x = clamp(o.x + dx, 0, o.x + o.w - 0.03); w = o.x + o.w - x; } else w = clamp(o.w + dx, 0.03, 1 - o.x); if (drag.k[0] === 't') { y = clamp(o.y + dy, 0, o.y + o.h - 0.02); hh = o.y + o.h - y; } else hh = clamp(o.h + dy, 0.02, 1 - o.y); }
+    rect = { x, y, w, h: hh }; drawRect();
+  });
+  const end = () => { drag = null; }; rectEl.addEventListener('pointerup', end); rectEl.addEventListener('pointercancel', end);
+  function extract() {
+    const cw = vpt.width, ch = vpt.height, x0 = rect.x * cw, x1 = (rect.x + rect.w) * cw, y0 = rect.y * ch, y1 = (rect.y + rect.h) * ch;
+    const it = items.filter(i => { const cx = i.x + i.w / 2; return cx >= x0 && cx <= x1 && i.y >= y0 && i.y <= y1 + 2; }).sort((a, c) => a.y - c.y || a.x - c.x);
+    if (!it.length) { toast('Aucun texte dans le cadre – agrandissez-le'); return null; }
+    const lines = []; for (const i of it) { const L = lines[lines.length - 1]; if (L && Math.abs(i.y - L.y) < Math.max(i.fs, L.fs) * 0.5) { L.items.push(i); L.fs = Math.max(L.fs, i.fs); } else lines.push({ y: i.y, fs: i.fs, items: [i] }); }
+    for (const L of lines) { L.items.sort((a, c) => a.x - c.x); let t = '', end = null; for (const i of L.items) { if (end != null && i.x - end > i.fs * 0.15 && !/\s$/.test(t) && !/^\s/.test(i.str)) t += ' '; t += i.str; end = i.x + i.w; } L.text = t.replace(/\s+/g, ' ').trim(); }
+    const gaps = lines.slice(1).map((L, k) => L.y - lines[k].y); const fsSorted = lines.map(L => L.fs).sort((a, c) => a - c); const fs = fsSorted[Math.floor(fsSorted.length / 2)];
+    const minGap = gaps.length ? Math.min(...gaps) : 0, maxGap = gaps.length ? Math.max(...gaps) : 0; const thr = minGap && maxGap / minGap > 1.5 ? Math.sqrt(minGap * maxGap) : 1.9 * fs;
+    const out = [lines[0].text]; gaps.forEach((g, k) => { if (g > thr) out.push(lines[k + 1].text); else out[out.length - 1] += ' ' + lines[k + 1].text; });
+    return out.filter(t => t.trim());
+  }
+  load();
+}
+function editClues(texts, fresh, after) {
+  const b = S.cur; const old = fresh ? [] : b.clues; const prev = b.clues;
+  let rows = texts.map((t, i) => {
+    const p = old[i] || prev.find(q => q.text === t) || {};
+    return {
+      id: (old[i] && old[i].id) || uid(),
+      origId: p.origId, titre: p.titre, visuel: p.visuel, items: p.items, cdp: p.cdp,
+      text: t, color: (old[i] && old[i].color) || PALETTE[i % PALETTE.length],
+      hl: old[i] && old[i].text === t ? (old[i].hl || []) : [],
+      note: (old[i] && old[i].note) || '',
+      done: !!(old[i] && old[i].done),
+      ...(p.img ? { img: p.img, imgReplace: !!p.imgReplace, imgOn: !!p.imgOn } : {})
+    };
+  });
+  const list = h('div', {});
+  const pickFileImage = () => new Promise(res => {
+    const inp = h('input', { type: 'file', accept: 'image/*', style: 'display:none', onchange: async () => { const f = inp.files[0]; inp.remove(); res(f ? await readAsDataUrl(f) : null); } });
+    document.body.append(inp); inp.click();
+  });
+  const imgRow = r => {
+    const pick = async () => { const u = S.doc ? await pickImageRegion(b.cluePage != null ? b.cluePage : 0) : await pickFileImage(); if (u) { r.img = u; build(); } };
+    if (!r.img) return h('div', { style: 'margin:6px 0' }, h('button', { class: 'btn sm', onclick: pick }, ic('img', 16), ' Ajouter une image à cet indice'));
+    return h('div', { style: 'margin:6px 0;display:flex;flex-direction:column;gap:6px' },
+      h('img', { src: r.img, alt: '', style: 'max-width:100%;max-height:90px;object-fit:contain;align-self:flex-start;border:1px solid #ccc;border-radius:6px;background:#fff' }),
+      h('label', { style: 'display:flex;gap:8px;align-items:center;font-size:13px' }, h('input', { type: 'checkbox', checked: !!r.imgReplace, onchange: e => { r.imgReplace = e.target.checked; } }), 'Quand l’image est affichée, elle remplace le texte de l’indice'),
+      h('div', { class: 'ac' }, h('button', { class: 'btn sm', onclick: pick }, 'Changer l’image'), h('button', { class: 'btn sm bad', onclick: () => { delete r.img; delete r.imgReplace; delete r.imgOn; build(); } }, 'Retirer l’image')));
+  };
+  function build() {
+    list.innerHTML = '';
+    rows.forEach((r, i) => {
+      const ta = h('textarea', { oninput: e => { r.text = e.target.value; r.hl = []; } }); ta.value = r.text;
+      put(list, h('div', { class: 'edcl' }, h('div', { class: 'hd' }, h('span', { class: 'd', style: 'background:' + r.color }), `Indice ${i + 1}`),
+        ta, imgRow(r), h('div', { class: 'ac' },
+          i > 0 ? h('button', { class: 'btn sm', onclick: () => { rows[i - 1].text = (rows[i - 1].text + ' ' + r.text).trim(); rows[i - 1].hl = []; rows[i - 1].note = ((rows[i - 1].note || '') + ' ' + (r.note || '')).trim(); rows.splice(i, 1); build(); } }, '⤴ Fusionner avec le précédent') : null,
+          h('button', { class: 'btn sm', onclick: () => { const p = ta.selectionStart; if (!p || p >= r.text.length) return toast('Placez le curseur dans le texte à l’endroit à scinder'); const a = r.text.slice(0, p).trim(), c = r.text.slice(p).trim(); r.text = a; r.hl = []; rows.splice(i + 1, 0, { id: uid(), text: c, color: PALETTE[rows.length % PALETTE.length], hl: [] }); build(); } }, '✂ Scinder au curseur'),
+          h('button', { class: 'btn sm bad', onclick: () => { rows.splice(i, 1); build(); } }, 'Supprimer'))));
+    });
+    list.append(h('button', { class: 'btn', style: 'width:100%;margin-top:4px', onclick: () => { rows.push({ id: uid(), text: '', color: PALETTE[rows.length % PALETTE.length], hl: [] }); build(); const t = list.querySelectorAll('textarea'); t[t.length - 1].focus(); } }, '+ Ajouter un indice'));
+  }
+  build();
+  openModal(`Vérifier les indices`, h('div', {}, h('div', { class: 'note' }, 'Corrigez si besoin : fusionnez deux morceaux d’un même indice, ou scindez-les. Chaque indice reçoit une couleur différente.'), list),
+    [{ label: 'Annuler', value: 0 }, { label: 'Enregistrer', cls: 'pri', value: 1, fn: () => { const clean = rows.filter(r => r.text.trim()); if (!clean.length) { toast('Aucun indice'); return false; } b.clues = clean.map(r => ({ ...r, text: r.text.trim() })); if (b.status === 'new') b.status = 'doing'; b.clueIdx = clamp(b.clueIdx, 0, b.clues.length - 1); if (fresh) b.clueIdx = 0; setClue(b.clueIdx, true); V.redrawAll(); doSave(); toast(`${b.clues.length} indices enregistrés ✓`); if (after) setTimeout(after, 60); } }], { full: true });
+}
+
+
+/* ---------------------------------------------------------------- fiches à barrer (carrés avec visages) */
+async function askCards() {
+  const b = S.cur; if (!b || b.cardAsked || b.crossSize) return;
+  const r = await ask('Fiches à barrer ?', h('div', {}, h('p', { style: 'margin:0 0 8px' }, 'Cette enquête a-t-elle des pages de fiches (carrés avec visage, nom, infos…) que vous voulez barrer d’un seul tap ?'), h('p', { style: 'margin:0;font-size:13px;color:var(--mut)' }, 'Il suffit de montrer une fiche à l’app : ensuite, un tap dans une fiche la barre en entier. Réglable plus tard dans Menu ≡ > « Fiches à barrer ».')),
+    [{ label: 'Non', value: 'no' }, { label: 'Plus tard', value: 'later' }, { label: 'Oui, régler', cls: 'pri', value: 'yes' }]);
+  if (r === 'yes') { await openCardSetup(); return; }
+  if (r === 'no' || r === 'later') { b.cardAsked = true; doSave(true); }
+}
+async function openCardSetup() {
+  const b = S.cur, N = S.doc.numPages; if (!b) return; let page = clamp(V.curPage || 0, 0, N - 1);
+  const step = async (n, rect, extra) => pickImageRegion(page, { raw: true, rect, title: `Fiches à barrer – ${n}/3`, ...extra });
+  const r1 = await step(1, { x: 0.1, y: 0.1, w: 0.2, h: 0.2 }, { intro: 'Placez le cadre rouge sur UNE fiche entière : du haut du visage jusqu’à la dernière ligne d’infos, sans dépasser. Coins = taille, intérieur = déplacer.', info: 'Allez à une page de fiches, puis encadrez une fiche.', ok: 'Suivant', cancel: 'Annuler' });
+  if (!r1) return; page = r1.pg;
+  const R = r1.ratio, a = r1.rect, c0 = { x: a.x, y: a.y * R, w: a.w, h: a.h * R };
+  const r2 = await step(2, { x: Math.min(a.x + a.w * 1.04, 1 - a.w), y: a.y, w: a.w, h: a.h }, { intro: 'Placez maintenant le cadre sur la fiche juste À DROITE de la première (même ligne). Cela permet à l’app de retrouver chaque fiche.', info: 'Si votre page n’a qu’une colonne, touchez « Passer ».', ok: 'Suivant', cancel: 'Passer' });
+  let px = null, py = null; if (r2 && r2.pg === page) px = r2.rect.x - a.x;
+  const r3 = await step(3, { x: a.x, y: Math.min(a.y + a.h * 1.04, 1 - a.h), w: a.w, h: a.h }, { intro: 'Dernière étape : le cadre sur la fiche juste EN DESSOUS de la première (même colonne).', info: 'Si votre page n’a qu’une ligne, touchez « Passer ».', ok: 'Terminer', cancel: 'Passer' });
+  if (r3 && r3.pg === page) py = (r3.rect.y - a.y) * R;
+  b.crossSize = { w: c0.w, h: c0.h }; b.cardGrid = { x: c0.x, y: c0.y, w: c0.w, h: c0.h, px: px && Math.abs(px) > c0.w * 0.5 ? px : null, py: py && Math.abs(py) > c0.h * 0.5 ? py : null, page };
+  b.cardAsked = true; await doSave(true);
+  if (S.tool !== 'cross') { S.tool = 'cross'; updateToolUI(); }
+  toast('Taille enregistrée ✓ Choisissez l’outil « Barrer » : un tap dans une fiche la barre.', 4500);
+}
+
+/* ---------------------------------------------------------------- lien officiel (QR code ou texte) */
+async function openLinkSetup(opts = {}) {
+  const b = S.cur, doc = S.doc, wiz = !!opts.wizard;
+  const clean = u => { u = (u || '').trim().replace(/[.,;:)\]]+$/, ''); if (/^www\./i.test(u) || /^(?!https?:)[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}(\/|$)/i.test(u)) u = 'https://' + u; return u; };
+  const url = h('input', { type: 'text', inputmode: 'url', autocapitalize: 'off', autocorrect: 'off', placeholder: 'lecoupablenestpaslea.fr/… ou https://…', value: b.linkDone ? (b.officialUrl || '') : (b.officialUrl || ''), style: 'font-size:16px' });
+  if (!doc) {
+    openModal('Lien officiel', h('div', {},
+      h('p', { style: 'margin:0 0 10px;font-size:13px;color:var(--mut)' }, 'Indiquez le lien du site officiel pour vérifier le coupable :'),
+      url),
+      [{ label: 'Annuler', value: 0 }, { label: 'Enregistrer', cls: 'pri', value: 1, fn: async () => { const u = clean(url.value); if (!/^https?:\/\/\S+\.\S+/.test(u)) { toast('Collez un lien valide (ex. lecoupablenestpaslea.fr/…)'); return false; } b.officialUrl = u; b.linkDone = true; await doSave(); toast('Lien enregistré ✓'); } }]);
+    setTimeout(() => url.focus(), 80);
+    return;
+  }
+  const N = doc.numPages; let pg = Math.min(1, N - 1), token = 0;
+  const info = h('div', { style: 'font-size:14px;color:var(--mut);margin:8px 0;min-height:1.4em;text-align:center' });
+  const cands = h('div', {}); const box = h('div', { style: 'text-align:center;margin:8px 0' }); const pnum = h('b');
+  const isSite = u => /lecoupablenestpaslea/i.test(u);
+  const found = new Map(); /* url -> { qr:boolean, pages:Set, how:Set } */
+  const add = (u, how, i) => { u = clean(u); if (!/^https?:\/\/\S+\.\S+/i.test(u)) return; const e = found.get(u) || { qr: false, pages: new Set(), how: new Set() }; if (how === 'QR code') e.qr = true; e.pages.add(i); e.how.add(how); found.set(u, e); };
+  async function scanPage(i) {
+    const p = await doc.getPage(i + 1);
+    try { (await p.getAnnotations()).forEach(x => x.url && add(x.url, 'lien cliquable', i)); } catch (e) { }
+    try { const tc = await p.getTextContent(); const RX = /(https?:\/\/|www\.|(?<![\w.@-])lecoupablenestpaslea\.[a-z]{2,})[^\s"<>]*/gi; const T = tc.items.map(x => x.str); let m = T.join(' ').match(RX) || []; const m2 = T.join('').match(RX) || []; m2.forEach(u => { if (!m.some(v => u.startsWith(v.replace(/\s/g, '')))) m.push(u); }); m.forEach(u => add(u, 'texte', i)); } catch (e) { }
+    try {
+      if (typeof jsQR === 'function') {
+        const base = p.getViewport({ scale: 1 }); const c = await renderThumb(doc, i + 1, Math.round(Math.min(2200, base.width * 3)));
+        const d = c.getContext('2d').getImageData(0, 0, c.width, c.height); const q = jsQR(d.data, c.width, c.height, { inversionAttempts: 'attemptBoth' });
+        if (q && q.data) add(q.data, 'QR code', i);
+      }
+    } catch (e) { console.error(e); }
+  }
+  function renderCands() {
+    cands.innerHTML = ''; const list = [...found.entries()].sort((a, c) => (isSite(c[0]) - isSite(a[0])) || (c[1].qr - a[1].qr) || (a[1].pages.size - c[1].pages.size));
+    if (!list.length) return;
+    cands.append(h('div', { style: 'font-size:13px;color:var(--mut);margin:4px 0' }, 'Liens trouvés dans le PDF – touchez celui de la solution :'));
+    list.forEach(([u, e]) => { const pgs = [...e.pages].sort((a, c) => a - c); cands.append(h('button', { class: 'clrow' + (url.value === u ? ' cur' : ''), style: 'width:100%;text-align:left', onclick: () => { url.value = u; pg = pgs[0]; load(); renderCands(); } },
+      h('div', { class: 'tx', style: 'font-size:13px;word-break:break-all' }, u, h('div', { style: 'font-size:12px;color:var(--mut)' }, [...e.how].join(' + ') + ' · page' + (pgs.length > 1 ? 's ' : ' ') + pgs.slice(0, 4).map(x => x + 1).join(', ') + (pgs.length > 4 ? '…' : ''))))); });
+  }
+  async function load() {
+    pnum.textContent = `${pg + 1} / ${N}`; box.innerHTML = '';
+    const p = await doc.getPage(pg + 1); const base = p.getViewport({ scale: 1 }); const w = fitW(base.height / base.width, 560);
+    const v = p.getViewport({ scale: Math.min(w * (devicePixelRatio || 1), 1200) / base.width }); const c = document.createElement('canvas'); c.width = Math.round(v.width); c.height = Math.round(v.height); c.style.width = w + 'px'; c.style.border = '1px solid #ccc';
+    box.innerHTML = ''; box.append(c); await p.render({ canvasContext: c.getContext('2d'), viewport: v }).promise;
+  }
+  async function scanAll() {
+    const my = ++token;
+    for (let i = 0; i < Math.min(N, 20); i++) { if (my !== token) return; info.textContent = `Recherche des liens… page ${i + 1}/${Math.min(N, 20)}`; await scanPage(i); if (my !== token) return; renderCands(); }
+    const site = [...found.entries()].filter(([u]) => isSite(u)); const siteQr = site.filter(([, e]) => e.qr);
+    const pick = siteQr.length === 1 ? siteQr[0] : (site.length === 1 ? site[0] : null);
+    if (!url.value && pick) { url.value = pick[0]; pg = [...pick[1].pages][0]; load(); renderCands(); info.textContent = `Lien du site officiel reconnu (page ${pg + 1}). Vérifiez-le puis validez.`; return; }
+    const qrs = [...found.entries()].filter(([, e]) => e.qr && e.pages.size === 1);
+    if (!url.value && qrs.length === 1) { url.value = qrs[0][0]; pg = [...qrs[0][1].pages][0]; load(); renderCands(); info.textContent = `QR code trouvé page ${pg + 1}. Vérifiez-le puis validez.`; }
+    else if (!found.size) info.textContent = 'Aucun lien trouvé automatiquement. Allez à la page du QR code, touchez « Chercher », ou collez le lien ci-dessous.';
+    else info.textContent = url.value ? 'Vérifiez le lien puis validez.' : 'Plusieurs liens trouvés : choisissez celui de la solution (souvent le QR code).';
+  }
+  const go = d => { pg = clamp(pg + d, 0, N - 1); load(); };
+  const intro = wiz ? h('div', { class: 'note', style: 'font-size:15px;margin:0' }, h('b', {}, 'Étape 2 sur 3 – Lien de la solution. '), 'Le QR code (ou le lien écrit) qui permet de vérifier le coupable. Plusieurs liens existent dans le PDF : choisissez le bon dans la liste.')
+    : h('p', { style: 'margin:0;font-size:13px' }, 'Choisissez le lien qui permet de vérifier le coupable.');
+  const body = h('div', {}, intro,
+    h('div', { style: 'display:flex;align-items:center;justify-content:center;gap:12px;margin:10px 0 0' }, h('button', { class: 'btn sm', onclick: () => go(-1) }, '◀'), h('span', {}, 'Page ', pnum), h('button', { class: 'btn sm', onclick: () => go(1) }, '▶'),
+      h('button', { class: 'btn sm', onclick: async () => { info.textContent = 'Recherche sur cette page…'; const n0 = found.size; await scanPage(pg); renderCands(); info.textContent = found.size > n0 ? 'Lien(s) ajouté(s) à la liste.' : 'Rien de nouveau sur cette page.'; } }, 'Chercher')),
+    box, info, cands, h('div', { style: 'margin-top:8px;font-size:13px;color:var(--mut)' }, 'Lien retenu :'), url);
+  const nextStep = () => { if (wiz) setTimeout(() => !b.suspectSetupDone ? openSuspectSetup({ wizard: true }) : askCards(), 250); };
+  const ok = { label: 'Valider le lien', cls: 'pri', value: 1, fn: async () => { const u = clean(url.value); if (!/^https?:\/\/\S+\.\S+/.test(u)) { toast('Collez un lien valide (ex. lecoupablenestpaslea.fr/…)'); return false; } b.officialUrl = u; b.linkDone = true; await doSave(); toast('Lien enregistré ✓'); nextStep(); } };
+  const left = wiz ? { label: 'Passer', value: 0, fn: async () => { if (!await confirmBox('Passer cette étape ?', 'Vous ne pourrez pas ouvrir le site officiel pour valider le suspect tant que le lien n’est pas défini (menu ≡ → Lien officiel).', 'Passer', 'bad')) return false; b.linkDone = true; doSave(true); nextStep(); } } : { label: 'Annuler', value: 0 };
+  openModal(wiz ? 'Étape 2/3 – Lien officiel' : 'Lien officiel', body, [left, ok], { full: true, noclose: wiz, onclose: () => token++ });
+  load(); scanAll();
+}
+
+/* ---------------------------------------------------------------- suspects & infos de validation */
+function openSuspectSetup(opts = {}) {
+  const b = S.cur, wiz = !!opts.wizard, sc = suspectSchemaOf(b);
+  let fields = [...sc.fields];
+  if (!fields.length) fields = ['Prénom'];
+  const totIn = h('input', { type: 'number', inputmode: 'numeric', min: '0', max: '999', placeholder: 'Ex. 20 (optionnel)', value: b.suspectTotal ? String(b.suspectTotal) : '' });
+  const fieldsBox = h('div', { style: 'display:flex;flex-direction:column;gap:8px' });
+  function drawFields() {
+    fieldsBox.innerHTML = '';
+    fields.forEach((val, idx) => {
+      const inp = h('input', { type: 'text', placeholder: `Information ${idx + 1} (ex. Prénom, Code, Atelier…)`, value: val, oninput: e => { fields[idx] = e.target.value; } });
+      const row = h('div', { style: 'display:flex;gap:6px;align-items:center' },
+        inp,
+        fields.length > 1 ? h('button', { type: 'button', class: 'btn sm bad', onclick: () => { fields.splice(idx, 1); drawFields(); } }, '✕') : null);
+      fieldsBox.append(row);
+    });
+    fieldsBox.append(h('button', { type: 'button', class: 'btn sm', style: 'align-self:flex-start', onclick: () => { fields.push(''); drawFields(); } }, '+ Ajouter une info'));
+  }
+  drawFields();
+  const intro = wiz ? h('div', { class: 'note', style: 'font-size:14.5px;margin:0 0 12px' }, h('b', {}, 'Étape 3 sur 3 – Suspects & validation. '), 'Ces infos servent à suivre votre avancement (% barré) et à préparer les champs à copier sur le site officiel.')
+    : h('p', { style: 'margin:0 0 12px;font-size:13px;color:var(--mut)' }, 'Configurez le suivi des suspects et les informations demandées par le site officiel.');
+  const body = h('div', {}, intro,
+    h('div', { class: 'sec' },
+      h('h3', {}, 'Nombre total de suspects'),
+      h('div', { class: 'hint' }, 'Indiqué sur l’enquête : chaque croix posée fait avancer le pourcentage.'),
+      totIn),
+    h('div', { class: 'sec' },
+      h('h3', {}, 'Infos demandées pour valider le coupable'),
+      fieldsBox));
+  const finish = () => { if (wiz) { if (b.kind !== 'dynamic') setTimeout(askCards, 250); } else if (opts.onDone) setTimeout(opts.onDone, 50); };
+  const ok = { label: 'Enregistrer', cls: 'pri', value: 1, fn: async () => {
+    const n = parseInt(totIn.value, 10);
+    b.suspectTotal = n > 0 ? n : null;
+    const cleanF = fields.map(x => String(x || '').trim()).filter(Boolean);
+    const fin = cleanF.length ? cleanF : ['Prénom'];
+    b.suspectSchema = { fields: fin, label1: fin[0], label2: fin[1] || '' };
+    b.suspectSetupDone = true;
+    updateSuspectBadge(); await doSave(); toast('Réglages suspects enregistrés ✓'); finish();
+  } };
+  const left = wiz ? { label: 'Passer', value: 0, fn: () => { b.suspectSetupDone = true; doSave(true); finish(); } } : { label: 'Annuler', value: 0, fn: () => { if (opts.onDone) setTimeout(opts.onDone, 50); } };
+  openModal(wiz ? 'Étape 3/3 – Suspects' : 'Suspects & validation', body, [left, ok], { full: wiz, noclose: wiz });
+}
+
+/* ---------------------------------------------------------------- paramètres */
+function openSettings() {
+  let sm; const st = S.settings; const body = h('div', {});
+  const toggle = (label, sub, val, fn) => h('div', { class: 'line' }, h('div', {}, label, sub ? h('small', {}, sub) : null), h('label', { class: 'sw2' }, h('input', { type: 'checkbox', checked: !!val, onchange: e => fn(e.target.checked) }), h('i')));
+  const shapeBtn = (k, label, svg) => h('button', { class: st.shape === k ? 'on' : '', onclick: () => { if (k === 'custom' && !st.custom) { drawShape(() => { st.shape = 'custom'; saveSettings(); V.redrawAll(); render(); }); return; } st.shape = k; saveSettings(); V.redrawAll(); render(); } }, h('span', { html: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">${svg}</svg>` }), label);
+  function customSvg() { return st.custom && st.custom.length ? st.custom.map(s => '<path d="' + s.map((p, k) => (k ? 'L' : 'M') + (3 + p[0] * 18).toFixed(1) + ' ' + (3 + p[1] * 18).toFixed(1)).join('') + '"/>').join('') : '<path d="M5 17c3-8 5 4 8-4s4-2 6-6"/>'; }
+  function render() {
+    body.innerHTML = '';
+    if (!st.welcome) st.welcome = { ...DEF.welcome };
+    const inpStyle = 'width:100%;min-height:42px;border-radius:10px;border:1px solid #3d4559;background:#1c1f29;color:#eef0f6;padding:0 12px;font:inherit;margin-top:6px';
+    const prev = h('div', { class: 'note', id: 'wprev' });
+    const prevTxt = () => 'Aperçu : ' + (S.firstRun ? 'Bienvenue ' : 'Bon retour ') + welcomeName() + (S.firstRun ? ' 🔎' : ' 🕵️') + ((st.welcome.sub || '').trim() ? ' — ' + st.welcome.sub.trim() : '');
+    prev.textContent = prevTxt(); const updPrev = () => { prev.textContent = prevTxt(); renderHome(); };
+    put(body,
+      h('div', { class: 'sec' }, h('h3', {}, 'Message d’accueil'),
+        h('div', { style: 'padding:4px 0' }, h('div', {}, 'Comment vous appeler', h('small', { style: 'display:block' }, 'Apparaît après « Bienvenue » (première fois) puis « Bon retour »')), h('input', { type: 'text', value: st.welcome.name, maxlength: 30, placeholder: DEF.welcome.name, style: inpStyle, oninput: e => { st.welcome.name = e.target.value; saveSettings(); updPrev(); } })),
+        h('div', { style: 'padding:8px 0 4px' }, h('div', {}, 'Phrase sous le titre', h('small', { style: 'display:block' }, 'Laissez vide pour ne rien afficher')), h('input', { type: 'text', value: st.welcome.sub, maxlength: 90, style: inpStyle, oninput: e => { st.welcome.sub = e.target.value; saveSettings(); updPrev(); } })),
+        prev,
+        h('div', { class: 'line' }, h('div', {}, 'Remettre le message par défaut'), h('button', { class: 'btn sm', onclick: () => { st.welcome = { ...DEF.welcome }; saveSettings(); render(); renderHome(); } }, 'Réinitialiser'))),
+      h('div', { class: 'sec' }, h('h3', {}, 'Sauvegarde & synchro cloud'),
+        (() => {
+          const cst = cloudState();
+          return h('div', { class: 'cloud-box' },
+            h('div', { class: 'cb-row' },
+              h('div', {},
+                h('div', { class: 'cb-email' }, cst.signedIn ? (cst.email || cst.name) : 'Compte Google non connecté'),
+                h('div', { class: 'cb-st' }, cst.signedIn ? (cst.label || 'Synchro multi-appareils active (HTML, JSON, PDF)') : 'Connectez votre compte Google pour synchroniser vos enquêtes et progrès entre appareils.')),
+              !cst.signedIn ? h('button', { class: 'btn sm pri', onclick: async () => { if (window.FB_SYNC && await window.FB_SYNC.signIn()) render(); } }, 'Connexion Google') : null),
+            cst.signedIn ? h('div', { class: 'cb-acts' },
+              h('button', { class: 'btn sm pri', onclick: async () => { if (window.FB_SYNC) { await window.FB_SYNC.syncNow(); render(); } } }, 'Synchroniser'),
+              h('button', { class: 'btn sm bad', onclick: async () => { if (window.FB_SYNC) { await window.FB_SYNC.signOut(); render(); renderHome(); } } }, 'Déconnecter')) : null);
+        })(),
+        toggle('Enregistrement automatique', 'Après chaque modification, dans la mémoire de l’appareil', st.autosave, v => { st.autosave = v; saveSettings(); if (!v) toast('Attention : pensez à enregistrer à la main (icône en bas à gauche)', 3500); else if (S.cur) changed(); render(); }),
+        !st.autosave ? h('div', { class: 'warn' }, 'Enregistrement automatique désactivé : vous devez toucher l’icône d’enregistrement du lecteur pour sauvegarder votre progression.') : null,
+        h('div', { class: 'line' }, h('div', {}, 'Enregistrer maintenant'), h('button', { class: 'btn sm', onclick: () => S.cur ? manualSave() : toast('Ouvrez une enquête') }, 'Enregistrer')),
+        h('div', { class: 'line' }, h('div', {}, 'Copie de secours', h('small', {}, 'Fichier .json (indices, surlignages, croix, notes, avancement – sans les PDF). 2 sauvegardes en alternance.')), h('div', { style: 'display:flex;gap:6px' }, h('button', { class: 'btn sm', onclick: () => exportData().then(render) }, 'Exporter'), h('button', { class: 'btn sm', onclick: () => $('#importfile').click() }, 'Importer'))),
+        h('div', { class: 'line' }, h('div', {}, 'Rappel de sauvegarde'), h('select', { onchange: e => { st.backupDays = parseInt(e.target.value); saveSettings(); } }, [[0, 'Jamais'], [3, 'Tous les 3 jours'], [7, 'Tous les 7 jours'], [14, 'Tous les 14 jours']].map(([v, l]) => h('option', { value: v, selected: st.backupDays === v }, l)))),
+        h('div', { class: 'line' }, h('div', {}, 'Méthode d’export', h('small', {}, 'Téléchargement : un seul tap, fichier dans « Téléchargements ». Partage : choisir Drive, etc.')), h('select', { onchange: e => { st.exportMode = e.target.value; saveSettings(); } }, [['download', 'Téléchargement direct'], ['share', 'Partager…']].map(([v, l]) => h('option', { value: v, selected: st.exportMode === v }, l)))),
+        hasDirPicker() ? h('div', { class: 'line' }, h('div', {}, 'Dossier d’export', h('small', { id: 'dirn' }, '…')), h('button', { class: 'btn sm', onclick: async () => { if (await pickExportDir()) render(); } }, 'Choisir')) : null,
+        h('div', { id: 'snaps' }),
+        h('div', { class: 'line' }, h('div', {}, 'Boîte de sécurité', h('small', {}, 'Copies automatiques gardées dans l’app : chaque jour et avant chaque mise à jour'))),
+        h('div', { id: 'boxl' }),
+        toggle('Rappel d’export avant une mise à jour annoncée', '10 minutes avant l’heure annoncée', st.remind !== false, v => { st.remind = v; saveSettings(); }),
+        toggle('Afficher les enquêtes en attente de leur PDF', 'Tuiles grises à la fin de l’accueil (venant d’une sauvegarde importée)', st.showPend !== false, v => { st.showPend = v; saveSettings(); renderHome(); }),
+        (st.hidePend || []).length ? h('div', { class: 'line' }, h('div', {}, (st.hidePend || []).length + ' tuile(s) masquée(s)'), h('button', { class: 'btn sm', onclick: () => { st.hidePend = []; saveSettings(); renderHome(); render(); } }, 'Réafficher')) : null,
+        h('div', { class: 'line' }, h('div', {}, 'Mise à jour', h('small', {}, 'Version installée : v' + APP_VER + '. Vos données ne sont jamais touchées.')), h('div', { style: 'display:flex;gap:6px' }, h('button', { class: 'btn sm', onclick: () => { sm && sm.close(); setTimeout(checkUpdateNow, 60); } }, 'Rechercher'), h('button', { class: 'btn sm', onclick: () => { sm && sm.close(); setTimeout(repairApp, 60); } }, 'Réparer'))),
+        h('div', { class: 'line' }, h('div', {}, 'Assistant de restauration', h('small', {}, 'Retrouver ses enquêtes : choisir les PDF puis le fichier de sauvegarde')), h('button', { class: 'btn sm', onclick: () => { sm && sm.close(); setTimeout(startRestoreWizard, 60); } }, 'Lancer')),
+        h('div', { class: 'line', id: 'persist' }, h('div', {}, 'Stockage protégé', h('small', { id: 'pst' }, '…')), h('button', { class: 'btn sm', onclick: askPersist }, 'Demander')),
+        h('div', { class: 'note' }, 'Les données sont stockées dans le navigateur de cet appareil. Installez l’app sur l’écran d’accueil et faites une copie de secours de temps en temps.')),
+      h('div', { class: 'sec' }, h('h3', {}, 'Forme du barrement'),
+        h('div', { class: 'shapes' }, shapeBtn('cross', 'Croix', '<path d="M5 5l14 14M19 5L5 19"/>'), shapeBtn('square', 'Cadre', '<rect x="4" y="4" width="16" height="16" rx="2"/>'), shapeBtn('custom', 'Ma forme', customSvg())),
+        h('div', { class: 'line' }, h('div', {}, 'Dessiner ma forme', h('small', {}, 'Tracez au doigt le barrement de votre choix')), h('div', { style: 'display:flex;gap:6px' }, h('button', { class: 'btn sm', onclick: () => drawShape(() => { st.shape = 'custom'; saveSettings(); V.redrawAll(); render(); }) }, 'Dessiner'), h('button', { class: 'btn sm', onclick: () => { st.custom = null; if (st.shape === 'custom') st.shape = 'cross'; saveSettings(); V.redrawAll(); render(); } }, 'Réinit.')))),
+      h('div', { class: 'sec' }, h('h3', {}, 'Défilement des pages'), h('div', { class: 'shapes' }, [['v', 'Vertical'], ['h', 'Horizontal']].map(([k, l]) => h('button', { class: st.scroll === k ? 'on' : '', onclick: () => { st.scroll = k; saveSettings(); if (S.cur) { if (V.setScrollMode) V.setScrollMode(k); else { const p = V.curPage; V.layout(); V.goTo(p); } } render(); } }, l)))),
+      h('div', { class: 'sec' }, h('h3', {}, 'Extension Chrome (Scanner)'),
+        h('div', { class: 'line' },
+          h('div', {}, 'Scanner leclubdesenqueteurs.com',
+            h('small', {}, !hasScannerExt() ? 'Non détectée dans ce navigateur' : isScannerOutdated() ? `Version installée : v${scannerExtVer() || '?'} — mise à jour v${EXT_VER} disponible` : `Installée et à jour (v${EXT_VER}) ✓`)),
+          h('button', { class: 'btn sm' + (isScannerOutdated() ? ' pri' : ''), onclick: () => openInstallScannerModal() }, isScannerOutdated() ? `Mettre à jour v${EXT_VER}` : 'Télécharger (.zip)'))),
+      h('div', { class: 'sec' }, h('h3', {}, 'Surlignage'),
+        h('div', { class: 'line' }, h('div', {}, 'Opacité'), h('input', { type: 'range', min: 0.2, max: 0.9, step: 0.05, value: st.hlOp, onchange: e => { st.hlOp = parseFloat(e.target.value); saveSettings(); V.redrawAll(); } })),
+        h('div', { class: 'line' }, h('div', {}, 'Séparation des mots', h('small', {}, 'Plus haut = regroupe davantage (prénoms composés)')), h('input', { type: 'range', min: 0.5, max: 2.5, step: 0.1, value: st.sens, onchange: e => { st.sens = parseFloat(e.target.value); saveSettings(); } }))),
+      h('div', { class: 'sec' }, h('h3', {}, 'Interface du lecteur'),
+        h('div', { class: 'line' }, h('div', {}, 'Personnaliser l’interface', h('small', {}, 'Déplacez les blocs directement sur l’enquête, retirez des outils')), h('button', { class: 'btn sm', onclick: () => { sm && sm.close(); setTimeout(startUiEdit, 60); } }, 'Ouvrir'))),
+      h('div', { class: 'sec' }, h('h3', {}, 'Aide'), h('div', { class: 'line' }, h('div', {}, 'Nouveautés', h('small', {}, 'Version ' + APP_VER)), h('button', { class: 'btn sm', onclick: () => maybeShowNews(true) }, 'Voir')), h('div', { class: 'line' }, h('div', {}, 'Tutoriel', h('small', {}, S.cur ? 'Visite guidée du lecteur' : 'Visite guidée de l’accueil')), h('button', { class: 'btn sm', onclick: () => { sm && sm.close(); setTimeout(() => startTuto(S.cur ? 'reader' : 'home'), 200); } }, 'Revoir'))),
+      h('div', { class: 'sec' }, h('button', { class: 'btn bad', style: 'width:100%', onclick: async () => { if (await confirmBox('Réinitialiser les paramètres ?', 'Tous les paramètres reviennent à leurs valeurs par défaut. Vos enquêtes ne sont pas touchées.', 'Réinitialiser', 'bad')) { S.settings = structuredClone(DEF); applyHide(); saveSettings(); V.redrawAll(); render(); } } }, 'Tout réinitialiser aux valeurs par défaut')),
+      h('p', { style: 'font-size:12px;color:var(--mut);text-align:center' }, 'Cette application ne contacte aucun serveur : vos PDF et vos annotations ne quittent jamais votre appareil.'));
+    updPersist(); updSnaps(); updDir(); fillBox();
+  }
+  async function updDir() { const e = $('#dirn'); if (!e) return; try { const dh = await dbGet('kv', 'dirHandle'); e.textContent = dh ? dh.name + ' (les fichiers n°1 et n°2 y sont remplacés)' : 'Non choisi'; } catch (_) { e.textContent = 'Non choisi'; } }
+  async function updSnaps() {
+    const box = $('#snaps'); if (!box) return; box.innerHTML = '';
+    for (const n of [1, 2]) { const sn = await dbGet('kv', 'snap' + n); if (!sn) continue; const when = new Date(sn.at).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+      box.append(h('div', { class: 'line' }, h('div', {}, 'Copie interne n°' + n, h('small', {}, when)), h('button', { class: 'btn sm', onclick: async () => { try { await applyBackup(JSON.parse(sn.json)); } catch (e) { toast('Copie illisible'); } } }, 'Restaurer'))); }
+  }
+  async function updPersist() { const e = $('#pst'); if (!e) return; try { const p = navigator.storage && navigator.storage.persisted ? await navigator.storage.persisted() : false; e.textContent = p ? 'Oui : le navigateur ne devrait pas effacer vos données' : 'Non accordé : faites des copies de secours'; } catch (_) { e.textContent = 'Indisponible'; } }
+  async function askPersist() { try { const ok = await navigator.storage.persist(); toast(ok ? 'Stockage protégé ✓' : 'Refusé par le navigateur (essayez après installation sur l’écran d’accueil)', 3500); } catch (_) { toast('Indisponible'); } updPersist(); }
+  render(); sm = openModal('Paramètres', body, [{ label: 'Fermer', cls: 'pri', value: 1 }], { full: true });
+}
+function drawShape(done) {
+  const c = h('canvas', { id: 'pad', width: 520, height: 520 }); const ctx = c.getContext('2d'); let strokes = [], cur = null;
+  const redraw = () => { ctx.clearRect(0, 0, 520, 520); ctx.strokeStyle = '#ddd'; ctx.lineWidth = 2; ctx.strokeRect(1, 1, 518, 518); ctx.strokeStyle = '#e6194b'; ctx.lineWidth = 12; ctx.lineCap = ctx.lineJoin = 'round'; for (const s of strokes) { ctx.beginPath(); s.forEach((p, k) => k ? ctx.lineTo(p[0] * 520, p[1] * 520) : ctx.moveTo(p[0] * 520, p[1] * 520)); if (s.length === 1) ctx.lineTo(s[0][0] * 520 + 0.1, s[0][1] * 520); ctx.stroke(); } };
+  const pt = e => { const r = c.getBoundingClientRect(); return [clamp((e.clientX - r.left) / r.width, 0, 1), clamp((e.clientY - r.top) / r.height, 0, 1)]; };
+  c.onpointerdown = e => { c.setPointerCapture(e.pointerId); cur = [pt(e)]; strokes.push(cur); redraw(); }; c.onpointermove = e => { if (cur) { cur.push(pt(e)); redraw(); } }; c.onpointerup = () => cur = null;
+  redraw();
+  openModal('Dessinez votre barrement', h('div', {}, h('p', { style: 'margin-top:0' }, 'Le dessin sera étiré pour couvrir chaque fiche barrée.'), c), [
+    { label: 'Effacer', fn: () => { strokes = []; redraw(); return false; } }, { label: 'Annuler', value: 0 },
+    { label: 'Enregistrer', cls: 'pri', value: 1, fn: () => { if (!strokes.length) { toast('Dessinez quelque chose'); return false; } S.settings.custom = strokes.map(s => s.filter((p, k) => k % 2 === 0 || k === s.length - 1).map(p => [+p[0].toFixed(3), +p[1].toFixed(3)])); saveSettings(); done(); } }]);
+}
+
+/* ---------------------------------------------------------------- export / import */
+function bookState(b) { const { id, title, status, culprit, culpritId, officialUrl, notes, pinNote, disabled, linkDone, clues, clueIdx, cluePage, clueRect, ann, crossSize, crossTh, pos, attempts, cardGrid, cardAsked, suspectTotal, suspectSchema, suspectSetupDone, draftAttempt, hideHl, orderMatters } = b; return { id, title, status, culprit, culpritId, officialUrl, notes, pinNote, disabled, linkDone, clues, clueIdx, cluePage, clueRect, ann, crossSize, crossTh, pos, attempts, cardGrid, cardAsked, suspectTotal, suspectSchema, suspectSetupDone, draftAttempt, hideHl: !!hideHl, orderMatters: typeof orderMatters === 'boolean' ? orderMatters : null }; }
+const hasDirPicker = () => 'showDirectoryPicker' in window;
+async function getDirHandle(ask) {
+  if (!hasDirPicker()) return null;
+  try { const dh = await dbGet('kv', 'dirHandle'); if (!dh) return null; let p = await dh.queryPermission({ mode: 'readwrite' }); if (p !== 'granted' && ask) p = await dh.requestPermission({ mode: 'readwrite' }); return p === 'granted' ? dh : null; } catch (e) { return null; }
+}
+async function pickExportDir() {
+  try { const dh = await window.showDirectoryPicker({ mode: 'readwrite' }); await dbPut('kv', dh, 'dirHandle'); toast('Dossier d’export choisi : ' + dh.name); return true; } catch (e) { return false; }
+}
+async function exportData() {
+  if (S.cur) await doSave(true);
+  const meta = (await dbGet('kv', 'backupMeta')) || {}; const slot = meta.slot === 1 ? 2 : 1;
+  const data = { format: 'enquetes-backup', v: 1, at: new Date().toISOString(), settings: S.settings, books: S.books.map(bookState) };
+  const json = JSON.stringify(data), blob = new Blob([json], { type: 'application/json' });
+  const day = new Date().toISOString().slice(0, 10); let ok = false, where = '';
+  try { const dh = await getDirHandle(true); if (dh) { const fh = await dh.getFileHandle(`enquetes-sauvegarde-${slot}.json`, { create: true }); const w = await fh.createWritable(); await w.write(blob); await w.close(); ok = true; where = 'dans le dossier « ' + dh.name + ' » (remplace l’ancien fichier n°' + slot + ')'; } } catch (e) { console.error(e); }
+  if (!ok) {
+    const name = `enquetes-sauvegarde-${slot}-${day}.json`; const f = new File([blob], name, { type: 'application/json' });
+    if (S.settings.exportMode === 'share' && navigator.canShare && navigator.canShare({ files: [f] })) {
+      try { await navigator.share({ files: [f], title: name }); ok = true; where = 'via le partage'; } catch (e) { if (e && e.name === 'AbortError') return false; }
+    }
+    if (!ok) { const a = h('a', { href: URL.createObjectURL(blob), download: name }); document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500); ok = true; where = 'dans « Téléchargements » : ' + name; }
+  }
+  if (ok) {
+    meta.last = Date.now(); meta.slot = slot; S.bk = meta; try { await dbPut('kv', meta, 'backupMeta'); await dbPut('kv', { at: meta.last, json }, 'snap' + slot); } catch (e) { console.error(e); }
+    toast('Sauvegarde n°' + slot + ' enregistrée ' + where, 4500);
+  }
+  return ok;
+}
+function backupPrompt(reason) {
+  const txt = reason === 'end' ? 'Bravo, enquête terminée ! C’est un bon moment pour sauvegarder votre progression.' : 'Pensez à sauvegarder vos enquêtes (indices, surlignages, croix, notes). Un fichier de secours, rangé sur votre téléphone ou dans votre Drive, évite de tout perdre.';
+  return openModal('Sauvegarde', h('div', {}, h('p', { style: 'margin:0' }, txt), h('p', { style: 'color:var(--mut);font-size:13px' }, 'Deux sauvegardes sont conservées en alternance : la 3ᵉ remplace la 1ʳᵉ, et ainsi de suite.')),
+    [{ label: 'Plus tard', value: 0, fn: async () => { const m = (await dbGet('kv', 'backupMeta')) || {}; m.snooze = Date.now() - (S.settings.backupDays || 7) * 864e5 + 864e5; await dbPut('kv', m, 'backupMeta'); } },
+     { label: 'Sauvegarder maintenant', cls: 'pri', value: 1, fn: async () => { const ok = await exportData(); if (!ok) return false; } }]).promise;
+}
+async function checkBackupReminder() {
+  const d = S.settings.backupDays; if (!d || !S.books.length || document.querySelector('.modal')) return;
+  const m = (await dbGet('kv', 'backupMeta')) || {}; if (!m.since) { m.since = Date.now(); await dbPut('kv', m, 'backupMeta'); }
+  if (Date.now() - Math.max(m.last || 0, m.since, m.snooze || 0) < d * 864e5) return;
+  backupPrompt('launch');
+}
+async function applyBackup(d, ask = true) {
+  if (!d || d.format !== 'enquetes-backup' || !Array.isArray(d.books)) throw 0;
+  if (ask && !await confirmBox('Importer la sauvegarde ?', `${d.books.length} enquête(s). Pour celles déjà présentes, la progression actuelle sera remplacée. Les autres seront appliquées quand vous rechargerez le même PDF.`, 'Importer')) return false;
+  for (const st of d.books) {
+    const b = S.books.find(x => x.id === st.id);
+    if (b) { Object.assign(b, st); b.updatedAt = b.updatedMs = Date.now(); normNotes(b); await dbPut('books', JSON.parse(JSON.stringify(b))); window.FB_SYNC && window.FB_SYNC.pushBookDebounced(b); } else await dbPut('pending', st, st.id);
+  }
+  if (d.settings) { S.settings = Object.assign(structuredClone(DEF), d.settings); applyHide(); saveSettings(); }
+  toast('Sauvegarde importée ✓'); if (S.cur) { const id = S.cur.id; S.cur = S.books.find(x => x.id === id); setClue(S.cur.clueIdx, true); V.redrawAll(); } await refreshPend(); renderHome();
+  const miss = d.books.filter(st => !S.books.find(b => b.id === st.id)); if (miss.length) setTimeout(() => offerMissing(miss), 150); return true;
+}
+async function importData(file) { let d; try { d = JSON.parse(await file.text()); } catch (e) { toast('Ce fichier n’est pas une sauvegarde (« ' + (file.name || '?') + ' » illisible)'); return false; } try { return (await applyBackup(d, !S.wiz)) !== false; } catch (e) { console.error(e); toast('Ce fichier JSON n’est pas une sauvegarde de l’app Enquêtes'); return false; } }
+
+
+
+/* ---------------------------------------------------------------- personnalisation de l'interface */
+const UI_BLOCKS = { clue: ['Indice', 'Le bandeau avec le texte de l’indice'], vp: ['Pages', 'La zone où on lit et on annote'], tools: ['Outils', 'Surligner, couleur, barrer, gomme…'], nav: ['Navigation', 'Flèches de page, enregistrer, menu'] };
+
+/* ---------------------------------------------------------------- personnaliser l'interface en direct */
+const EDIT_MAP = [['hl', '[data-k=hl]'], ['col', '#colbtn'], ['cross', '[data-k=cross]'], ['brush', '[data-k=brush]'], ['erase', '[data-k=erase]'], ['undo', '[data-k=undo]'], ['save', '#sv'], ['page', '#pnav'], ['notes', '#nbtn'], ['pgoff', '#pgbtn']];
+const EDIT_BLK = { clue: '#cluebar', vp: '#vp', tools: '#bar .row.a', nav: '#bar .row.b' };
+function markEdit() { EDIT_MAP.forEach(([k, sel]) => { const e = document.querySelector('#reader ' + sel); if (e) e.classList.toggle('ui-off', !!S.settings.hide[k]); }); }
+function editCapture(e) {
+  if (!S.uiEdit || e.target.closest('.ugrip,#uiedit')) return;
+  if (!e.target.closest('#cluebar,#bar,#opts')) return;
+  e.preventDefault(); e.stopPropagation();
+  if (e.type !== 'click') return;
+  const hit = EDIT_MAP.find(([k, sel]) => e.target.closest(sel)); if (!hit) return;
+  S.settings.hide[hit[0]] = !S.settings.hide[hit[0]]; markEdit(); saveSettings();
+}
+function startUiEdit() {
+  if (S.uiEdit || !S.cur) return; const r = $('#reader'); if (!r || r.classList.contains('hidden')) return;
+  if (S.tool) { S.tool = null; S.optsOpen = false; S.sel = null; V.redrawAll(); updateToolUI(); }
+  S.uiEdit = true; r.classList.add('ui-edit'); applyHide();
+  const labels = { clue: 'Indice', vp: 'Pages', tools: 'Outils', nav: 'Navigation' }; const grips = [];
+  const save = () => saveSettings();
+  Object.entries(EDIT_BLK).forEach(([k, sel]) => {
+    const el = r.querySelector(sel); if (!el) return; if (getComputedStyle(el).position === 'static') { el.style.position = 'relative'; el.dataset.ps = '1'; }
+    const g = h('div', { class: 'ugrip' }, '⠿ ' + labels[k]); let drag = false;
+    g.addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); drag = true; el.classList.add('dragging'); try { g.setPointerCapture(e.pointerId); } catch (_) { } });
+    g.addEventListener('pointermove', e => {
+      if (!drag) return; const u = normUI(), els = u.order.map(x => r.querySelector(EDIT_BLK[x])), i = u.order.indexOf(k), y = e.clientY; let j = -1;
+      if (i > 0) { const q = els[i - 1].getBoundingClientRect(); if (y < q.top + q.height / 2) j = i - 1; }
+      if (j < 0 && i < 3) { const q = els[i + 1].getBoundingClientRect(); if (y > q.top + q.height / 2) j = i + 1; }
+      if (j >= 0) { [u.order[i], u.order[j]] = [u.order[j], u.order[i]]; applyUI(); navigator.vibrate && navigator.vibrate(8); }
+    });
+    const end = () => { if (!drag) return; drag = false; el.classList.remove('dragging'); save(); };
+    g.addEventListener('pointerup', end); g.addEventListener('pointercancel', end);
+    el.append(g); grips.push([el, g]);
+  });
+  const u = normUI(); const upd = () => { pn.querySelector('#ue-l').textContent = u.ctlLeft ? 'Flèches : à gauche' : 'Flèches : à droite'; pn.querySelector('#ue-n').textContent = u.sideRight ? 'Notes : à droite' : 'Notes : à gauche'; pn.querySelector('#ue-c').classList.toggle('on', !!u.compact); };
+  const btn = (id, label, fn) => h('button', { id, class: 'btn sm', onclick: () => { fn(); applyUI(); upd(); save(); } }, label);
+  const pn = h('div', { id: 'uiedit' },
+    h('div', { class: 'uh' }, 'Glissez ⠿ pour déplacer un bloc. Touchez un outil pour l’activer ou le retirer (grisé = retiré).'),
+    h('div', { class: 'ur' }, btn('ue-l', '', () => { u.ctlLeft = !u.ctlLeft; }), btn('ue-n', '', () => { u.sideRight = !u.sideRight; })),
+    h('div', { class: 'ur' }, btn('ue-m', 'Texte −', () => { u.scale = clamp(Math.round((u.scale - 0.1) * 10) / 10, 0.8, 1.6); }), btn('ue-p', 'Texte +', () => { u.scale = clamp(Math.round((u.scale + 0.1) * 10) / 10, 0.8, 1.6); }), btn('ue-c', 'Compact', () => { u.compact = !u.compact; })),
+    h('div', { class: 'ur' }, h('button', { class: 'btn sm', onclick: async () => { if (!await confirmBox('Tout remettre ?', 'Ordre, tailles et outils retrouvent leur état d’origine.', 'Remettre')) return; S.settings.ui = structuredClone(DEF.ui); S.settings.hide = { ...DEF.hide }; Object.assign(u, normUI()); applyHide(); upd(); save(); } }, 'Tout remettre'),
+      h('button', { class: 'btn sm', onclick: () => openUiPanel() }, 'Plus de réglages'), h('button', { class: 'btn sm pri', onclick: () => endUiEdit() }, 'Terminer')));
+  r.append(pn); upd();
+  ['pointerdown', 'pointerup', 'click', 'contextmenu'].forEach(t => r.addEventListener(t, editCapture, true));
+  S.uiEditCleanup = () => { grips.forEach(([el, g]) => { g.remove(); el.classList.remove('dragging'); if (el.dataset.ps) { el.style.position = ''; delete el.dataset.ps; } }); pn.remove(); ['pointerdown', 'pointerup', 'click', 'contextmenu'].forEach(t => r.removeEventListener(t, editCapture, true)); r.classList.remove('ui-edit'); document.querySelectorAll('.ui-off').forEach(e => e.classList.remove('ui-off')); };
+}
+function endUiEdit() {
+  if (!S.uiEdit) return; S.uiEdit = false; S.uiEditCleanup && S.uiEditCleanup(); S.uiEditCleanup = null;
+  applyHide(); saveSettings(); toast('Interface enregistrée ✓', 1800);
+}
+
+function openUiPanel() {
+  const st = S.settings; const body = h('div', {});
+  const save = full => { full ? applyHide() : applyUI(); saveSettings(); };
+  const seg = (cur, opts, fn) => h('div', { class: 'shapes' }, opts.map(([v, l]) => h('button', { class: cur === v ? 'on' : '', onclick: () => { fn(v); save(); draw(); } }, l)));
+  const tog = (label, sub, val, fn, full) => h('div', { class: 'line' }, h('div', {}, label, sub ? h('small', {}, sub) : null), h('label', { class: 'sw2' }, h('input', { type: 'checkbox', checked: !!val, onchange: e => { fn(e.target.checked); save(full); } }), h('i')));
+  const draw = () => {
+    body.innerHTML = ''; const u = normUI();
+    const move = (i, d) => { const j = i + d; if (j < 0 || j > 3) return; [u.order[i], u.order[j]] = [u.order[j], u.order[i]]; save(); draw(); };
+    const pct = h('b', {}, Math.round(u.scale * 100) + ' %');
+    body.append(
+      h('h4', { class: 'nsec' }, 'Ordre des blocs, de haut en bas'),
+      h('div', { class: 'hint' }, 'Touchez ▲ ▼ pour déplacer un bloc. Les changements sont enregistrés tout de suite : fermez cette fenêtre pour voir le résultat.'),
+      ...u.order.map((k, i) => h('div', { class: 'line' }, h('div', {}, (i + 1) + '. ' + UI_BLOCKS[k][0], h('small', {}, UI_BLOCKS[k][1])),
+        h('div', { style: 'display:flex;gap:6px' },
+          h('button', { class: 'btn sm', 'aria-label': 'Monter', disabled: i === 0, onclick: () => move(i, -1) }, ic('up', 16)),
+          h('button', { class: 'btn sm', 'aria-label': 'Descendre', disabled: i === 3, onclick: () => move(i, 1) }, ic('down', 16))))),
+      h('h4', { class: 'nsec' }, 'Indice'),
+      h('div', { class: 'line' }, h('div', {}, 'Taille du texte', h('small', {}, 'Tout l’indice et sa note')), pct),
+      h('input', { type: 'range', min: 0.8, max: 1.6, step: 0.1, value: u.scale, style: 'width:100%', oninput: e => { u.scale = parseFloat(e.target.value); pct.textContent = Math.round(u.scale * 100) + ' %'; applyUI(); }, onchange: () => save() }),
+      h('div', { class: 'line' }, h('div', {}, 'Hauteur maximale du bandeau', h('small', {}, 'Au-delà, le texte défile'))),
+      seg(u.cmh, [[70, 'Compacte'], [112, 'Normale'], [170, 'Grande'], [240, 'Très grande']], v => { u.cmh = v; }),
+      h('div', { class: 'line' }, h('div', {}, 'Liste et flèches d’indice')),
+      seg(u.ctlLeft ? 'l' : 'r', [['l', 'À gauche'], ['r', 'À droite']], v => { u.ctlLeft = v === 'l'; }),
+      h('div', { class: 'line' }, h('div', {}, 'Colonne notes / pages masquées')),
+      seg(u.sideRight ? 'r' : 'l', [['l', 'À gauche'], ['r', 'À droite']], v => { u.sideRight = v === 'r'; }),
+      h('h4', { class: 'nsec' }, 'Outils et fonctionnalités'),
+      h('div', { class: 'hint' }, 'Désactivez ce que vous n’utilisez pas : l’interface se réorganise et gagne de la place. Rien n’est supprimé, vous pouvez tout réactiver.'),
+      ...HIDE_ITEMS.map(([k, l, sub]) => tog(l, sub, !st.hide[k], v => { st.hide[k] = !v; }, true)),
+      h('div', { class: 'line' }, h('div', {}, 'Tout réactiver'), h('button', { class: 'btn sm', onclick: () => { st.hide = { ...DEF.hide }; save(true); draw(); } }, 'Réactiver')),
+      h('h4', { class: 'nsec' }, 'Affichage'),
+      (S.cur && S.cur.kind === 'dynamic' && hasDynLineBreaks(S.dyn))
+        ? h('div', { class: 'line' }, h('div', {}, 'Colonnes des cartes (mode dynamique)', h('small', {}, 'Désactivé : retours à la ligne imposés par l’enquête')), h('b', {}, 'Auto'))
+        : [h('div', { class: 'line' }, h('div', {}, 'Colonnes des cartes (mode dynamique)', h('small', {}, 'Nombre de fiches côte à côte')), h('b', {}, u.dynCols ? String(u.dynCols) : 'Auto')),
+           seg(u.dynCols, [[0, 'Auto'], [1, '1'], [2, '2'], [3, '3'], [4, '4'], [5, '5'], [6, '6']], v => { u.dynCols = v; })],
+      tog('Affichage compact', 'Boutons sans texte, bandeau plus serré', u.compact, v => { u.compact = v; }));
+  };
+  draw();
+  const m = openModal('Personnaliser l’interface', body, [{ label: 'Tout remettre', value: 0, fn: () => { st.ui = structuredClone(DEF.ui); save(); draw(); return false; } }, { label: 'Fermer', cls: 'pri', value: 1 }], { full: true });
+}
+
+/* ---------------------------------------------------------------- boîte de sécurité (copies automatiques) */
+const boxDB = () => new Promise((res, rej) => { const r = indexedDB.open('enquetes-box', 1); r.onupgradeneeded = () => r.result.createObjectStore('snaps', { keyPath: 'at' }); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+const boxTx = (mode, fn) => boxDB().then(d => new Promise((res, rej) => { const t = d.transaction('snaps', mode), rq = fn(t.objectStore('snaps')); t.oncomplete = () => { d.close(); res(rq && rq.result); }; t.onerror = t.onabort = () => { d.close(); rej(t.error); }; }));
+const boxList = async () => ((await boxTx('readonly', st => st.getAll())) || []).sort((x, y) => y.at - x.at);
+async function boxSnapshot(reason) {
+  const books = await dbAll('books'), pend = await dbAll('pending'); if (!books.length && !pend.length) return null;
+  const data = { format: 'enquetes-backup', v: 1, at: new Date().toISOString(), settings: S.settings, books: [...books.map(bookState), ...pend] };
+  const snap = { at: Date.now(), reason, ver: APP_VER, n: books.length, json: JSON.stringify(data) };
+  await boxTx('readwrite', st => st.put(snap));
+  const all = await boxList(); for (const s of all.slice(6)) await boxTx('readwrite', st => st.delete(s.at));
+  return snap;
+}
+async function boxAuto() {
+  try {
+    const lv = await dbGet('kv', 'lastVer');
+    if (lv !== APP_VER) { if (S.books.length) await boxSnapshot(lv ? `avant la mise à jour v${lv} → v${APP_VER}` : `avant la mise à jour v${APP_VER}`); await dbPut('kv', APP_VER, 'lastVer'); }
+    else if (S.books.length) { const l = await boxList(); if (!l[0] || Date.now() - l[0].at > 864e5) await boxSnapshot('copie automatique'); }
+  } catch (e) { console.error(e); }
+}
+async function fillBox() {
+  const el = $('#boxl'); if (!el) return; let list = []; try { list = await boxList(); } catch (e) { }
+  el.innerHTML = ''; if (!list.length) { el.append(h('div', { class: 'note' }, 'Aucune copie automatique pour le moment.')); return; }
+  list.forEach(s => el.append(h('div', { class: 'line' }, h('div', {}, new Date(s.at).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }), h('small', {}, `${s.reason} · ${s.n} enquête${s.n > 1 ? 's' : ''}`)),
+    h('button', { class: 'btn sm', onclick: async () => { try { await applyBackup(JSON.parse(s.json)); } catch (e) { console.error(e); toast('Copie illisible'); } } }, 'Restaurer'))));
+}
+
+/* ---------------------------------------------------------------- rappels, annonces et mises à jour */
+let lastChk = 0;
+async function homeChecks(force) {
+  if (!force && Date.now() - lastChk < 3 * 3600e3) return;
+  if (S.cur || document.querySelector('.modal')) return;
+  lastChk = Date.now(); try { S.reg && S.reg.update().catch(() => { }); } catch (e) { }
+  await annTick(true); await checkBackupReminder();
+}
+async function fetchAnn() { try { const r = await fetch('annonce.json?t=' + Date.now(), { cache: 'no-store' }); if (!r.ok) return null; const j = await r.json(); return j && j.version ? j : null; } catch (e) { return null; } }
+async function annTick(refetch) {
+  if (refetch || !S.annAt || Date.now() - S.annAt > 5 * 60e3) { const had = JSON.stringify(S.ann || null); S.ann = await fetchAnn(); S.annAt = Date.now(); if (!S.cur && had !== JSON.stringify(S.ann || null) && !document.querySelector('.modal')) renderHome(); }
+  const a = S.ann; if (!a || !(+a.version > +APP_VER) || document.querySelector('.modal')) return;
+  const at = new Date(a.date).getTime(); if (!at || isNaN(at)) return;
+  const mins = (at - Date.now()) / 60000, before = +a.avant || 30, rem = +a.rappel || 10, key = a.version + '|' + a.date, inWin = mins > -10;
+  const shown = (await dbGet('kv', 'annShown')) || {}; const mark = async k => { shown[key + k] = Date.now(); await dbPut('kv', shown, 'annShown'); };
+  const hhmm = new Date(at).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+  const ask = (title, text) => openModal(title, h('div', {}, h('p', { style: 'margin:0 0 8px' }, text), a.message ? h('p', { class: 'hint' }, a.message) : null), [{ label: 'Plus tard', value: 0 }, { label: 'Sauvegarder maintenant', cls: 'pri', value: 1, fn: () => exportData() }]);
+  if (S.settings.remind !== false && inWin && mins <= rem && !shown[key + 'b']) { await mark('b'); await mark('a'); ask('Sauvegarde avant la mise à jour', `La mise à jour est prévue à ${hhmm}${mins > 1 ? ' (dans ' + Math.round(mins) + ' min)' : ''}. Faites un export de sécurité maintenant : c’est rapide.`); return; }
+  if (inWin && mins <= before && !shown[key + 'a']) { await mark('a'); ask('Mise à jour bientôt', `Une mise à jour est prévue à ${hhmm}. Pensez à faire une sauvegarde avant, par sécurité.`); }
+}
+function registerSW() {
+  if (!('serviceWorker' in navigator) || !location.protocol.startsWith('http')) return;
+  const had = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('sw.js').then(reg => { S.reg = reg; }).catch(() => { });
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (!had || S.applyingUpdate) return; S.updateReady = true; if (!S.cur) renderHome(); else toast('Nouvelle version prête : touchez « Redémarrer » sur l’accueil', 5000); });
+}
+
+async function swVersion() {
+  try { const r = await fetch('sw.js?t=' + Date.now(), { cache: 'no-store' }); const m = (await r.text()).match(/enquetes-v(\d+)/); return m ? +m[1] : null; } catch (e) { return null; }
+}
+async function checkUpdateNow() {
+  if (!navigator.onLine) { toast('Pas de connexion internet', 2500); return; }
+  toast('Recherche en cours…', 4000);
+  const v = await swVersion();
+  if (v == null) { toast('Impossible de joindre le serveur', 3000); return; }
+  if (v <= +APP_VER) { toast('Vous avez la dernière version (v' + APP_VER + ') ✓', 3000); return; }
+  if (S.reg) { try { await S.reg.update(); } catch (e) { } }
+  const ok = await confirmBox('Nouvelle version disponible', 'La version ' + v + ' est disponible (vous avez la ' + APP_VER + '). Une copie de sécurité est faite avant. Installer maintenant ?', 'Installer');
+  if (ok) applyUpdate();
+}
+async function repairApp() {
+  const ok = await confirmBox('Réparer l’app ?', 'L’app va se recharger depuis internet (utile si quelque chose semble bloqué ou pas à jour). Vos enquêtes, notes, surlignages et sauvegardes ne sont PAS touchés. Une copie de sécurité est faite avant.', 'Réparer');
+  if (!ok) return;
+  try { await boxSnapshot('avant réparation'); } catch (e) { console.error(e); }
+  if (S.cur) await doSave(true);
+  S.applyingUpdate = true;
+  try { const ks = await caches.keys(); await Promise.all(ks.map(k => caches.delete(k))); } catch (e) { }
+  try { const rs = await navigator.serviceWorker.getRegistrations(); await Promise.all(rs.map(r => r.unregister())); } catch (e) { }
+  location.reload();
+}
+async function applyUpdate() {
+  try { await boxSnapshot('avant la mise à jour'); } catch (e) { console.error(e); }
+  if (S.cur) await doSave(true);
+  S.applyingUpdate = true; location.reload();
+}
+function homeBanners() {
+  const out = [];
+  if (isScannerOutdated()) {
+    const instV = scannerExtVer();
+    out.push(h('div', { class: 'hbanner warn' },
+      h('div', {},
+        h('b', {}, `🧩 Mise à jour de l’extension Scanner (v${EXT_VER})`),
+        h('small', {}, (instV ? `Votre dossier utilise v${instV}. ` : 'Une ancienne version est active. ') + 'Téléchargez le nouveau .zip pour remplacer le dossier local.')),
+      h('button', { class: 'btn sm pri', onclick: openInstallScannerModal }, 'Télécharger .zip')));
+  }
+  if (S.updateReady) out.push(h('div', { class: 'hbanner ok' }, h('div', {}, h('b', {}, '✅ Nouvelle version prête'), h('small', {}, 'Une copie de sécurité est faite avant de redémarrer.')), h('button', { class: 'btn sm pri', onclick: applyUpdate }, 'Redémarrer')));
+  const a = S.ann; if (a && +a.version > +APP_VER) {
+    const at = new Date(a.date), ok = !isNaN(at.getTime()), fut = ok && at.getTime() > Date.now();
+    const when = ok ? at.toLocaleString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) : '';
+    out.push(h('div', { class: 'hbanner' }, h('div', {}, h('b', {}, fut ? '🛠️ Mise à jour prévue' : '🛠️ Mise à jour disponible'), h('small', {}, (fut ? when : 'Fermez complètement puis rouvrez l’app pour l’installer') + (a.message ? ' · ' + a.message : ''))), h('button', { class: 'btn sm', onclick: () => exportData().then(() => renderHome()) }, 'Sauvegarder')));
+  }
+  const d = S.settings.backupDays;
+  if (d && S.books.length && S.bk) { const ref = Math.max(S.bk.last || 0, S.bk.since || 0), days = ref ? Math.floor((Date.now() - ref) / 864e5) : 0;
+    if (ref && days >= d) out.push(h('div', { class: 'hbanner warn' }, h('div', {}, h('b', {}, '💾 Pensez à sauvegarder'), h('small', {}, S.bk.last ? `Dernière sauvegarde : il y a ${days} jour${days > 1 ? 's' : ''}` : `Aucune sauvegarde depuis ${days} jours`)), h('button', { class: 'btn sm pri', onclick: () => exportData().then(() => renderHome()) }, 'Sauvegarder'))); }
+  return out;
+}
+
+/* ---------------------------------------------------------------- enquêtes en attente de leur PDF + assistant de restauration */
+async function refreshPend() { try { S.pend = await dbAll('pending'); } catch (e) { S.pend = []; } }
+function pendTiles() {
+  const st = S.settings; if (st.showPend === false) return [];
+  return (S.pend || []).filter(p => !(st.hidePend || []).includes(p.id) && !S.books.find(b => b.id === p.id)).map(p => h('div', { class: 'tile pend', onclick: () => pendAsk(p) },
+    h('div', { class: 'pn' }, h('span', { class: 'pe' }, '📄'), h('b', {}, p.title || 'Enquête'), h('small', {}, 'PDF à rajouter')),
+    h('div', { class: 'more', onclick: e => { e.stopPropagation(); pendMenu(p); } }, ic('more', 18))));
+}
+function pendAsk(p) {
+  openModal(p.title || 'Enquête', h('p', { style: 'margin:0' }, 'Cette enquête est dans votre sauvegarde, mais son PDF n’est pas sur cet appareil. Choisissez-le pour retrouver votre progression.'),
+    [{ label: 'Plus tard', value: 0 }, { label: 'Choisir le PDF', cls: 'pri', value: 1, fn: () => { $('#file').click(); } }]);
+}
+function pendMenu(p) {
+  openModal(p.title || 'Enquête', h('p', { style: 'margin:0' }, 'Masquer cette tuile grise ? Votre sauvegarde et votre progression ne sont pas touchées. Vous pourrez la réafficher dans Paramètres > Sauvegarde.'),
+    [{ label: 'Annuler', value: 0 }, { label: 'Masquer', cls: 'pri', value: 1, fn: async () => { const st = S.settings; st.hidePend = [...(st.hidePend || []), p.id]; await saveSettings(); renderHome(); } }]);
+}
+function offerMissing(miss) {
+  const names = miss.map(m => '« ' + (m.title || 'Enquête') + ' »').join(', ');
+  openModal('Des PDF manquent', h('div', {}, h('p', { style: 'margin:0 0 8px' }, miss.length + ' enquête' + (miss.length > 1 ? 's' : '') + ' de la sauvegarde ' + (miss.length > 1 ? 'n’ont' : 'n’a') + ' pas encore leur PDF : ' + names + '.'), h('p', { class: 'hint' }, 'Voulez-vous les ajouter maintenant ? Sinon elles resteront en tuiles grises à la fin de l’accueil, que vous pourrez masquer.')),
+    [{ label: 'Plus tard', value: 0 }, { label: 'Choisir les PDF', cls: 'pri', value: 1, fn: () => { $('#file').click(); } }]);
+}
+function startRestoreWizard() {
+  S.wiz = { step: 1 };
+  S.wiz.m = openModal('Retrouver mes enquêtes', h('div', {}, h('p', { style: 'margin:0 0 8px' }, h('b', {}, 'Étape 1 sur 2. '), 'Choisissez les PDF de vos enquêtes (vous pouvez en sélectionner plusieurs d’un coup).'), h('p', { class: 'hint' }, 'Ce sont les mêmes PDF que ceux que vous aviez chargés dans l’ancienne version.')),
+    [{ label: 'Annuler', value: 0, fn: () => { S.wiz = null; } }, { label: 'Choisir les PDF', cls: 'pri', fn: () => { $('#file').click(); return false; } }], { noclose: true });
+}
+function wizStep2() {
+  S.wiz.m = openModal('Retrouver mes enquêtes', h('div', {}, h('p', { style: 'margin:0 0 8px' }, h('b', {}, 'Étape 2 sur 2. '), 'Choisissez maintenant votre fichier de sauvegarde (.json).'), h('p', { class: 'hint' }, 'C’est le fichier créé par « Copie de secours > Exporter » dans l’ancienne version.')),
+    [{ label: 'Passer', value: 0, fn: () => { S.wiz = null; } }, { label: 'Choisir la sauvegarde', cls: 'pri', fn: () => { $('#importfile').click(); return false; } }], { noclose: true });
+}
+function welcomeAsk() {
+  const done = restore => { S.settings.wizAsked = true; if (restore) S.settings.tutoHome = S.settings.tutoReader = true; saveSettings(); if (restore) setTimeout(startRestoreWizard, 60); else if (!S.settings.tutoHome) setTimeout(async () => { if (!S.cur) { await startTuto('home'); S.settings.tutoHome = true; saveSettings(); } }, 200); };
+  openModal('Bienvenue 🔎', h('p', { style: 'margin:0' }, 'Avez-vous déjà utilisé cette application avant (par exemple sur une ancienne adresse) et gardé un fichier de sauvegarde ?'),
+    [{ label: 'Non, première fois', value: 0, fn: () => done(false) }, { label: 'Oui, j’ai une sauvegarde', cls: 'pri', value: 1, fn: () => done(true) }], { noclose: true });
+}
+
+/* ---------------------------------------------------------------- export du PDF annoté */
+const loadJsPDF = () => window.jspdf ? Promise.resolve() : new Promise((res, rej) => { const s = document.createElement('script'); s.src = 'jspdf.umd.min.js'; s.onload = res; s.onerror = () => rej(new Error('jspdf')); document.head.append(s); });
+async function deliverFile(blob, name) {
+  const f = new File([blob], name, { type: blob.type });
+  if (S.settings.exportMode === 'share' && navigator.canShare && navigator.canShare({ files: [f] })) { try { await navigator.share({ files: [f], title: name }); return 'share'; } catch (e) { if (e && e.name === 'AbortError') return false; } }
+  const a = h('a', { href: URL.createObjectURL(blob), download: name }); document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000); return 'download';
+}
+function openExportPdf() {
+  const b = S.cur; let scope = 'all', q = 'n'; const dis = b.disabled || [];
+  const count = s => s === 'all' ? b.numPages : s === 'ann' ? new Set(b.ann.map(x => x.page)).size : b.numPages - dis.length;
+  const body = h('div', {});
+  const draw = () => {
+    body.innerHTML = '';
+    body.append(h('p', { style: 'margin:0 0 10px' }, 'Crée un PDF où vos surlignages, croix et traits sont intégrés à chaque page, pratique pour le partager.'),
+      h('div', { class: 'line' }, h('b', {}, 'Pages à inclure')),
+      h('div', { class: 'shapes' }, [['all', 'Toutes'], ['ann', 'Annotées'], ['vis', 'Sans les masquées']].map(([k, l]) => h('button', { class: scope === k ? 'on' : '', onclick: () => { scope = k; draw(); } }, l, h('small', {}, count(k) + ' page' + (count(k) > 1 ? 's' : ''))))),
+      h('div', { class: 'line' }, h('b', {}, 'Qualité')),
+      h('div', { class: 'shapes' }, [['n', 'Normale', 'fichier plus léger'], ['h', 'Haute', 'plus lourd, plus long']].map(([k, l, s]) => h('button', { class: q === k ? 'on' : '', onclick: () => { q = k; draw(); } }, l, h('small', {}, s)))),
+      h('p', { class: 'hint' }, 'Les pages sont converties en images : le PDF n’a pas besoin d’Internet. Gardez l’application ouverte pendant l’export (quelques minutes pour une enquête complète).'));
+  };
+  draw();
+  openModal('Exporter le PDF annoté', body, [{ label: 'Annuler', value: 0 }, { label: 'Exporter', cls: 'pri', value: 1, fn: () => { setTimeout(() => runExportPdf(scope, q), 60); } }]);
+}
+async function runExportPdf(scope, q) {
+  const b = S.cur; await doSave(true);
+  const dis = b.disabled || []; let idxs = [...Array(b.numPages).keys()];
+  if (scope === 'ann') { const s = new Set(b.ann.map(x => x.page)); idxs = idxs.filter(i => s.has(i)); } else if (scope === 'vis') idxs = idxs.filter(i => !dis.includes(i));
+  if (!idxs.length) { toast('Aucune page à exporter avec ce choix'); return; }
+  try { await loadJsPDF(); } catch (e) { toast('Module d’export introuvable'); return; }
+  let stop = false; const txt = h('div', {}, 'Préparation…');
+  const fill = h('i', { style: 'display:block;height:100%;width:0;background:var(--accent);transition:width .2s' });
+  const pm = openModal('Export du PDF', h('div', {}, txt, h('div', { style: 'height:12px;border-radius:6px;background:#10121a;border:1px solid #343a4b;overflow:hidden;margin-top:10px' }, fill), h('p', { class: 'hint' }, 'Gardez l’application ouverte pendant l’export.')),
+    [{ label: 'Annuler', value: 0, fn: () => { stop = true; } }], { noclose: true });
+  const W = q === 'h' ? 1600 : 1100, Q = q === 'h' ? 0.86 : 0.78; let pdf = null;
+  try {
+    for (let k = 0; k < idxs.length && !stop; k++) {
+      const i = idxs[k]; txt.textContent = `Page ${i + 1} (${k + 1} / ${idxs.length})`; fill.style.width = (k / idxs.length * 100) + '%';
+      const pg = await S.doc.getPage(i + 1); const base = pg.getViewport({ scale: 1 }); const c = await renderThumb(S.doc, i + 1, W);
+      const ratio = base.height / base.width, ctx = c.getContext('2d'), m = V.annMarkup(i, false);
+      const lay = async (inner, blend) => {
+        if (!inner) return; const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 ${ratio}" width="${c.width}" height="${c.height}" preserveAspectRatio="none">${inner}</svg>`;
+        const img = new Image(); img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg); await img.decode();
+        ctx.globalCompositeOperation = blend; ctx.drawImage(img, 0, 0, c.width, c.height); ctx.globalCompositeOperation = 'source-over';
+      };
+      await lay(m.hl, 'multiply'); await lay(m.dr, 'source-over');
+      const w = base.width, hh = base.height, o = w > hh ? 'l' : 'p';
+      if (!pdf) pdf = new window.jspdf.jsPDF({ unit: 'pt', format: [w, hh], orientation: o, compress: true }); else pdf.addPage([w, hh], o);
+      pdf.addImage(c.toDataURL('image/jpeg', Q), 'JPEG', 0, 0, w, hh, undefined, 'FAST'); c.width = c.height = 0;
+      await new Promise(r => setTimeout(r, 0));
+    }
+    if (stop) { pm.close(); toast('Export annulé'); return; }
+    fill.style.width = '100%'; txt.textContent = 'Finalisation…'; await new Promise(r => setTimeout(r, 40));
+    const blob = pdf.output('blob'); pm.close();
+    const name = (b.title || 'enquete').replace(/[\\/:*?"<>|]+/g, ' ').trim().slice(0, 60) + ' - annoté.pdf';
+    const r = await deliverFile(blob, name); if (r) toast(`PDF prêt (${(blob.size / 1048576).toFixed(1)} Mo) ` + (r === 'share' ? 'via le partage' : 'dans « Téléchargements »'), 4500);
+  } catch (e) { console.error(e); pm.close(); toast('Échec de l’export (mémoire insuffisante ?). Essayez « Normale » ou « Annotées ».', 5500); }
+}
+
+/* ---------------------------------------------------------------- nouveautés */
+
+/* ---------------------------------------------------------------- bouton « retour » du téléphone */
+const NAV = { guard: false, skip: 0, t: 0 };
+const hasLayer = () => !!document.querySelector('.modal,.drawer-bg,#tuto') || (!!$('#reader') && !$('#reader').classList.contains('hidden'));
+function navSync() {
+  clearTimeout(NAV.t);
+  NAV.t = setTimeout(() => {
+    const need = hasLayer();
+    if (need && !NAV.guard) { try { history.pushState({ g: 1 }, ''); NAV.guard = true; } catch (e) { } }
+    else if (!need && NAV.guard) { NAV.guard = false; NAV.skip++; history.back(); }
+  }, 60);
+}
+function onBack() {
+  if (S.uiEdit) { if (document.querySelector('.modal')) { const ms = [...document.querySelectorAll('.modal')]; ms[ms.length - 1]._api && ms[ms.length - 1]._api.close(null); return; } endUiEdit(); return; }
+  const tuto = $('#tuto'); if (tuto) { const b = tuto.querySelector('.tskip'); b && b.click(); return; }
+  const ms = [...document.querySelectorAll('.modal')]; const top = ms[ms.length - 1];
+  if (top) { if (top._noclose) { toast('Terminez cette étape (ou touchez « Passer »)', 2200); return; } top._api ? top._api.close(null) : top.remove(); return; }
+  const bg = document.querySelector('.drawer-bg'); if (bg) { bg.dispatchEvent(new Event('pointerdown')); return; }
+  if (S.zen) { toggleZen(false); return; }
+  if (S.pageStrip) { togglePageStrip(false); return; }
+  if (S.cur && !$('#reader').classList.contains('hidden')) goHome();
+}
+function initNav() {
+  window.addEventListener('popstate', () => { if (NAV.skip > 0) { NAV.skip--; return; } NAV.guard = false; onBack(); navSync(); });
+  const mo = new MutationObserver(navSync); mo.observe(document.body, { childList: true });
+  if ($('#reader')) mo.observe($('#reader'), { attributes: true, attributeFilter: ['class'] });
+  navSync();
+}
+
+const APP_VER = '32';
+const NEWS = [
+  [17, '🔁', 'Les flèches d’indices font la boucle : après le dernier indice, on revient au premier (et inversement). Les indices validés restent sautés.'],
+  [17, '🎛️', 'Un interrupteur pour chaque outil (surligner, couleur, barrer, pinceau, gomme, annuler, enregistrer, page, notes, masquer des pages) dans Menu ≡ > « Personnaliser l’interface ». L’interface se réorganise toute seule.'],
+  [17, '📄', 'Menu ≡ > « Exporter le PDF annoté » : un PDF avec vos surlignages, croix et traits, à garder ou à partager.'],
+  [18, '🧩', 'Menu ≡ > « Personnaliser l’interface » : choisissez l’ordre des blocs (indice, pages, outils, navigation), par exemple l’indice entre les outils et la navigation.'],
+  [18, '🔎', 'Réglages fins de l’indice : taille du texte, hauteur du bandeau, liste et flèches à gauche ou à droite, colonne notes à gauche ou à droite, et affichage compact.'],
+  [19, '🖼️', 'Images dans les indices : en modifiant les indices, ajoutez l’image liée à un indice. Un bouton « Image » apparaît à côté de l’indice pour l’afficher, en plus ou à la place du texte.'],
+  [19, '🛡️', 'Boîte de sécurité : l’app garde des copies automatiques (chaque jour et avant chaque mise à jour), restaurables dans Paramètres > Sauvegarde.'],
+  [19, '📣', 'Annonces de mise à jour : bandeau à l’accueil, avertissement 30 minutes avant, rappel d’export 10 minutes avant (désactivable), et bouton pour redémarrer quand la nouvelle version est prête.'],
+  [19, '💾', 'Le rappel de sauvegarde est plus fiable : bandeau à l’accueil et vérification à chaque retour dans l’app.'],
+  [19, '👋', 'Premier lancement : l’app demande si vous avez déjà une sauvegarde et vous guide. Les enquêtes de la sauvegarde sans PDF apparaissent en tuiles grises à la fin de l’accueil (masquables sans toucher à la sauvegarde).'],
+  [19, '🔒', 'Vos enquêtes, votre progression et vos sauvegardes ne sont pas touchées par ces mises à jour.'],
+  [20, '❌', 'Fiches à barrer : pendant la préparation d’une enquête (ou Menu ≡ > « Fiches à barrer »), montrez une fiche à l’app. Ensuite, avec l’outil Barrer, un tap dans une fiche la barre en entier, sans dépasser. Les enquêtes d’une sauvegarde vous le demanderont à l’ouverture.'],
+  [20, '◀', 'Le bouton « retour » du téléphone ferme d’abord la fenêtre ouverte (indices, notes, paramètres…), puis ramène à l’accueil.'],
+  [20, '🔗', 'Les liens de solution écrits sans « https » (lecoupablenestpaslea.fr/…) sont maintenant reconnus.'],
+  [20, '🔄', 'Paramètres > Mise à jour : bouton « Rechercher une mise à jour » et bouton « Réparer l’app » (vos données ne sont pas touchées).'],
+  [21, '🎯', 'Fiches à barrer plus précises : l’app retrouve la fiche exacte sous votre doigt et la barre sans dépasser sur les fiches voisines.'],
+  [22, '👆', 'Surligneur : plus de trait libre. Touchez un mot pour le surligner ; un doigt qui glisse (n’importe où) fait défiler la page, pratique en zoom.'],
+  [22, '❌', 'Avec des fiches à barrer réglées, un doigt qui glisse fait défiler la page ; un simple tap barre la fiche.'],
+  [23, '🔧', 'Correction du surligneur : un glissement de doigt fait toujours défiler la page, sans rien surligner. Seul un tap sur un mot le surligne.'],
+  [24, '🗂️', 'Menu plus clair : les réglages sont rangés en onglets repliables, et la préparation de l’enquête (pages, lien, fiches) est regroupée à part.'],
+  [24, '🖐️', 'Personnaliser l’interface se fait maintenant directement sur l’enquête : glissez les blocs ⠿ pour les déplacer, touchez un outil pour le retirer ou le remettre.'],
+  [24, '🖼️', 'Images d’indices : appui simple sur « Image » = afficher sous l’indice, appui long = l’image remplace l’indice (appui long sur l’image pour revenir au texte).'],
+  [26, '🃏', 'Enquêtes dynamiques (.json ou .html) : cartes et listes interactives avec coup de pouce (💡 Aide), nombre de colonnes réglable dans Menu ≡ > Interface et zoom sans clic accidentel.'],
+  [26, '🎨', 'Nouvelle roue des couleurs à 24 teintes pour les indices, avec numéro de l’indice affiché sur chaque couleur utilisée.'],
+  [27, '📜', 'Bandeau d’indice allégé, boutons 💡 Aide déplacés directement sous chaque indice dans la liste des indices, et listes de prénoms présentées sur un parchemin page par page sans coupure.'],
+  [28, '✨', 'Enquêtes dynamiques simplifiées : un tap sur un prénom ou une carte le surligne directement (sans outil à choisir). Interrupteur « Masquer les surlignés » dans Menu ≡ > Interface (avec conservation de la position) et annulation du masquage de page avec « Annuler ».'],
+  [29, '🎯', 'Enquêtes avec images : un tap place directement la croix sur la photo. Question directe pour indiquer si l’ordre des suspects compte (places conservées ou cartes collées quand on masque), et taille ajustée pour garder chaque ligne de prénoms entière sans ligne vide.'],
+  [30, '📌', 'Correction du clic sur les fiches avec photo (bordure colorée + croix sur le portrait) et ancrage renforcé sur la fiche bien visible pour ne plus perdre sa position en réaffichant les suspects masqués.'],
+  [31, '☁️', 'Synchronisation cloud multi-appareils : connectez votre compte Google depuis l’accueil ou les Paramètres pour retrouver automatiquement vos enquêtes (HTML, JSON, PDF, images) et votre progression sur tous vos appareils.'],
+  [32, '🔎', 'Scanner intégré via extension Chrome : le bouton « + » propose maintenant Importer ou Scanner une enquête directement depuis leclubdesenqueteurs.com (avec capture automatique de la miniature, questions réduites et envoi direct dans l’app).']
+];
+async function maybeShowNews(force) {
+  const st = S.settings, seen = parseInt(st.seenVer) || 0;
+  if (!force) { if (seen >= +APP_VER) return; if (S.firstRun) { st.seenVer = APP_VER; saveSettings(); return; } }
+  const items = force ? NEWS : NEWS.filter(n => n[0] > seen);
+  const body = h('div', {}, items.map(([v, e, t]) => h('div', { style: 'display:flex;gap:10px;margin:0 0 12px' }, h('span', { style: 'font-size:20px;line-height:1.3' }, e), h('div', {}, t))));
+  await openModal('Nouveautés', body, [{ label: 'Compris', cls: 'pri', value: 1 }]).promise;
+  if (st.seenVer !== APP_VER) { st.seenVer = APP_VER; saveSettings(); }
+}
+
+/* ---------------------------------------------------------------- tutoriel */
+const TUTO = {
+  home: [
+    { t: 'Bienvenue 🔎', d: 'Ce carnet vous aide à mener vos enquêtes jusqu’au coupable. Tout reste sur votre téléphone : rien n’est envoyé sur Internet. Ce petit tour dure une minute et vous pouvez le passer à tout moment.' },
+    { sel: '.tile.add', t: 'Ajouter une enquête', d: 'Touchez « + » et choisissez le PDF de l’enquête. Il est conservé dans l’app et reste disponible hors connexion.' },
+    { sel: '.sortbar', t: 'Trier vos enquêtes', d: 'Par nom, par date d’import ou par état (pas commencée, en cours, terminée). Touchez deux fois pour inverser l’ordre.' },
+    { sel: '.bbar .nb:nth-child(2)', t: 'Reprendre', d: 'Un tap pour rouvrir la dernière enquête, exactement là où vous vous étiez arrêté.' },
+    { sel: '.bbar .nb:nth-child(3)', t: 'Paramètres', d: 'Sauvegardes et rappels, forme du barrement, défilement vertical ou horizontal, et ce tutoriel (« Revoir le tutoriel »).' }
+  ],
+  reader: [
+    { t: 'Le lecteur', d: 'Voici un tour rapide des commandes. Ouvrez une enquête à tout moment pour les essayer. Vous pouvez passer ce tutoriel quand vous voulez.' },
+    { sel: '#cluebar', t: 'L’indice en cours', d: 'L’indice sur lequel vous travaillez reste toujours en haut, avec sa couleur. Appui long sur un mot pour le surligner (pas de surlignage par accident).' },
+    { sel: '#cctl', t: 'Changer d’indice', d: 'Liste de tous les indices (poignée ⋮⋮ pour les réordonner), puis flèches haut / bas pour passer à l’indice précédent ou suivant.' },
+    { sel: '#nbtn', t: 'Notes', d: 'Appui simple : écrire la note de l’indice affiché (elle apparaît en petit italique sous l’indice). Appui long : toutes les notes – les modifier, et ajouter des notes libres non liées à un indice.' },
+    { sel: '#cvalid', t: 'Valider un indice', d: 'Une fois un indice exploité, touchez « Valider » : les flèches le sauteront et il sera marqué comme terminé dans la liste. Retouchez le bouton (ou le rond ✓ dans la liste) pour le réactiver.' },
+    { sel: '#pgbtn', t: 'Pages masquées', d: 'Appui long : masquer la page où vous êtes. Appui simple : afficher ou re-masquer les pages masquées. Elles ne sont jamais supprimées.' },
+    { sel: '#vp', t: 'Lire les pages', d: 'Un doigt pour faire défiler. Pincez pour zoomer, deux doigts pour déplacer, double tap pour zoomer vite.' },
+    { sel: '#bar [data-k=hl]', t: 'Surligner', d: 'Activez l’outil puis touchez un prénom : il est surligné dans la couleur de l’indice. Un glissement de doigt fait défiler la page (il ne surligne rien). Appui long sur l’outil : ses réglages.' },
+    { sel: '#colbtn', t: 'Couleur', d: 'Chaque indice a sa couleur, choisie automatiquement. Touchez ici pour la changer : elle change aussi pour tout ce que vous avez déjà marqué avec cet indice.' },
+    { sel: '#bar [data-k=cross]', t: 'Barrer', d: 'La première fois, faites glisser sur une fiche pour donner la taille ; ensuite un tap suffit. Appui long sur une croix : la redimensionner ou l’effacer.' },
+    { sel: '#bar [data-k=erase]', t: 'Gomme, pinceau, annuler', d: 'Appui long sur la gomme : effacer l’élément entier ou seulement le trait touché. « Annuler » revient en arrière.' },
+    { sel: '#sv', t: 'Enregistrement', d: 'Votre progression est enregistrée automatiquement. Si l’icône devient rouge, touchez-la pour réessayer.' },
+    { sel: '#pbox', t: 'Aller à une page', d: 'Touchez le numéro, tapez la page voulue et validez.' },
+    { sel: '#mbtn', t: 'Menu', d: 'Accueil, validation du suspect (lien officiel), liste des indices, paramètres et ce tutoriel.' }
+  ]
+};
+function startTuto(kind) {
+  return new Promise(resolve => {
+    const ok = el => { if (!el) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+    const steps = TUTO[kind].filter(st => !st.sel || ok(document.querySelector(st.sel))); if (!steps.length) return resolve();
+    let i = 0; const ov = h('div', { id: 'tuto' }), ring = h('div', { class: 'tring' }), card = h('div', { class: 'tcard' }); ov.append(ring, card); document.body.append(ov);
+    const end = () => { ov.remove(); resolve(); };
+    function show() {
+      const st = steps[i], el = st.sel && document.querySelector(st.sel); card.innerHTML = '';
+      if (el && el.scrollIntoView) { try { el.scrollIntoView({ block: 'nearest' }); } catch (_) { } }
+      const r = el && ok(el) ? el.getBoundingClientRect() : null; ov.classList.toggle('dim', !r);
+      if (r) { const p = 6; Object.assign(ring.style, { display: 'block', left: r.left - p + 'px', top: r.top - p + 'px', width: r.width + 2 * p + 'px', height: r.height + 2 * p + 'px' }); } else ring.style.display = 'none';
+      card.style.top = card.style.bottom = '';
+      if (!r) card.style.top = '22%'; else if (r.top + r.height / 2 > innerHeight / 2) card.style.top = 'calc(env(safe-area-inset-top) + 16px)'; else card.style.bottom = 'calc(env(safe-area-inset-bottom) + 16px)';
+      card.append(h('div', { class: 'tcount' }, `${i + 1} / ${steps.length}`), h('h3', {}, st.t), h('p', {}, st.d),
+        h('div', { class: 'tnav' }, h('button', { class: 'tskip', onclick: end }, 'Passer le tutoriel'), h('div', { style: 'flex:1' }),
+          i > 0 ? h('button', { class: 'btn sm', onclick: () => { i--; show(); } }, '◀') : null,
+          h('button', { class: 'btn sm pri', onclick: () => { if (i < steps.length - 1) { i++; show(); } else end(); } }, i < steps.length - 1 ? 'Suivant ▶' : 'Terminer')));
+    }
+    show();
+  });
+}
+
+/* ---------------------------------------------------------------- démarrage */
+(async function main() {
+  pdfjsLib.GlobalWorkerOptions.workerSrc = 'pdf.worker.min.js';
+  try { S.db = await openDB(); } catch (e) { document.body.innerHTML = '<p style="padding:30px;color:#fff">Le stockage local est indisponible dans ce navigateur (navigation privée ?).</p>'; return; }
+  await loadSettings(); S.books = await dbAll('books'); await boxAuto(); await refreshPend();
+  S.bk = (await dbGet('kv', 'backupMeta')) || {}; if (!S.bk.since && S.books.length) { S.bk.since = Date.now(); await dbPut('kv', S.bk, 'backupMeta'); }
+  $('#file').addEventListener('change', e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) addBooks(f).then(() => { if (S.wiz && S.wiz.step === 1) { S.wiz.m.close(); S.wiz.step = 2; wizStep2(); } }); });
+  $('#importfile').addEventListener('change', e => { const f = e.target.files[0]; e.target.value = ''; if (f) importData(f).then(ok => { if (ok && S.wiz && S.wiz.step === 2) { S.wiz.m.close(); S.wiz = null; } }); });
+  const da = $('#dynassets'); if (da) da.addEventListener('change', e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) attachDynImages(f); });
+  const df = $('#dynfolder'); if (df) df.addEventListener('change', e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) attachDynImages(f); });
+  const hm = $('#home'); if (hm) {
+    hm.addEventListener('dragover', e => { e.preventDefault(); });
+    hm.addEventListener('drop', e => { e.preventDefault(); const f = [...(e.dataTransfer && e.dataTransfer.files ? e.dataTransfer.files : [])]; if (f.length) addBooks(f); });
+  }
+  S.firstRun = !S.settings.welcomed && !S.books.length; if (!S.settings.welcomed) { S.settings.welcomed = true; saveSettings(); }
+  if (!S.settings.tutoInit) { S.settings.tutoInit = true; if (S.books.length) S.settings.tutoHome = S.settings.tutoReader = true; saveSettings(); }
+  const askFirst = S.firstRun && !S.settings.wizAsked;
+  renderHome(); setTimeout(async () => { await maybeShowNews(); if (askFirst) welcomeAsk(); await homeChecks(true); }, 600);
+  if (!S.settings.tutoHome && !askFirst) setTimeout(async () => { if (!S.cur && !document.querySelector('.modal')) { await startTuto('home'); S.settings.tutoHome = true; saveSettings(); } }, 500);
+  registerSW(); initNav();
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { homeChecks(); annTick(); } });
+  setInterval(() => { if (document.visibilityState === 'visible' && !document.querySelector('.modal')) annTick(); }, 30000);
+  window.__S = S; window.__V = V;
+  window.__APP_HELPERS = {
+    dbGet, dbPut, dbDel,
+    getBooks: () => S.books,
+    getCur: () => S.cur,
+    getSettings: () => S.settings,
+    dynAssetUrl,
+    toast,
+    refreshUI: () => { if (!S.cur) renderHome(); else { updateSuspectBadge(); updatePageStrip(); } },
+    updateCloudBtn: () => { const b = $('#cloudbtn'); if (b) applyCloudBtnUi(b); },
+    onCurrentBookUpdated: () => {
+      if (!S.cur) return;
+      setClue(S.cur.clueIdx || 0, true);
+      V.refreshHidden();
+      V.redrawAll();
+      updateSuspectBadge();
+      updatePageStrip();
+    },
+    applyRemoteSettings: async (remoteSet, remoteMs) => {
+      Object.assign(S.settings, remoteSet);
+      S.settings.hide = Object.assign({}, DEF.hide, remoteSet.hide || {});
+      S.settings.ui = Object.assign({}, DEF.ui, remoteSet.ui || {});
+      S.settings.welcome = Object.assign({}, DEF.welcome, remoteSet.welcome || {});
+      await dbPut('kv', JSON.parse(JSON.stringify(S.settings)), 'settings');
+      await dbPut('kv', remoteMs, 'settingsUpdatedMs');
+      applyHide();
+      if (!S.cur) renderHome();
+    }
+  };
+  if (window.FB_SYNC) {
+    window.FB_SYNC.subscribe(() => { const b = $('#cloudbtn'); if (b) applyCloudBtnUi(b); });
+  }
+  const importScannedPayload = async data => {
+    try {
+      if (!data || !Array.isArray(data.suspects)) return;
+      const dyn = {
+        meta: data.meta || {},
+        indices: data.indices || [],
+        suspects: data.suspects || [],
+        assets: data.assets || {}
+      };
+      const raw = new TextEncoder().encode(JSON.stringify({ meta: dyn.meta, indices: dyn.indices, suspects: dyn.suspects }));
+      const title = (dyn.meta && dyn.meta.titre) ? dyn.meta.titre : 'Enquête scannée';
+      const id = await hashBuf(raw);
+      const existing = S.books.find(b => b.id === id);
+      if (existing) {
+        toast(`« ${existing.title} » est déjà dans la bibliothèque`, 4000, { label: 'Ouvrir', fn: () => openBook(existing.id) });
+        return;
+      }
+      const clues = dynCluesFromIndices(dyn.indices, dyn);
+      const numPages = dynPageCount(dyn);
+      const cover = await makeDynCover(title, dyn);
+      const now = Date.now();
+      const book = {
+        id, kind: 'dynamic', title: cleanTitle(title), addedAt: now, updatedAt: now, updatedMs: now,
+        lastOpened: 0, status: 'new', culprit: '', culpritId: '',
+        officialUrl: (dyn.meta && dyn.meta.url_reponse) || '',
+        numPages, cover, clues, clueIdx: 0, cluePage: null, clueRect: null,
+        notes: [], pinNote: null, disabled: [], linkDone: !!(dyn.meta && dyn.meta.url_reponse),
+        suspectTotal: (dyn.meta && dyn.meta.nb_attendu) || dyn.suspects.length || null,
+        suspectSchema: inferDynSchema(dyn), suspectSetupDone: true, draftAttempt: null,
+        ann: [], crossSize: null, crossTh: null, pos: null, attempts: [], cardAsked: true,
+        orderMatters: (dyn.meta && typeof dyn.meta.ordre_compte === 'boolean') ? dyn.meta.ordre_compte : undefined
+      };
+      await dbPut('files', dyn, id);
+      await dbPut('books', JSON.parse(JSON.stringify(book)));
+      S.books.push(book);
+      window.FB_SYNC && window.FB_SYNC.pushBookAndFile(book);
+      if (!S.cur) renderHome();
+      toast(`« ${book.title} » scannée et ajoutée ✓`, 4500, { label: 'Ouvrir', fn: () => openBook(book.id) });
+      if (!dyn._solution) solveDynBook(book.id, { silent: true });
+    } catch (err) {
+      console.error(err);
+      toast('Erreur lors de l’import du scan');
+    }
+  };
+  EQ_SCAN_HANDLER = importScannedPayload;
+  while (EQ_SCAN_QUEUE.length) {
+    await importScannedPayload(EQ_SCAN_QUEUE.shift());
+  }
+  window.postMessage({ type: 'ENQUETE_APP_READY' }, '*');
+  window.addEventListener('message', ev => {
+    if (ev.source !== window || !ev.data) return;
+    if (ev.data.type === 'ENQUETE_EXT_READY') {
+      document.documentElement.dataset.enqueteScanner = '1';
+      if (ev.data.version) document.documentElement.dataset.enqueteScannerVer = String(ev.data.version);
+      if (!S.cur) renderHome();
+    }
+  });
+})();

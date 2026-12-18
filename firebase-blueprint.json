@@ -1,0 +1,170 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private cloud sync profile and application preferences for an authenticated investigator.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the profile owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "settings": {
+          "type": "object",
+          "description": "User application settings synced across devices."
+        },
+        "settingsUpdatedMs": {
+          "type": "number",
+          "description": "Client timestamp in ms of the last settings modification."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["ownerId", "settings", "settingsUpdatedMs", "createdAt", "updatedAt"]
+    },
+    "BookRecord": {
+      "title": "BookRecord",
+      "description": "Investigation metadata, clues, notes, annotations, reading position, validation attempts, and chunk manifest.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["pdf", "dynamic"],
+          "maxLength": 20
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "addedAt": { "type": "number" },
+        "lastOpened": { "type": "number" },
+        "updatedMs": { "type": "number" },
+        "status": {
+          "type": "string",
+          "enum": ["new", "doing", "done"],
+          "maxLength": 16
+        },
+        "culprit": { "type": "string", "maxLength": 200 },
+        "culpritId": { "type": "string", "maxLength": 200 },
+        "officialUrl": { "type": "string", "maxLength": 1000 },
+        "numPages": { "type": "number" },
+        "cover": { "type": "string", "maxLength": 250000 },
+        "clues": { "type": "array" },
+        "clueIdx": { "type": "number" },
+        "cluePage": { "type": ["number", "null"] },
+        "clueRect": { "type": ["object", "null"] },
+        "notes": { "type": "array" },
+        "disabled": { "type": "array" },
+        "linkDone": { "type": "boolean" },
+        "suspectTotal": { "type": ["number", "null"] },
+        "suspectSchema": { "type": "object" },
+        "suspectSetupDone": { "type": "boolean" },
+        "draftAttempt": { "type": ["object", "null"] },
+        "ann": { "type": "array" },
+        "crossSize": { "type": ["object", "null"] },
+        "crossTh": { "type": ["number", "null"] },
+        "cardGrid": { "type": ["object", "null"] },
+        "cardAsked": { "type": "boolean" },
+        "pos": { "type": ["object", "null"] },
+        "attempts": { "type": "array" },
+        "hideHl": { "type": "boolean" },
+        "orderMatters": { "type": ["boolean", "null"] },
+        "fileMeta": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "id",
+        "kind",
+        "title",
+        "addedAt",
+        "lastOpened",
+        "updatedMs",
+        "status",
+        "numPages",
+        "clues",
+        "notes",
+        "disabled",
+        "ann",
+        "attempts",
+        "fileMeta",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FileChunk": {
+      "title": "FileChunk",
+      "description": "Binary compressed chunk of an investigation source file (HTML, JSON + assets, or PDF).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "bookId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fileHash": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "idx": {
+          "type": "number"
+        },
+        "bin": {
+          "type": "string",
+          "description": "Binary chunk payload stored as Firestore Bytes (<= 750000 bytes)."
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "bookId", "fileHash", "idx", "bin", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "UserProfile",
+      "description": "Private synced settings profile belonging exclusively to userId."
+    },
+    "/users/{userId}/books/{bookId}": {
+      "schema": "BookRecord",
+      "description": "Investigation metadata, clues, progress, annotations, and source file manifest owned by userId."
+    },
+    "/users/{userId}/books/{bookId}/chunks/{chunkId}": {
+      "schema": "FileChunk",
+      "description": "Sub-1MB compressed binary chunks storing multi-MB HTML, JSON+images, or PDF files for bookId."
+    }
+  }
+}
