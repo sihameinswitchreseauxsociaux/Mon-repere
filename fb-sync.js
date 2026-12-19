@@ -52,6 +52,7 @@ let driveAccessToken = null;
 let driveTokenExpiresAt = 0;
 let driveRefreshTimer = null;
 let driveFolderId = null;
+const enqueteFolderIds = new Map(); // enqueteId -> { folderId, imagesFolderId, name }
 let needsDriveAuth = false;
 let driveConnecting = false;
 let drivePollTimer = null;
@@ -464,6 +465,7 @@ async function disconnectDrive() {
   driveAccessToken = null;
   driveTokenExpiresAt = 0;
   driveFolderId = null;
+  enqueteFolderIds.clear();
   needsDriveAuth = true;
   setStatus('idle', 'Connecter Drive');
   notify();
@@ -567,6 +569,112 @@ async function findOrCreateFolder() {
   );
   driveFolderId = created.id;
   return driveFolderId;
+}
+
+function sanitizeFolderName(title, enqueteId) {
+  const clean = String(title || 'Enquête')
+    .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^[.\s]+|[.\s]+$/g, '')
+    .slice(0, 60) || 'Enquête';
+  const suffix = String(enqueteId || '').slice(0, 6);
+  return suffix ? `${clean} (${suffix})` : clean;
+}
+
+async function findOrCreateSubfolder({ parentId, name, appProperties, label }) {
+  const roleVal = escapeDriveQuery(appProperties.role || '');
+  const enqVal = escapeDriveQuery(appProperties.enqueteId || '');
+  const q = `mimeType='${FOLDER_MIME}' and trashed=false and '${escapeDriveQuery(parentId)}' in parents and appProperties has { key='monRepere' and value='1' } and appProperties has { key='role' and value='${roleVal}' }`
+    + (enqVal ? ` and appProperties has { key='enqueteId' and value='${enqVal}' }` : '');
+  const res = await driveJson(
+    `${DRIVE_API}/files?q=${encodeURIComponent(q)}&fields=${encodeURIComponent('files(id,name)')}&pageSize=10&spaces=drive`,
+    { method: 'GET' },
+    label || 'recherche du sous-dossier'
+  );
+  if (res?.files?.length) {
+    const f = res.files[0];
+    if (name && f.name !== name) {
+      try {
+        await driveJson(
+          `${DRIVE_API}/files/${encodeURIComponent(f.id)}?fields=id,name`,
+          { method: 'PATCH', headers: { 'Content-Type': 'application/json; charset=UTF-8' }, body: JSON.stringify({ name }) },
+          'renommage du dossier'
+        );
+      } catch (_) { }
+    }
+    return f.id;
+  }
+  const created = await driveJson(
+    `${DRIVE_API}/files?fields=${encodeURIComponent('id,name')}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json; charset=UTF-8' },
+      body: JSON.stringify({ name, mimeType: FOLDER_MIME, parents: [parentId], appProperties })
+    },
+    label || 'création du sous-dossier'
+  );
+  return created.id;
+}
+
+async function findOrCreateEnqueteFolders(rootFolderId, enqueteId, title) {
+  const desiredName = sanitizeFolderName(title, enqueteId);
+  const cached = enqueteFolderIds.get(enqueteId);
+  if (cached?.folderId && cached?.imagesFolderId) {
+    if (cached.name !== desiredName) {
+      try {
+        await driveJson(
+          `${DRIVE_API}/files/${encodeURIComponent(cached.folderId)}?fields=id,name`,
+          { method: 'PATCH', headers: { 'Content-Type': 'application/json; charset=UTF-8' }, body: JSON.stringify({ name: desiredName }) },
+          'renommage du dossier enquête'
+        );
+        cached.name = desiredName;
+      } catch (_) { }
+    }
+    return cached;
+  }
+  const folderId = await findOrCreateSubfolder({
+    parentId: rootFolderId,
+    name: desiredName,
+    appProperties: { monRepere: '1', role: 'enquete', enqueteId },
+    label: 'dossier de l’enquête'
+  });
+  const imagesFolderId = await findOrCreateSubfolder({
+    parentId: folderId,
+    name: 'images',
+    appProperties: { monRepere: '1', role: 'enquete_images', enqueteId },
+    label: 'dossier images'
+  });
+  const entry = { folderId, imagesFolderId, name: desiredName };
+  enqueteFolderIds.set(enqueteId, entry);
+  return entry;
+}
+
+// Déplace automatiquement les fichiers déjà envoyés en vrac à la racine vers le dossier de leur enquête.
+async function moveRootFilesToEnqueteFolders(rootFolderId, enqueteId, folders) {
+  const q = `trashed=false and mimeType!='${FOLDER_MIME}' and '${escapeDriveQuery(rootFolderId)}' in parents and appProperties has { key='monRepere' and value='1' } and appProperties has { key='enqueteId' and value='${escapeDriveQuery(enqueteId)}' }`;
+  let pageToken = '';
+  do {
+    const url = `${DRIVE_API}/files?q=${encodeURIComponent(q)}&fields=${encodeURIComponent('nextPageToken,files(id,name)')}&pageSize=100&spaces=drive`
+      + (pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '');
+    let res;
+    try {
+      res = await driveJson(url, { method: 'GET' }, 'tri des fichiers existants');
+    } catch (_) {
+      return;
+    }
+    const files = res?.files || [];
+    for (const f of files) {
+      const targetId = /^(img_|bundle_)/.test(String(f.name || '')) ? folders.imagesFolderId : folders.folderId;
+      try {
+        await driveJson(
+          `${DRIVE_API}/files/${encodeURIComponent(f.id)}?addParents=${encodeURIComponent(targetId)}&removeParents=${encodeURIComponent(rootFolderId)}&fields=id`,
+          { method: 'PATCH' },
+          `rangement (${f.name})`
+        );
+      } catch (_) { }
+    }
+    pageToken = res?.nextPageToken || '';
+  } while (pageToken);
 }
 
 async function uploadDriveResumable({ folderId, existingId, name, mimeType, blob, appProperties, trackingId, onProgress }, retry401 = true) {
@@ -1136,7 +1244,11 @@ async function pushBook(book, { includeHeavy = false, quiet = false } = {}) {
     setBookStatus(bookId, { status: 'uploading', progress: 0, error: '', canCancel: true, canRetry: false });
     if (!quiet) setStatus('syncing', `Envoi « ${book.title || enqueteId} »…`);
 
-    const folderId = await findOrCreateFolder();
+    const rootFolderId = await findOrCreateFolder();
+    const enqFolders = await findOrCreateEnqueteFolders(rootFolderId, enqueteId, book.title);
+    // Range les anciens fichiers déjà envoyés à la racine (sans les retélécharger ni les réenvoyer).
+    await moveRootFilesToEnqueteFolders(rootFolderId, enqueteId, enqFolders);
+
     let pieces = Array.isArray(existingDoc?.pieces)
       ? existingDoc.pieces.slice()
       : (Array.isArray(localCachePrev?.pieces) ? localCachePrev.pieces.slice() : []);
@@ -1158,8 +1270,9 @@ async function pushBook(book, { includeHeavy = false, quiet = false } = {}) {
 
           const uploadedMap = new Map();
           for (const p of toUpload) {
+            const targetFolderId = /^(img_|bundle_)/.test(p.driveName) ? enqFolders.imagesFolderId : enqFolders.folderId;
             const res = await uploadDriveResumable({
-              folderId,
+              folderId: targetFolderId,
               existingId: null,
               name: p.driveName,
               mimeType: p.mime,
@@ -1191,7 +1304,7 @@ async function pushBook(book, { includeHeavy = false, quiet = false } = {}) {
           let driveId = existingByHash.get(pdfHash)?.driveId || '';
           if (!driveId) {
             const res = await uploadDriveResumable({
-              folderId,
+              folderId: enqFolders.folderId,
               existingId: null,
               name: `pdf_${enqueteId}_${pdfHash}.pdf`,
               mimeType: pdfBlob.type || 'application/pdf',
@@ -1215,7 +1328,7 @@ async function pushBook(book, { includeHeavy = false, quiet = false } = {}) {
     // 2. Données légères (state.json) réécrites dans Drive (même fileId si déjà existant)
     const prevStateDriveId = existingDoc?.stateDriveId || localCachePrev?.stateDriveId || null;
     const stateRes = await uploadDriveResumable({
-      folderId,
+      folderId: enqFolders.folderId,
       existingId: prevStateDriveId,
       name: `state_${enqueteId}.json`,
       mimeType: 'application/json',
@@ -1637,6 +1750,17 @@ async function deleteRemoteEnquete(bookId) {
       for (const p of (m.pieces || [])) if (p.driveId) await deleteDriveFile(p.driveId);
       await deleteDoc(docRef);
     }
+    const cachedFolders = enqueteFolderIds.get(enqueteId);
+    if (cachedFolders?.folderId) {
+      await deleteDriveFile(cachedFolders.folderId);
+      enqueteFolderIds.delete(enqueteId);
+    } else if (driveFolderId) {
+      const q = `mimeType='${FOLDER_MIME}' and trashed=false and '${escapeDriveQuery(driveFolderId)}' in parents and appProperties has { key='monRepere' and value='1' } and appProperties has { key='role' and value='enquete' } and appProperties has { key='enqueteId' and value='${escapeDriveQuery(enqueteId)}' }`;
+      try {
+        const found = await driveJson(`${DRIVE_API}/files?q=${encodeURIComponent(q)}&fields=files(id)&pageSize=5&spaces=drive`, { method: 'GET' }, 'recherche dossier à supprimer');
+        for (const f of (found?.files || [])) await deleteDriveFile(f.id);
+      } catch (_) { }
+    }
     remoteMetaById.delete(enqueteId);
     bookStatuses.delete(String(bookId));
     return true;
@@ -1724,6 +1848,7 @@ async function signOutCloud() {
   driveAccessToken = null;
   driveTokenExpiresAt = 0;
   driveFolderId = null;
+  enqueteFolderIds.clear();
   needsDriveAuth = false;
   remoteMetaById.clear();
   bookStatuses.clear();
