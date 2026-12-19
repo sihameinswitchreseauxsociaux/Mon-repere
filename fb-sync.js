@@ -1411,32 +1411,49 @@ async function pushBook(book, { includeHeavy = false, quiet = false } = {}) {
   }
 }
 
-async function pullRemoteEnquete(meta, { forceHeavy = false } = {}) {
-  if (!authReady || !currentUser || !meta?.id) return false;
+async function pullRemoteEnqueteDetailed(meta, { forceHeavy = false } = {}) {
+  if (!authReady || !currentUser || !meta?.id) return { outcome: 'skipped', detail: 'Ignorée' };
   const enqueteId = sanitizeId(meta.id);
-  if (pullingIds.has(enqueteId)) return false;
+  if (pullingIds.has(enqueteId)) return { outcome: 'skipped', detail: 'En cours…' };
   const H = await waitForAppHelpers();
-  if (!H) return false;
+  if (!H) return { outcome: 'skipped', detail: 'Appli non prête' };
 
   const localCache = await cacheGet('states', enqueteId);
   const localBooks = await collectLocalBooks(H);
   const localBook = localBooks.find(b => sanitizeId(b.id) === enqueteId) || null;
   const bookId = localBook ? String(localBook.id) : enqueteId;
-
+  const localFileExists = localBook ? !!(await H.dbGet('files', bookId)) : false;
+  const localMs = Number(localBook?.updatedMs ?? localBook?.updatedAt) || 0;
+  const remoteMs = Number(meta.stateUpdatedMs) || 0;
+  const localDirty = !!(localCache && localCache.dirty);
+  const localVersion = Number(localCache?.version) || 0;
+  const remoteVersion = Number(meta.version) || 0;
+  const pieces = Array.isArray(meta.pieces) ? meta.pieces : [];
   const sameState = localCache
     && !forceHeavy
-    && localCache.version === meta.version
+    && localVersion === remoteVersion
     && (!meta.stateHash || localCache.stateHash === meta.stateHash);
 
-  if (sameState && localBook) {
+  // Déjà à jour ET fichier local présent → aucun téléchargement inutile
+  if (sameState && localBook && (!pieces.length || localFileExists)) {
     setBookStatus(bookId, {
-      status: 'synced', progress: 100, version: meta.version, sizeBytes: Number(meta.tailleOctets) || 0,
+      status: 'synced', progress: 100, version: remoteVersion || 1, sizeBytes: Number(meta.tailleOctets) || 0,
       error: '', hasPending: false, canCancel: false, canRetry: false
     });
-    return false;
+    return { outcome: 'unchanged', detail: 'Déjà à jour' };
+  }
+
+  // Protection absolue : ne jamais écraser une version locale plus récente
+  if (localBook && !forceHeavy && localMs > 0 && remoteMs > 0 && localMs > remoteMs && (!pieces.length || localFileExists)) {
+    setBookStatus(bookId, {
+      status: localDirty ? 'pending' : 'synced', progress: 100, version: localVersion || remoteVersion || 1,
+      sizeBytes: Number(meta.tailleOctets) || 0, error: '', hasPending: localDirty, canCancel: false, canRetry: localDirty
+    });
+    return { outcome: 'local_newer', detail: 'Locale plus récente (conservée)' };
   }
 
   pullingIds.add(enqueteId);
+  const wasMissing = !localBook;
   try {
     setBookStatus(bookId, { status: 'downloading', progress: 5, error: '', canCancel: false, canRetry: false });
     let remoteState = null;
@@ -1447,25 +1464,24 @@ async function pullRemoteEnquete(meta, { forceHeavy = false } = {}) {
       remoteState = buildLightState(localBook);
     }
 
-    // Détection de conflit
-    const localDirty = !!(localCache && localCache.dirty);
-    const localMs = Number(localBook?.updatedMs ?? localBook?.updatedAt) || 0;
-    const remoteMs = Number(meta.stateUpdatedMs || remoteState?.updatedMs) || 0;
-    if (localBook && localDirty && meta.deviceId !== deviceId) {
-      if (localMs > remoteMs) {
-        await saveConflictBackup(enqueteId, 'distant_ecrase', meta.version, remoteMs, remoteState);
-        H.toast?.(`Conflit sur « ${localBook.title} » : votre version la plus récente est conservée (copie distante sauvegardée).`, 5500);
-        await pushBook(localBook, { includeHeavy: false, quiet: true });
-        return false;
-      } else {
-        await saveConflictBackup(enqueteId, 'local_ecrase', localCache.version || 0, localMs, buildLightState(localBook));
-        H.toast?.(`Conflit sur « ${localBook.title} » : version plus récente appliquée (copie locale sauvegardée).`, 5500);
-      }
+    const effectiveRemoteMs = Number(meta.stateUpdatedMs || remoteState?.updatedMs) || 0;
+    // Double vérification après lecture de state.json (utile si le scan Drive fallback n'avait pas stateUpdatedMs)
+    if (localBook && !forceHeavy && localMs > 0 && effectiveRemoteMs > 0 && localMs > effectiveRemoteMs && (!pieces.length || localFileExists)) {
+      await saveConflictBackup(enqueteId, 'distant_plus_ancien', remoteVersion, effectiveRemoteMs, remoteState);
+      setBookStatus(bookId, {
+        status: localDirty ? 'pending' : 'synced', progress: 100, version: localVersion || remoteVersion || 1,
+        sizeBytes: Number(meta.tailleOctets) || 0, error: '', hasPending: localDirty, canCancel: false, canRetry: localDirty
+      });
+      return { outcome: 'local_newer', detail: 'Locale plus récente (conservée)' };
+    }
+
+    // Copie de secours locale si on remplace une version locale marquée modifiée
+    if (localBook && localDirty) {
+      await saveConflictBackup(enqueteId, 'local_ecrase', localVersion, localMs, buildLightState(localBook));
+      H.toast?.(`Conflit sur « ${localBook.title} » : version cloud plus récente appliquée (copie locale sauvegardée).`, 5500);
     }
 
     // Pièces lourdes : jamais retéléchargées si déjà en cache IndexedDB au même hash
-    const pieces = Array.isArray(meta.pieces) ? meta.pieces : [];
-    const localFileExists = !!(await H.dbGet('files', bookId));
     const samePieces = JSON.stringify((localCache?.pieces || []).map(p => p.hash).sort()) === JSON.stringify(pieces.map(p => p.hash).sort());
     let reconstructedFile = null;
 
@@ -1508,7 +1524,7 @@ async function pullRemoteEnquete(meta, { forceHeavy = false } = {}) {
       }
     }
 
-    const mergedBook = { ...remoteState, id: bookId, updatedMs: remoteMs || Date.now(), updatedAt: remoteMs || Date.now() };
+    const mergedBook = { ...remoteState, id: bookId, updatedMs: effectiveRemoteMs || Date.now(), updatedAt: effectiveRemoteMs || Date.now() };
     if (reconstructedFile) {
       if (mergedBook.kind === 'dynamic') hydrateDynClues(mergedBook, reconstructedFile);
       await H.dbPut('files', reconstructedFile, bookId);
@@ -1527,25 +1543,101 @@ async function pullRemoteEnquete(meta, { forceHeavy = false } = {}) {
     else H.refreshUI?.();
 
     await cachePut('states', {
-      id: enqueteId, bookId, version: Number(meta.version) || 1, stateHash: meta.stateHash || '',
-      stateUpdatedMs: remoteMs, deviceId: meta.deviceId || '', stateDriveId: meta.stateDriveId,
+      id: enqueteId, bookId, version: remoteVersion || 1, stateHash: meta.stateHash || '',
+      stateUpdatedMs: effectiveRemoteMs, deviceId: meta.deviceId || '', stateDriveId: meta.stateDriveId,
       pieces, syncedAt: Date.now(), dirty: false
     });
     await clearPendingUpload(bookId);
     lastImportAt = Date.now();
     await saveMetaStats();
     setBookStatus(bookId, {
-      status: 'synced', progress: 100, version: Number(meta.version) || 1, updatedAt: Date.now(),
+      status: 'synced', progress: 100, version: remoteVersion || 1, updatedAt: Date.now(),
       sizeBytes: Number(meta.tailleOctets) || 0, error: '', hasPending: false, canCancel: false, canRetry: false
     });
-    return true;
+    return {
+      outcome: wasMissing ? 'added' : 'updated',
+      detail: wasMissing ? 'Récupérée ✓' : `Mise à jour v${remoteVersion || 1}`
+    };
   } catch (err) {
     console.error('pullRemoteEnquete failed:', err);
-    setBookStatus(bookId, { status: navigator.onLine ? 'error' : 'offline', error: formatCloudError(err), canCancel: false, canRetry: true });
-    return false;
+    const msg = formatCloudError(err);
+    setBookStatus(bookId, { status: navigator.onLine ? 'error' : 'offline', error: msg, canCancel: false, canRetry: true });
+    return { outcome: 'error', detail: msg };
   } finally {
     pullingIds.delete(enqueteId);
   }
+}
+
+async function pullRemoteEnquete(meta, opts = {}) {
+  const res = await pullRemoteEnqueteDetailed(meta, opts);
+  return res.outcome === 'added' || res.outcome === 'updated';
+}
+
+// Fallback si Firestore ne renvoie aucune métadonnée : scanne directement Google Drive.
+async function scanDriveMetasFallback() {
+  const rootId = await findOrCreateFolder();
+  const q = `trashed=false and mimeType!='${FOLDER_MIME}' and appProperties has { key='monRepere' and value='1' } and appProperties has { key='role' and value='state' }`;
+  const stateFiles = [];
+  let pageToken = '';
+  do {
+    const url = `${DRIVE_API}/files?q=${encodeURIComponent(q)}&fields=${encodeURIComponent('nextPageToken,files(id,name,size,modifiedTime,appProperties)')}&pageSize=100&spaces=drive`
+      + (pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '');
+    const res = await driveJson(url, { method: 'GET' }, 'scan des sauvegardes Drive');
+    stateFiles.push(...(res?.files || []));
+    pageToken = res?.nextPageToken || '';
+  } while (pageToken);
+
+  if (!stateFiles.length && rootId) return [];
+
+  const qAssets = `trashed=false and mimeType!='${FOLDER_MIME}' and appProperties has { key='monRepere' and value='1' } and appProperties has { key='role' and value='asset' }`;
+  const assetsByEnq = new Map();
+  let aToken = '';
+  do {
+    const url = `${DRIVE_API}/files?q=${encodeURIComponent(qAssets)}&fields=${encodeURIComponent('nextPageToken,files(id,name,size,mimeType,modifiedTime,appProperties)')}&pageSize=100&spaces=drive`
+      + (aToken ? `&pageToken=${encodeURIComponent(aToken)}` : '');
+    const res = await driveJson(url, { method: 'GET' }, 'scan des fichiers Drive');
+    for (const f of (res?.files || [])) {
+      const eid = sanitizeId(f.appProperties?.enqueteId || '');
+      if (!eid) continue;
+      if (!assetsByEnq.has(eid)) assetsByEnq.set(eid, []);
+      const nm = String(f.name || '');
+      let logicalName = nm;
+      if (nm.startsWith('meta_')) logicalName = 'meta.json';
+      else if (nm.startsWith('bundle_')) logicalName = 'assets_bundle.json';
+      else if (nm.startsWith('pdf_')) logicalName = 'source.pdf';
+      assetsByEnq.get(eid).push({
+        nom: logicalName,
+        driveId: f.id,
+        taille: Number(f.size) || 0,
+        hash: f.appProperties?.hash || f.id,
+        mime: f.mimeType || 'application/octet-stream',
+        date: f.modifiedTime ? Date.parse(f.modifiedTime) : Date.now()
+      });
+    }
+    aToken = res?.nextPageToken || '';
+  } while (aToken);
+
+  const metas = [];
+  for (const sf of stateFiles) {
+    const eid = sanitizeId(sf.appProperties?.enqueteId || '');
+    if (!eid) continue;
+    const pieces = assetsByEnq.get(eid) || [];
+    const isPdf = pieces.some(p => p.nom === 'source.pdf');
+    const totalBytes = (Number(sf.size) || 0) + pieces.reduce((a, p) => a + (Number(p.taille) || 0), 0);
+    metas.push({
+      id: eid,
+      nom: eid,
+      kind: isPdf ? 'pdf' : 'dynamic',
+      tailleOctets: totalBytes,
+      version: 1,
+      deviceId: 'drive_scan',
+      stateDriveId: sf.id,
+      stateHash: sf.appProperties?.hash || '',
+      stateUpdatedMs: sf.modifiedTime ? Date.parse(sf.modifiedTime) : 0,
+      pieces
+    });
+  }
+  return metas;
 }
 
 /* ---------------------------------------------------------------- real-time Firestore listener + Drive polling fallback */
@@ -1562,10 +1654,14 @@ function subscribeEnquetes(uid) {
         if (ch.type === 'removed') { remoteMetaById.delete(enqueteId); continue; }
         remoteMetaById.set(enqueteId, d);
         if (d.deviceId === deviceId) {
-          setBookStatus(enqueteId, { status: 'synced', progress: 100, version: Number(d.version) || 1, sizeBytes: Number(d.tailleOctets) || 0, error: '', hasPending: false });
-          continue;
+          const H = await waitForAppHelpers();
+          const hasLocal = H ? (await collectLocalBooks(H)).some(b => sanitizeId(b.id) === enqueteId) : false;
+          if (hasLocal) {
+            setBookStatus(enqueteId, { status: 'synced', progress: 100, version: Number(d.version) || 1, sizeBytes: Number(d.tailleOctets) || 0, error: '', hasPending: false });
+            continue;
+          }
         }
-        if (driveAccessToken && !needsDriveAuth) await pullRemoteEnquete(d);
+        if (driveAccessToken && !needsDriveAuth) await pullRemoteEnqueteDetailed(d);
       }
     },
     err => {
@@ -1661,29 +1757,60 @@ async function importFromCloud({ silent = false } = {}) {
   lastError = '';
   const items = [];
   let okCount = 0;
+  let skippedCount = 0;
+  let addedCount = 0;
+  let updatedCount = 0;
+  let keptLocalCount = 0;
   try {
-    if (!silent) setStatus('syncing', 'Vérification du cloud…');
-    const q = query(collection(db, 'users', currentUser.uid, 'enquetes'), where('ownerId', '==', currentUser.uid), limit(100));
-    const snap = await getDocs(q);
-    const metas = snap.docs.map(d => d.data());
+    if (!silent) setStatus('syncing', 'Recherche dans le cloud…');
+    let metas = [];
+    try {
+      const q = query(collection(db, 'users', currentUser.uid, 'enquetes'), where('ownerId', '==', currentUser.uid), limit(100));
+      const snap = await getDocs(q);
+      metas = snap.docs.map(d => d.data());
+      firestoreOk = true;
+    } catch (fsErr) {
+      firestoreOk = false;
+      console.warn('Firestore list fallback to Drive scan:', fsErr);
+    }
     if (!metas.length) {
-      if (!silent) { H.toast?.('Aucune enquête trouvée dans le cloud.', 3500); setStatus('idle', IDLE_LABEL); }
+      if (!silent) setStatus('syncing', 'Recherche dans Google Drive…');
+      metas = await scanDriveMetasFallback();
+    }
+    if (!metas.length) {
+      if (!silent) { H.toast?.('Aucune enquête trouvée dans votre cloud.', 3500); setStatus('idle', IDLE_LABEL); }
       return false;
     }
     for (let i = 0; i < metas.length; i++) {
       const m = metas[i];
       remoteMetaById.set(sanitizeId(m.id), m);
-      if (!silent) setStatus('syncing', `Vérification (${i + 1}/${metas.length})…`);
-      const changed = await pullRemoteEnquete(m);
-      okCount++;
-      items.push({ title: m.nom || m.id, sizeBytes: Number(m.tailleOctets) || 0, status: changed ? 'downloaded' : 'unchanged', detail: changed ? `Mise à jour v${m.version}` : 'Déjà en cache' });
+      if (!silent) setStatus('syncing', `Récupération (${i + 1}/${metas.length})…`);
+      const res = await pullRemoteEnqueteDetailed(m);
+      if (res.outcome === 'added') { okCount++; addedCount++; }
+      else if (res.outcome === 'updated') { okCount++; updatedCount++; }
+      else if (res.outcome === 'local_newer') { okCount++; keptLocalCount++; }
+      else if (res.outcome === 'unchanged') { okCount++; }
+      else { skippedCount++; }
+      items.push({
+        title: m.nom || m.id,
+        sizeBytes: Number(m.tailleOctets) || 0,
+        status: res.outcome === 'error' ? 'skipped' : (res.outcome === 'unchanged' ? 'unchanged' : 'downloaded'),
+        detail: res.detail
+      });
     }
     if (!silent) {
-      lastReport = { op: 'import', at: Date.now(), total: metas.length, okCount, skippedCount: 0, items };
-      setStatus('idle', IDLE_LABEL);
-      H.toast?.(`Bibliothèque vérifiée : ${metas.length} enquête(s) à jour ✓`, 3500);
+      lastReport = { op: 'import', at: Date.now(), total: metas.length, okCount, skippedCount, items };
+      setStatus(skippedCount ? 'error' : 'idle', skippedCount ? `${okCount}/${metas.length} vérifiées` : IDLE_LABEL);
+      const parts = [];
+      if (addedCount) parts.push(`${addedCount} ajoutée(s)`);
+      if (updatedCount) parts.push(`${updatedCount} mise(s) à jour`);
+      if (keptLocalCount) parts.push(`${keptLocalCount} locale(s) plus récente(s) conservée(s)`);
+      const msg = parts.length
+        ? `Cloud récupéré : ${parts.join(', ')} ✓`
+        : `Déjà à jour : aucune nouveauté dans le cloud (${metas.length} vérifiée(s))`;
+      H.toast?.(msg, 4200);
     }
-    return true;
+    return skippedCount === 0;
   } catch (err) {
     lastError = formatCloudError(err);
     if (!silent) {

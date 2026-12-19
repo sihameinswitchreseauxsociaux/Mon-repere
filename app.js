@@ -440,13 +440,13 @@ function openCloudSyncModal() {
               h('input', { type: 'checkbox', checked: !!S.settings.keepOriginalImages, onchange: e => { S.settings.keepOriginalImages = e.target.checked; saveSettings(); toast(e.target.checked ? 'Images originales conservées' : 'Compression auto activée (recommandé)'); } }),
               h('i'))),
           h('div', { class: 'cb-acts' },
-            h('button', { class: 'btn sm pri', disabled: !!st.busy || !!st.needsDriveAuth, onclick: () => doCloudExport().then(draw) }, 'Tout synchroniser'),
-            h('button', { class: 'btn sm', disabled: !!st.busy || !!st.needsDriveAuth, onclick: () => doCloudImport().then(draw) }, 'Vérifier le cloud'),
+            h('button', { class: 'btn sm pri', disabled: !!st.busy || !!st.needsDriveAuth, onclick: () => doCloudImport().then(draw) }, 'Récupérer du cloud'),
+            h('button', { class: 'btn sm', disabled: !!st.busy || !!st.needsDriveAuth, onclick: () => doCloudExport().then(draw) }, 'Envoyer vers le cloud'),
             !st.needsDriveAuth ? h('button', { class: 'btn sm', disabled: !!st.busy, onclick: async () => { await doDriveDisconnect(); draw(); } }, 'Déconnecter Drive') : null,
             h('button', { class: 'btn sm bad', disabled: !!st.busy, onclick: async () => { if (await doCloudSignOut()) { draw(); renderHome(); } } }, 'Se déconnecter')),
           renderCloudBookList(),
           renderCloudReport(st.lastReport)),
-        h('div', { class: 'hint' }, 'Cache local actif : un fichier déjà téléchargé à la même version n’est jamais retéléchargé. L’accès Drive est renouvelé automatiquement via votre Worker sécurisé.'));
+        h('div', { class: 'hint' }, '« Récupérer du cloud » ajoute uniquement les enquêtes manquantes et les versions plus récentes, sans jamais écraser vos modifications locales plus récentes.'));
     }
   }
   draw();
@@ -4336,7 +4336,8 @@ function openSettings() {
                 h('input', { type: 'checkbox', checked: !!st.keepOriginalImages, onchange: e => { st.keepOriginalImages = e.target.checked; saveSettings(); } }),
                 h('i'))) : null,
             cst.signedIn ? h('div', { class: 'cb-acts' },
-              h('button', { class: 'btn sm pri', disabled: !!cst.busy || !!cst.needsDriveAuth, onclick: async () => { await doCloudExport(); render(); } }, 'Tout synchroniser'),
+              h('button', { class: 'btn sm pri', disabled: !!cst.busy || !!cst.needsDriveAuth, onclick: async () => { await doCloudImport(); render(); } }, 'Récupérer du cloud'),
+              h('button', { class: 'btn sm', disabled: !!cst.busy || !!cst.needsDriveAuth, onclick: async () => { await doCloudExport(); render(); } }, 'Envoyer vers le cloud'),
               h('button', { class: 'btn sm', onclick: () => openCloudSyncModal() }, 'Détails & cache'),
               !cst.needsDriveAuth ? h('button', { class: 'btn sm', disabled: !!cst.busy, onclick: async () => { await doDriveDisconnect(); render(); } }, 'Déconnecter Drive') : null,
               h('button', { class: 'btn sm bad', disabled: !!cst.busy, onclick: async () => { if (await doCloudSignOut()) { render(); renderHome(); } } }, 'Se déconnecter')) : null,
