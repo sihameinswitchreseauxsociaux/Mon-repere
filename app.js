@@ -64,7 +64,7 @@ IC.help = '<circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 014.8.8c0 1.
 const PALETTE_INNER = ['#f2ff1a', '#3dff2e', '#14f1ff', '#2f7bff', '#b22cff', '#ff269e', '#ff243b', '#ff7a00'];
 const PALETTE_OUTER = ['#f8db4b', '#c8f05a', '#7ee08f', '#3dbb78', '#62e5d2', '#3aaecb', '#7cc6ff', '#5f8fff', '#b89dff', '#f368ff', '#ff9ad5', '#f5547c', '#ff6e63', '#dd7a4e', '#c4916a', '#ffae5c'];
 const PALETTE = ['#ff243b', '#2f7bff', '#3dff2e', '#ff7a00', '#b22cff', '#14f1ff', '#f2ff1a', '#ff269e', '#c4916a', '#3dbb78', '#f8db4b', '#5f8fff', '#f5547c', '#62e5d2', '#ffae5c', '#b89dff', '#c8f05a', '#dd7a4e', '#7cc6ff', '#f368ff', '#7ee08f', '#ff6e63', '#3aaecb', '#ff9ad5'];
-const DEF = { autosave: true, backupDays: 7, exportMode: 'download', sort: { k: 'import', dir: 'asc' }, filter: 'all', eraseMode: 'el', eraseR: 16, shape: 'cross', custom: null, hlOp: 0.5, sens: 1, scroll: 'v', thick: 0.012, brushW: 0.006, solverModel: 'auto', hide: { hl: false, col: false, cross: false, brush: false, erase: false, undo: false, save: false, page: false, notes: false, pgoff: false }, seenVer: '', showPend: true, hidePend: [], remind: true, wizAsked: false, ui: { order: ['clue', 'vp', 'tools', 'nav'], scale: 1, cmh: 112, ctlLeft: false, sideRight: false, compact: false, dynCols: 0 }, welcome: { name: 'enquêteur', sub: 'Sauras-tu trouver qui est le coupable ?' } };
+const DEF = { autosave: true, autoDriveSync: true, keepOriginalImages: false, backupDays: 7, exportMode: 'download', sort: { k: 'import', dir: 'asc' }, filter: 'all', eraseMode: 'el', eraseR: 16, shape: 'cross', custom: null, hlOp: 0.5, sens: 1, scroll: 'v', thick: 0.012, brushW: 0.006, solverModel: 'auto', hide: { hl: false, col: false, cross: false, brush: false, erase: false, undo: false, save: false, page: false, notes: false, pgoff: false }, seenVer: '', showPend: true, hidePend: [], remind: true, wizAsked: false, ui: { order: ['clue', 'vp', 'tools', 'nav'], scale: 1, cmh: 112, ctlLeft: false, sideRight: false, compact: false, dynCols: 0 }, welcome: { name: 'enquêteur', sub: 'Sauras-tu trouver qui est le coupable ?' } };
 
 const S = { db: null, books: [], cur: null, doc: null, dyn: null, settings: null, tool: null, undo: [], redo: [], sel: null, optsOpen: false, lastCol: PALETTE[0], zen: false, clueCollapsed: false, pageStrip: false };
 const EQ_SCAN_QUEUE = [];
@@ -118,10 +118,56 @@ function tx(store, mode, fn) {
     t.oncomplete = () => res(out); t.onerror = t.onabort = () => rej(t.error);
   });
 }
-const dbGet = (s, k) => tx(s, 'readonly', st => st.get(k));
-const dbPut = (s, v, k) => tx(s, 'readwrite', st => k === undefined ? st.put(v) : st.put(v, k));
+const CHUNK_SIZE = 20000000;
+async function dbGet(s, k) {
+  const res = await tx(s, 'readonly', st => st.get(k));
+  if (s === 'files' && res && res.__chunked === true) {
+    try {
+      const count = res.count || 0;
+      const parts = [];
+      for (let i = 0; i < count; i++) {
+        const part = await tx(s, 'readonly', st => st.get(k + '__ch_' + i));
+        if (part !== undefined) parts.push(part);
+      }
+      const fullJson = parts.join('');
+      try { return JSON.parse(fullJson); } catch (_) { return fullJson; }
+    } catch (e) {
+      console.error('Failed to reassemble chunks:', e);
+      return res;
+    }
+  }
+  return res;
+}
+async function dbPut(s, v, k) {
+  if (s === 'files' && k !== undefined) {
+    try {
+      const json = typeof v === 'string' ? v : JSON.stringify(v);
+      if (json && json.length > 25000000) {
+        const chunks = [];
+        for (let i = 0; i < json.length; i += CHUNK_SIZE) {
+          chunks.push(json.slice(i, i + CHUNK_SIZE));
+        }
+        await new Promise((res, rej) => {
+          const t = S.db.transaction(s, 'readwrite');
+          const st = t.objectStore(s);
+          st.put({ __chunked: true, count: chunks.length }, k);
+          chunks.forEach((chunk, idx) => {
+            st.put(chunk, k + '__ch_' + idx);
+          });
+          t.oncomplete = () => res(true);
+          t.onerror = t.onabort = () => rej(t.error);
+        });
+        return;
+      }
+    } catch (e) {
+      console.warn('Chunking put failed, falling back:', e);
+    }
+  }
+  return tx(s, 'readwrite', st => k === undefined ? st.put(v) : st.put(v, k));
+}
 const dbDel = (s, k) => tx(s, 'readwrite', st => st.delete(k));
 const dbAll = s => tx(s, 'readonly', st => st.getAll());
+const dbAllKeys = s => tx(s, 'readonly', st => st.getAllKeys());
 
 async function loadSettings() {
   const s = await dbGet('kv', 'settings');
@@ -248,56 +294,189 @@ function sortedBooks() {
 }
 const welcomeName = () => ((S.settings.welcome && S.settings.welcome.name) || '').trim() || DEF.welcome.name;
 function cloudState() {
-  return window.FB_SYNC ? window.FB_SYNC.getState() : { ready: false, signedIn: false, email: '', name: '', status: 'off', label: '' };
+  return window.FB_SYNC ? window.FB_SYNC.getState() : { ready: false, signedIn: false, busy: false, email: '', name: '', status: 'off', label: '', lastExportAt: 0, lastImportAt: 0 };
+}
+function fmtCloudDate(ms) {
+  if (!ms) return '';
+  try { return new Date(ms).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }); } catch (_) { return ''; }
+}
+function googleDriveBtn(label, onclick) {
+  return h('button', { class: 'gsi-material-button', type: 'button', onclick },
+    h('span', { class: 'gsi-material-button-icon', html: '<svg viewBox="0 0 48 48" width="18" height="18" style="display:block"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>' }),
+    h('span', { class: 'gsi-material-button-contents' }, label));
+}
+function formatSyncBadgeInfo(st) {
+  if (!st || st.status === 'off' || st.status === 'idle') return null;
+  if (st.status === 'synced') return { cls: 'ok', txt: 'à jour' };
+  if (st.status === 'uploading') return { cls: 'up', txt: `envoi ${st.progress || 0} %` };
+  if (st.status === 'downloading') return { cls: 'dl', txt: `téléch. ${st.progress || 0} %` };
+  if (st.status === 'paused') return { cls: 'wait', txt: 'en pause' };
+  if (st.status === 'pending') return { cls: 'wait', txt: 'en attente' };
+  if (st.status === 'offline') return { cls: 'off', txt: 'hors-ligne' };
+  if (st.status === 'error') return { cls: 'err', txt: 'erreur' };
+  return null;
+}
+function applyBookSyncBadgeEl(el, st) {
+  if (!el) return;
+  const info = formatSyncBadgeInfo(st);
+  if (!info) { el.style.display = 'none'; el.className = 'sync-badge'; el.textContent = ''; return; }
+  el.style.display = 'inline-flex';
+  el.className = 'sync-badge ' + info.cls;
+  el.textContent = info.txt;
 }
 function applyCloudBtnUi(btn) {
   if (!btn) return;
   const st = cloudState();
   btn.className = st.signedIn
-    ? (st.status === 'syncing' ? 'syncing' : st.status === 'error' ? 'err' : 'on')
+    ? (st.status === 'syncing' ? 'syncing' : (st.status === 'error' || st.status === 'offline' ? 'err' : 'on'))
     : '';
   btn.innerHTML = '';
   const txt = st.signedIn
-    ? (st.label || 'Synchronisé ✓')
-    : 'Synchro cloud';
+    ? (st.status === 'syncing' ? (st.label || 'Synchro…') : (st.status === 'offline' ? 'Hors-ligne' : (st.status === 'error' ? (st.label || 'Erreur Cloud') : (st.pendingCount ? `${st.pendingCount} en attente` : 'Cloud à jour'))))
+    : 'Synchro Cloud';
   btn.append(ic('cloud', 15), h('span', {}, txt));
+}
+async function doCloudExport() {
+  if (!window.FB_SYNC) return false;
+  return await window.FB_SYNC.exportToCloud();
+}
+async function doCloudImport() {
+  if (!window.FB_SYNC) return false;
+  return await window.FB_SYNC.importFromCloud();
+}
+async function doCloudSignOut() {
+  if (!window.FB_SYNC) return false;
+  if (!await confirmBox('Se déconnecter ?', 'Vos enquêtes déjà présentes restent sur cet appareil.', 'Se déconnecter', 'bad')) return false;
+  return await window.FB_SYNC.signOut();
+}
+async function doDeleteVerifiedLegacy() {
+  if (!window.FB_SYNC) return false;
+  const st = cloudState();
+  const verified = (st.migration?.legacyBooks || []).filter(b => b.verified && !b.deleted);
+  if (!verified.length) return false;
+  const names = verified.map(b => `« ${b.title} »`).join(', ');
+  if (!await confirmBox(
+    'Supprimer les anciens chunks Firestore ?',
+    `Les enquêtes suivantes ont été migrées ET vérifiées dans Firebase Storage : ${names}. Voulez-vous supprimer définitivement leurs anciens chunks Firestore ?`,
+    'Supprimer définitivement',
+    'bad'
+  )) return false;
+  return await window.FB_SYNC.deleteVerifiedLegacyChunks();
+}
+function renderCloudReport(report) {
+  if (!report || !Array.isArray(report.items) || !report.items.length) return null;
+  const title = report.op === 'import'
+    ? `Vérification : ${report.okCount}/${report.total} enquête${report.total > 1 ? 's' : ''}`
+    : `Synchronisation : ${report.okCount}/${report.total} enquête${report.total > 1 ? 's' : ''}`;
+  return h('div', { style: 'margin-top:8px;padding-top:8px;border-top:1px solid rgba(255,255,255,.08);font-size:12px' },
+    h('div', { style: 'font-weight:700;margin-bottom:4px;color:' + (report.skippedCount ? '#ffb3b6' : '#9be7b8') }, title),
+    ...report.items.map(it =>
+      h('div', { style: 'display:flex;justify-content:space-between;gap:8px;padding:2px 0;color:' + (it.status === 'skipped' ? '#ffb3b6' : 'var(--mut)') },
+        h('span', { style: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, it.title),
+        h('span', { style: 'flex:none;opacity:.9' }, it.detail))));
+}
+function renderCloudBookList() {
+  if (!window.FB_SYNC || !S.books.length) return null;
+  const rows = [];
+  for (const b of S.books) {
+    const st = window.FB_SYNC.getBookStatus(b.id);
+    const info = formatSyncBadgeInfo(st) || { cls: 'off', txt: 'en attente' };
+    const showBar = st.status === 'uploading' || st.status === 'downloading' || st.status === 'paused';
+    rows.push(
+      h('div', { class: 'sync-row' },
+        h('div', { class: 'sync-row-top' },
+          h('span', { class: 'sync-row-name' }, b.title || b.id),
+          h('span', { class: 'sync-badge ' + info.cls }, info.txt)),
+        showBar ? h('div', { class: 'sync-prog' }, h('i', { style: `width:${st.progress || 0}%` })) : null,
+        st.error ? h('div', { class: 'sync-row-err' }, st.error) : null,
+        (st.canCancel || st.canRetry || st.status === 'paused') ? h('div', { class: 'sync-row-acts' },
+          st.status === 'uploading' ? h('button', { class: 'btn sm', onclick: () => window.FB_SYNC.pauseTransfer(b.id) }, 'Pause') : null,
+          st.status === 'paused' ? h('button', { class: 'btn sm pri', onclick: () => window.FB_SYNC.resumeTransfer(b.id) }, 'Reprendre') : null,
+          st.canCancel ? h('button', { class: 'btn sm bad', onclick: () => window.FB_SYNC.cancelTransfer(b.id) }, 'Annuler') : null,
+          st.canRetry ? h('button', { class: 'btn sm pri', onclick: () => window.FB_SYNC.retryTransfer(b.id) }, 'Réessayer') : null) : null)
+    );
+  }
+  return h('div', { class: 'sync-list' }, ...rows);
+}
+function renderMigrationBox(st, redraw) {
+  const mig = st.migration || {};
+  const books = (mig.legacyBooks || []).filter(b => !b.deleted);
+  const verifiedCount = books.filter(b => b.verified).length;
+  const remainingCount = books.filter(b => !b.verified).length;
+  return h('div', { class: 'cloud-box', style: 'margin-top:8px' },
+    h('div', { class: 'cb-email', style: 'font-size:12.5px' }, 'Migration des anciens chunks Firestore'),
+    h('div', { class: 'cb-st', style: 'margin-top:2px' },
+      mig.checking ? 'Recherche des anciens chunks…'
+        : books.length ? `${books.length} ancienne(s) enquête(s) détectée(s) (${verifiedCount} vérifiée(s)).`
+          : 'Aucun ancien chunk Firestore détecté.'),
+    mig.lastError ? h('div', { class: 'sync-row-err', style: 'margin-top:4px' }, mig.lastError) : null,
+    books.length ? h('div', { class: 'sync-list', style: 'margin-top:6px' },
+      ...books.map(it => {
+        const lbl = it.status === 'verified' ? 'vérifiée ✓'
+          : it.status === 'uploading' ? `envoi ${it.progress || 0} %`
+            : it.status === 'verifying' ? 'vérification…'
+              : it.status === 'reading' ? 'lecture chunks…'
+                : it.status === 'error' ? 'erreur'
+                  : 'à migrer';
+        const cls = it.status === 'verified' ? 'ok' : it.status === 'error' ? 'err' : (it.status === 'uploading' || it.status === 'reading' || it.status === 'verifying') ? 'up' : 'wait';
+        return h('div', { class: 'sync-row' },
+          h('div', { class: 'sync-row-top' },
+            h('span', { class: 'sync-row-name' }, it.title),
+            h('span', { class: 'sync-badge ' + cls }, lbl)),
+          (it.status === 'reading' || it.status === 'uploading' || it.status === 'verifying')
+            ? h('div', { class: 'sync-prog' }, h('i', { style: `width:${it.progress || 0}%` })) : null,
+          it.error ? h('div', { class: 'sync-row-err' }, it.error) : null);
+      })) : null,
+    h('div', { class: 'cb-acts' },
+      h('button', { class: 'btn sm', disabled: !!mig.running || !!mig.checking, onclick: async () => { await window.FB_SYNC.scanLegacyChunks(); redraw(); } }, 'Rechercher'),
+      remainingCount > 0 ? h('button', { class: 'btn sm pri', disabled: !!mig.running, onclick: async () => { await window.FB_SYNC.migrateLegacyChunks(); redraw(); } }, mig.running ? 'Migration…' : 'Migrer mes enquêtes') : null,
+      verifiedCount > 0 ? h('button', { class: 'btn sm bad', disabled: !!mig.running, onclick: async () => { await doDeleteVerifiedLegacy(); redraw(); } }, 'Supprimer les anciens chunks') : null));
 }
 function openCloudSyncModal() {
   const body = h('div', {});
-  let m = null;
   let unsub = null;
   function draw() {
     body.innerHTML = '';
     const st = cloudState();
     if (!st.signedIn) {
       put(body,
-        h('p', { style: 'margin:0 0 10px' }, 'Connectez votre compte Google pour synchroniser automatiquement vos enquêtes (HTML, JSON, PDF et images associées) ainsi que votre progression (croix, surlignages, notes, indices) entre téléphone et ordinateur.'),
-        h('div', { class: 'note', style: 'font-size:13px' }, 'Vos fichiers sont compressés et découpés automatiquement pour supporter plusieurs enquêtes de plusieurs Mo, tout en restant accessibles hors connexion sur chaque appareil.'),
+        h('p', { style: 'margin:0 0 10px' }, 'Connectez votre compte Google (Firebase Auth) pour synchroniser vos enquêtes en quasi temps réel via Firebase Storage, sans reconnexion à chaque ouverture.'),
+        h('div', { class: 'note', style: 'font-size:13px' }, 'Les fichiers lourds (PDF, images compressées) sont envoyés une seule fois dans Firebase Storage et mis en cache localement ; Firestore ne stocke que les métadonnées légères.'),
         h('div', { style: 'margin-top:12px' },
-          h('button', { class: 'btn pri', style: 'width:100%', onclick: async () => {
-            if (!window.FB_SYNC) return toast('Module cloud en cours de chargement…');
+          googleDriveBtn('Se connecter avec Google', async () => {
+            if (!window.FB_SYNC) return toast('Module Cloud en cours de chargement…');
             await window.FB_SYNC.signIn();
             draw();
-          } }, 'Se connecter avec Google')));
+          })));
     } else {
+      const metaParts = [];
+      if (st.lastExportAt) metaParts.push('Dernier envoi : ' + fmtCloudDate(st.lastExportAt));
+      if (st.lastImportAt) metaParts.push('Dernière réception : ' + fmtCloudDate(st.lastImportAt));
       put(body,
         h('div', { class: 'cloud-box' },
           h('div', { class: 'cb-email' }, st.email || st.name),
-          h('div', { class: 'cb-st' }, st.label || (st.status === 'syncing' ? 'Synchronisation en cours…' : 'Synchronisé ✓')),
+          h('div', { class: 'cb-st' }, st.status === 'offline' ? 'Hors-ligne — les modifications partiront dès le retour du réseau' : (st.busy ? (st.label || 'Transfert en cours…') : (st.status === 'error' ? (st.label || 'Erreur de synchro') : 'Firebase Storage · synchro temps réel active'))),
+          st.status === 'error' && st.lastError ? h('div', { class: 'cb-st', style: 'margin-top:4px;color:#ffb3b6;word-break:break-word' }, st.lastError) : null,
+          metaParts.length ? h('div', { class: 'cb-st', style: 'margin-top:4px;opacity:.85' }, metaParts.join(' · ')) : null,
+          st.pendingCount ? h('div', { class: 'cb-st', style: 'margin-top:4px;color:var(--accent)' }, `${st.pendingCount} enquête(s) en attente d’envoi.`) : null,
+          h('div', { class: 'line', style: 'padding:8px 0 4px;margin-top:6px;border-top:1px solid rgba(255,255,255,.08);border-bottom:0' },
+            h('div', { style: 'font-size:12.5px' }, 'Conserver les images originales', h('small', { style: 'display:block' }, 'Désactivé : redimensionne à 1600 px max (WebP/JPEG q=0,8) avant l’envoi')),
+            h('label', { class: 'sw2' },
+              h('input', { type: 'checkbox', checked: !!S.settings.keepOriginalImages, onchange: e => { S.settings.keepOriginalImages = e.target.checked; saveSettings(); toast(e.target.checked ? 'Images originales conservées' : 'Compression auto activée (recommandé)'); } }),
+              h('i'))),
           h('div', { class: 'cb-acts' },
-            h('button', { class: 'btn sm pri', onclick: () => window.FB_SYNC && window.FB_SYNC.syncNow() }, 'Synchroniser maintenant'),
-            h('button', { class: 'btn sm bad', onclick: async () => {
-              if (!await confirmBox('Se déconnecter ?', 'Vos enquêtes déjà chargées restent sur cet appareil, mais la synchronisation automatique sera arrêtée.', 'Déconnecter', 'bad')) return;
-              await window.FB_SYNC.signOut();
-              draw();
-              renderHome();
-            } }, 'Se déconnecter'))),
-        h('div', { class: 'hint' }, 'Toute modification (croix, surlignages, notes, indices, nouvelles enquêtes HTML/JSON/PDF) est envoyée automatiquement sur votre compte.'));
+            h('button', { class: 'btn sm pri', disabled: !!st.busy, onclick: () => doCloudExport().then(draw) }, 'Tout synchroniser'),
+            h('button', { class: 'btn sm', disabled: !!st.busy, onclick: () => doCloudImport().then(draw) }, 'Vérifier le cloud'),
+            h('button', { class: 'btn sm bad', disabled: !!st.busy, onclick: async () => { if (await doCloudSignOut()) { draw(); renderHome(); } } }, 'Se déconnecter')),
+          renderCloudBookList(),
+          renderCloudReport(st.lastReport)),
+        renderMigrationBox(st, draw),
+        h('div', { class: 'hint' }, 'Cache local actif : un fichier déjà téléchargé à la même version n’est jamais retéléchargé afin de préserver votre quota gratuit (~1 Go/jour).'));
     }
   }
   draw();
   if (window.FB_SYNC) unsub = window.FB_SYNC.subscribe(() => draw());
-  m = openModal('Synchro cloud', body, [{ label: 'Fermer', cls: 'pri', value: 1 }], { onclose: () => { unsub && unsub(); } });
+  openModal('Synchro Firebase Storage', body, [{ label: 'Fermer', cls: 'pri', value: 1 }], { onclose: () => { unsub && unsub(); } });
 }
 const EXT_VER = '1.0.8';
 function hasScannerExt() {
@@ -412,9 +591,13 @@ function renderHome() {
         : sp
           ? (`${{ new: 'Pas commencée', doing: 'En cours', done: 'Terminée' }[b.status]} · ${sp.pct}%`)
           : ({ new: 'Pas commencée', doing: 'En cours', done: 'Terminée' }[b.status]);
+      const bSt = window.FB_SYNC ? window.FB_SYNC.getBookStatus(b.id) : null;
+      const syncBadge = h('div', { class: 'sync-badge', 'data-sync-id': String(b.id), style: 'display:none' });
+      applyBookSyncBadgeEl(syncBadge, bSt);
       return h('div', { class: 'tile', onclick: () => openBook(b.id) },
         b.cover ? h('img', { src: b.cover, alt: '' }) : null,
         b.addedAt ? h('div', { class: 'dt' }, monthYear(b.addedAt)) : null,
+        syncBadge,
         h('div', { class: 'more', onclick: e => { e.stopPropagation(); bookMenu(b); } }, ic('more', 18)),
         h('div', { class: 'cap' }, h('div', { class: 't' }, h('b', {}, b.title), h('small', {}, subTxt)), statusIcon(b.status)),
         sp ? h('div', { class: 'pbar' + (b.status === 'done' ? ' done' : '') }, h('i', { style: `width:${sp.pct}%` })) : null);
@@ -440,7 +623,7 @@ function bookMenu(b) {
   const m = openModal(b.title, h('div', {}), [
     { label: 'Renommer', fn: async () => { const i = h('input', { type: 'text', value: b.title }); const r = await openModal('Renommer', i, [{ label: 'Annuler', value: false }, { label: 'OK', value: true, cls: 'pri' }]).promise; if (r && i.value.trim()) { b.title = i.value.trim(); b.updatedAt = b.updatedMs = Date.now(); await dbPut('books', JSON.parse(JSON.stringify(b))); window.FB_SYNC && window.FB_SYNC.pushBookDebounced(b); renderHome(); } } },
     { label: 'Recommencer', fn: async () => { if (await confirmBox('Recommencer ?', 'Surlignages, croix et avancement de cette enquête seront effacés (les indices détectés sont conservés).', 'Recommencer', 'bad')) { resetBook(b); b.updatedAt = b.updatedMs = Date.now(); await dbPut('books', JSON.parse(JSON.stringify(b))); window.FB_SYNC && window.FB_SYNC.pushBookDebounced(b); renderHome(); } } },
-    { label: 'Supprimer', cls: 'bad', fn: async () => { if (await confirmBox('Supprimer ?', 'Le dossier et la progression seront supprimés de cet appareil (et du cloud s’il est connecté).', 'Supprimer', 'bad')) { await dbDel('books', b.id); await dbDel('files', b.id); S.books = S.books.filter(x => x.id !== b.id); window.FB_SYNC && window.FB_SYNC.deleteBook(b.id); renderHome(); } } }]);
+    { label: 'Supprimer', cls: 'bad', fn: async () => { if (await confirmBox('Supprimer ?', 'Le dossier et la progression seront supprimés de cet appareil (pensez à Exporter ensuite si vous souhaitez mettre à jour le cloud).', 'Supprimer', 'bad')) { await dbDel('books', b.id); await dbDel('files', b.id); S.books = S.books.filter(x => x.id !== b.id); renderHome(); } } }]);
 }
 function normNotes(b) {
   if (typeof b.notes === 'string') b.notes = b.notes.trim() ? [{ id: uid(), text: b.notes }] : []; if (!Array.isArray(b.notes)) b.notes = [];
@@ -514,6 +697,17 @@ function dynHasImages(dyn) {
   if (dyn.meta && dyn.meta.avec_images) return true;
   return (dyn.suspects || []).some(s => !!s.img);
 }
+function dynHasRawPages(dyn) {
+  if (!dyn || !Array.isArray(dyn.suspects) || !dyn.suspects.length) return false;
+  const set = new Set();
+  for (const s of dyn.suspects) set.add(s.page_num != null ? s.page_num : 1);
+  return set.size > 1;
+}
+function dynOrderKnown(b, dyn) {
+  if (b && typeof b.orderMatters === 'boolean') return true;
+  if (dyn && dyn.meta && typeof dyn.meta.ordre_compte === 'boolean') return true;
+  return false;
+}
 function dynOrderMatters(b, dyn) {
   if (b && typeof b.orderMatters === 'boolean') return b.orderMatters;
   if (!dyn) return false;
@@ -523,19 +717,51 @@ function dynOrderMatters(b, dyn) {
 }
 async function askDynOrderMatters(b, dyn) {
   if (!b || b.kind !== 'dynamic') return;
-  const guess = dynOrderMatters(null, dyn);
+  const guessOrder = dynOrderMatters(null, dyn);
+  const hasPages = dynHasRawPages(dyn);
+  let wantOrder = guessOrder;
+  let wantPages = b.keepPages !== false;
+
+  if (!hasPages) {
+    const body = h('div', {},
+      h('p', { style: 'margin:0 0 10px' }, 'Dans cette enquête, l’ordre des suspects est-il important (ex. : un indice parle de la ligne, du voisin ou de l’ordre de lecture) ?'),
+      h('div', { class: 'note', style: 'font-size:13px' },
+        h('div', {}, h('b', {}, 'Oui : '), 'quand vous masquez les suspects marqués, chacun garde sa place (laisse des espaces vides).'),
+        h('div', { style: 'margin-top:4px' }, h('b', {}, 'Non : '), 'les suspects restants se rapprochent et se collent sans laisser de trou.')));
+    const ans = await openModal('Ordre des suspects', body, [
+      { label: 'Non, les rapprocher', cls: !guessOrder ? 'pri' : '', value: false },
+      { label: 'Oui, garder l’ordre', cls: guessOrder ? 'pri' : '', value: true }
+    ], { noclose: true }).promise;
+    if (typeof ans === 'boolean') {
+      b.orderMatters = ans;
+      V.setDynOrderMatters && V.setDynOrderMatters(ans);
+      await doSave(true);
+    }
+    return;
+  }
+
+  const ordIn = h('input', { type: 'checkbox', checked: wantOrder, onchange: e => { wantOrder = e.target.checked; } });
+  const pgIn = h('input', { type: 'checkbox', checked: wantPages, onchange: e => { wantPages = e.target.checked; } });
   const body = h('div', {},
-    h('p', { style: 'margin:0 0 10px' }, 'Dans cette enquête, l’ordre des suspects est-il important (ex. : un indice parle de la ligne, du voisin ou de l’ordre de lecture) ?'),
-    h('div', { class: 'note', style: 'font-size:13px' },
-      h('div', {}, h('b', {}, 'Oui : '), 'quand vous masquez les suspects marqués, chacun garde sa place (laisse des espaces vides).'),
-      h('div', { style: 'margin-top:4px' }, h('b', {}, 'Non : '), 'les suspects restants se rapprochent et se collent sans laisser de trou.')));
-  const ans = await openModal('Ordre des suspects', body, [
-    { label: 'Non, les rapprocher', cls: !guess ? 'pri' : '', value: false },
-    { label: 'Oui, garder l’ordre', cls: guess ? 'pri' : '', value: true }
+    h('p', { style: 'margin:0 0 10px' }, 'L’enquête ne précise pas ces règles. Choisissez une fois pour toutes (modifiable dans le Menu ≡) :'),
+    h('div', { class: 'line' },
+      h('div', {}, h('b', {}, 'L’ordre des suspects compte'), h('small', {}, 'Si décoché, les cartes restantes se collent sans trou quand on masque les suspects marqués.')),
+      h('label', { class: 'sw2' }, ordIn, h('i'))),
+    h('div', { class: 'line' },
+      h('div', {}, h('b', {}, 'Séparer par pages'), h('small', {}, 'Garde chaque page distincte (une page entièrement marquée est masquée automatiquement).')),
+      h('label', { class: 'sw2' }, pgIn, h('i'))));
+  const ok = await openModal('Organisation de l’enquête', body, [
+    { label: 'Enregistrer', cls: 'pri', value: true }
   ], { noclose: true }).promise;
-  if (typeof ans === 'boolean') {
-    b.orderMatters = ans;
-    V.setDynOrderMatters && V.setDynOrderMatters(ans);
+  if (ok) {
+    b.orderMatters = !!wantOrder;
+    const prevKeep = b.keepPages !== false;
+    b.keepPages = !!wantPages;
+    if (prevKeep !== b.keepPages && S.cur === b && S.dyn) {
+      await V.loadDynamic(b, S.dyn);
+    } else {
+      V.setDynOrderMatters && V.setDynOrderMatters(b.orderMatters);
+    }
     await doSave(true);
   }
 }
@@ -1009,28 +1235,59 @@ function solveDynBook(bookId, opts = {}) {
         });
       }
       setProgress({ phase: 'Envoi au serveur…' });
-      const resp = await fetch('/api/solve-investigation?async=1', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: chosenModel,
-          titre: b.title || (dyn.meta && dyn.meta.titre) || 'Enquête',
-          reponse_champs: (dyn.meta && dyn.meta.reponse_champs) || suspectSchemaOf(b).fields,
-          indices: indicesPayload,
-          suspects: suspectsPayload,
-          portraits
-        })
+      const payloadStr = JSON.stringify({
+        model: chosenModel,
+        titre: b.title || (dyn.meta && dyn.meta.titre) || 'Enquête',
+        reponse_champs: (dyn.meta && dyn.meta.reponse_champs) || suspectSchemaOf(b).fields,
+        indices: indicesPayload,
+        suspects: suspectsPayload,
+        portraits
       });
+      let resp = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          resp = await fetch('/api/solve-investigation?async=1', {
+            method: 'POST',
+            cache: 'no-store',
+            headers: { 'Content-Type': 'application/json' },
+            body: payloadStr
+          });
+          break;
+        } catch (netErr) {
+          if (attempt === 0) {
+            setProgress({ phase: 'Nouvelle tentative d’envoi…' });
+            await new Promise(r => setTimeout(r, 1500));
+            continue;
+          }
+          throw netErr;
+        }
+      }
       let data = await resp.json().catch(() => null);
       if (resp.ok && data && data.jobId && data.status === 'running') {
         setProgress({ phase: data.phase || 'Analyse en cours…', model: data.model || chosenModel });
         const jobId = encodeURIComponent(data.jobId);
+        let netFails = 0;
         for (let poll = 0; poll < 600; poll++) {
-          await new Promise(r => setTimeout(r, 2000));
-          const sResp = await fetch('/api/solve-status/' + jobId);
+          await new Promise(r => setTimeout(r, netFails ? Math.min(5000, 2000 + netFails * 800) : 2000));
+          let sResp;
+          try {
+            sResp = await fetch('/api/solve-status/' + jobId, { cache: 'no-store' });
+            netFails = 0;
+          } catch (_) {
+            netFails++;
+            if (netFails >= 6) {
+              data = { ok: false, error: 'Connexion interrompue avec le serveur pendant l’analyse. Vérifiez votre réseau et réessayez.' };
+              break;
+            }
+            setProgress({ phase: `Reconnexion au serveur… (${netFails}/6)` });
+            continue;
+          }
           const sData = await sResp.json().catch(() => null);
           if (!sResp.ok) {
-            data = sData || { ok: false, error: 'Erreur serveur pendant l’analyse' };
+            data = sData || { ok: false, error: sResp.status === 404 ? 'Le serveur a redémarré pendant l’analyse. Veuillez relancer.' : 'Erreur serveur pendant l’analyse.' };
+            if (sResp.status === 404) {
+              data.error = 'Le serveur a redémarré pendant l’analyse. Veuillez relancer.';
+            }
             break;
           }
           if (!sData || sData.status === 'running') {
@@ -1067,10 +1324,10 @@ function solveDynBook(bookId, opts = {}) {
       }
       return data.solution;
     } catch (err) {
-      console.error(err);
-      const errMsg = 'Erreur réseau lors de l’analyse.';
+      console.warn('Solve network error:', err);
+      const errMsg = 'Impossible de joindre le serveur pour l’analyse. Vérifiez votre connexion ou réessayez.';
       if (b) b._solError = errMsg;
-      if (!silent) toast(errMsg, 3600);
+      if (!silent) toast(errMsg, 4000);
       return null;
     } finally {
       SOLVING_BOOKS.delete(bookId);
@@ -1189,6 +1446,7 @@ async function openBook(id) {
       buildReader(); await V.loadDynamic(book, dyn); setClue(book.clueIdx || 0, true); setSave('saved'); changed(true);
       $('#toast') && ($('#toast').style.display = 'none');
       if (!S.settings.tutoReader) { await startTuto('reader'); S.settings.tutoReader = true; saveSettings(); }
+      if (!dynOrderKnown(book, dyn)) await askDynOrderMatters(book, dyn);
       const miss = dynMissingAssets(dyn);
       if (miss.length) toast(`${miss.length} image(s) manquante(s) — Menu ≡ > Préparation > Associer des images`, 3600);
       return;
@@ -1606,6 +1864,7 @@ function updateToolUI() {
   const o = $('#opts'); if (!o) return; o.innerHTML = '';
   const t = S.tool, a = S.sel && S.cur.ann.find(x => x.id === S.sel);
   const show = (t === 'cross' && a) || (S.optsOpen && (t === 'cross' || t === 'brush' || t === 'hl' || t === 'erase'));
+  const wasHidden = o.classList.contains('hidden');
   o.classList.toggle('hidden', !show);
   if (show) {
     const ok = h('button', { class: 'ob go', onclick: () => { S.optsOpen = false; S.sel = null; V.redrawAll(); updateToolUI(); } }, ic('check', 16), 'OK');
@@ -1626,7 +1885,9 @@ function updateToolUI() {
       o.append(h('span', {}, 'Opacité'), h('input', { type: 'range', min: 0.2, max: 0.9, step: 0.05, value: S.settings.hlOp, oninput: e => { S.settings.hlOp = parseFloat(e.target.value); V.redrawAll(); }, onchange: () => saveSettings() }), ok);
     }
   }
-  V.layout();
+  if (wasHidden !== !show) {
+    requestAnimationFrame(() => V.layout());
+  }
 }
 function setThick(v, commit) {
   const a = S.sel && S.cur.ann.find(x => x.id === S.sel);
@@ -1651,7 +1912,9 @@ function applySnap(raw) {
     V.goTo(newlyShown != null ? newlyShown : V.curPage);
     pagesUI();
   }
-  V.redrawAll(); updateToolUI(); updateSuspectBadge(); updatePageStrip(); changed();
+  if (S.dyn && V.redrawDynAll) V.redrawDynAll({ isUndo: true });
+  else V.redrawAll();
+  updateToolUI(); updateSuspectBadge(); updatePageStrip(); changed();
 }
 function doUndo() {
   if (!S.undo.length) return toast('Rien à annuler');
@@ -1694,18 +1957,32 @@ function openDrawer() {
         class: ((colLocked ? n === 0 : u.dynCols === n) ? 'on' : ''),
         onclick: () => {
           if (colLocked) return;
-          u.dynCols = n; saveSettings(); applyUI();
+          u.dynCols = n;
           colRow.querySelectorAll('button').forEach((bt, idx) => bt.classList.toggle('on', idx === n));
+          requestAnimationFrame(() => { saveSettings(); applyUI(); });
         }
       }, n === 0 ? 'Auto' : String(n)))));
   const ordVal = dynOrderMatters(b, S.dyn);
+  const rawHasPages = isDyn && S.dyn && dynHasRawPages(S.dyn);
   const hideHlRow = isDyn ? h('div', { class: 'dcol-box dhide-box' },
     h('div', { class: 'line', style: 'padding:0;border:0' },
       h('div', {}, 'Masquer les surlignés / barrés',
         h('small', {}, ordVal ? 'Cache les suspects sans changer l’ordre' : 'Masque les suspects pour rapprocher les restants')),
       h('label', { class: 'sw2' },
         h('input', { type: 'checkbox', checked: !!b.hideHl, onchange: e => { V.setDynHideHl(e.target.checked); } }),
-        h('i')))) : null;
+        h('i'))),
+    h('div', { class: 'line', style: 'padding:8px 0 0;border:0;margin-top:8px;border-top:1px solid #ececec' },
+      h('div', {}, 'L’ordre des suspects compte',
+        h('small', {}, 'Décoché : les cartes se collent sans laisser de trou')),
+      h('label', { class: 'sw2' },
+        h('input', { type: 'checkbox', checked: ordVal, onchange: e => { V.setDynOrderMatters(e.target.checked); doSave(true); } }),
+        h('i'))),
+    rawHasPages ? h('div', { class: 'line', style: 'padding:8px 0 0;border:0;margin-top:8px;border-top:1px solid #ececec' },
+      h('div', {}, 'Séparer par pages',
+        h('small', {}, 'Décoché : une seule liste sur fond bois')),
+      h('label', { class: 'sw2' },
+        h('input', { type: 'checkbox', checked: b.keepPages !== false, onchange: async e => { b.keepPages = e.target.checked; await doSave(true); await V.loadDynamic(b, S.dyn); } }),
+        h('i'))) : null) : null;
   const scrollRow = h('div', { class: 'dcol-box' },
     h('div', { class: 'dcol-lbl' }, 'Défilement des pages'),
     h('div', { class: 'dcol-btns' }, [['v', 'Vertical ↕'], ['h', 'Horizontal ↔']].map(([k, lbl]) =>
@@ -2317,7 +2594,7 @@ const V = (() => {
   let vp, stage, doc, book, dynData = null, dynStageEl = null, dynCardMap = new Map(), pages = [], TW = 0, TH = 0, s = 1, tx = 0, ty = 0, GAP = 8, M = 8, MAXZ = 6;
   let ready = false, laid = false, userMoved = false, snapT = 0;
   let dynNativePaged = false, dynSourceEntries = [], dynSig = '', isRebuildingDyn = false;
-  let ptrs = new Map(), gest = null, raf = 0, vis = 0, hiT = 0, posT = 0, pinchUntil = 0, lastTap = { t: 0, x: 0, y: 0 }, docGen = 0, lastDynSid = null;
+  let ptrs = new Map(), gest = null, raf = 0, vis = 0, hiT = 0, posT = 0, pinchUntil = 0, lastTap = { t: 0, x: 0, y: 0 }, docGen = 0, lastDynSid = null, lastDynRefSid = null;
   const dpr = Math.min(window.devicePixelRatio || 1, 3);
   const api = { curPage: 0 };
   const NS = 'http://www.w3.org/2000/svg';
@@ -2357,7 +2634,7 @@ const V = (() => {
     api.goTo(p, false);
   };
   api.unload = () => {
-    ready = false; laid = false; docGen++; pages = []; dynData = null; dynStageEl = null; dynCardMap.clear(); lastDynSid = null;
+    ready = false; laid = false; docGen++; pages = []; dynData = null; dynStageEl = null; dynCardMap.clear(); lastDynSid = null; lastDynRefSid = null;
     dynNativePaged = false; dynSourceEntries = []; dynSig = '';
     if (stage) stage.innerHTML = ''; doc = null; grayCache.clear();
     const zr = $('#zrst'); if (zr) zr.classList.add('hidden');
@@ -2391,63 +2668,103 @@ const V = (() => {
     return `<g fill="none" stroke="${col}" stroke-width="${strokeW}" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.92">${inner}</g>`;
   }
 
-  function findAnchorCandidates() {
+  function findAnchorCandidates(opts = {}) {
     if (!dynData || !vp || !pages[api.curPage]) return null;
     const pgEl = pages[api.curPage].el;
     if (!pgEl || pgEl.style.display === 'none') return null;
     const vr = vp.getBoundingClientRect();
-    const vis = [];
-    for (const el of pgEl.querySelectorAll('[data-sid]')) {
+    const elements = [...pgEl.querySelectorAll('[data-sid]')].filter(el => {
       const cs = getComputedStyle(el);
-      if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+      return cs.display !== 'none' && cs.visibility !== 'hidden';
+    });
+    if (!elements.length) return null;
+
+    // Group visible suspects into visual rows (sorted top -> bottom, left -> right)
+    const rows = [];
+    elements.forEach(el => {
       const r = el.getBoundingClientRect();
-      if (r.width <= 0 || r.height <= 0) continue;
-      const visW = Math.max(0, Math.min(r.right, vr.right) - Math.max(r.left, vr.left));
-      const visH = Math.max(0, Math.min(r.bottom, vr.bottom) - Math.max(r.top, vr.top));
-      const visRatio = (visW * visH) / Math.max(1, r.width * r.height);
-      vis.push({ el, sid: el.dataset.sid, r, visW, visH, visRatio });
-    }
-    if (!vis.length) return null;
-    const inView = vis.filter(v => v.visW > 12 && v.visH > 24);
-    const mostly = inView.filter(v => v.visRatio >= 0.5 || (v.visH >= Math.min(v.r.height * 0.55, vr.height * 0.5) && v.visW >= v.r.width * 0.55));
-    let pool;
-    if (mostly.length) {
-      pool = [...mostly];
-      const cx = (vr.left + vr.right) / 2;
-      pool.sort((a, b) => {
-        const dy = a.r.top - b.r.top;
-        if (Math.abs(dy) > 18) return dy;
-        if (s > 1.05) {
-          const da = Math.abs((a.r.left + a.r.right) / 2 - cx);
-          const db = Math.abs((b.r.left + b.r.right) / 2 - cx);
-          return da - db;
-        }
-        return a.r.left - b.r.left;
-      });
-      if (lastDynSid) {
-        const idxLast = pool.findIndex(v => v.sid === lastDynSid);
-        if (idxLast > 0) {
-          const [picked] = pool.splice(idxLast, 1);
-          pool.unshift(picked);
-        }
+      if (r.width <= 0 || r.height <= 0) return;
+      const existingRow = rows.find(row => Math.abs(row.top - r.top) < 16);
+      if (existingRow) existingRow.items.push({ el, r });
+      else rows.push({ top: r.top, items: [{ el, r }] });
+    });
+    if (!rows.length) return null;
+    rows.sort((a, b) => a.top - b.top);
+    rows.forEach(row => row.items.sort((a, b) => a.r.left - b.r.left));
+
+    const makeResult = (refEl, extraList = []) => {
+      const r = refEl.getBoundingClientRect();
+      const fallbacks = [];
+      const seen = new Set([refEl]);
+      for (const el of extraList) {
+        if (!el || seen.has(el)) continue;
+        seen.add(el);
+        fallbacks.push({ el, top: el.getBoundingClientRect().top });
       }
-    } else if (inView.length) {
-      pool = [...inView].sort((a, b) => b.visRatio - a.visRatio);
-    } else {
-      pool = vis;
+      return { vr, el: refEl, top: r.top, fallbacks };
+    };
+
+    // On Undo/Redo, keep locking onto the exact same immobile reference card so hidden suspects reappear around it
+    if (opts && opts.isUndo && lastDynRefSid) {
+      const prevRef = elements.find(el => el.dataset.sid === lastDynRefSid);
+      if (prevRef) {
+        return makeResult(prevRef, elements.slice(0, 6));
+      }
     }
-    return { vr, list: pool.map((v, k) => ({ sid: v.sid, el: v.el, dx: v.r.left - vr.left, dy: v.r.top - vr.top, first: k === 0 })) };
+
+    let targetEl = lastDynSid ? elements.find(el => el.dataset.sid === lastDynSid) : null;
+    let targetRowIdx = -1;
+    let targetItemIdx = -1;
+
+    if (targetEl) {
+      rows.forEach((row, rIdx) => {
+        const iIdx = row.items.findIndex(item => item.el === targetEl);
+        if (iIdx !== -1) {
+          targetRowIdx = rIdx;
+          targetItemIdx = iIdx;
+        }
+      });
+    }
+
+    let refEl = null;
+    let extra = [];
+    if (targetRowIdx !== -1) {
+      const row = rows[targetRowIdx];
+      if (targetItemIdx > 0) {
+        // Not the first card of the row -> first suspect of the same row stays strictly immobile
+        refEl = row.items[0].el;
+        extra = [...row.items.map(x => x.el), ...(targetRowIdx > 0 ? rows[targetRowIdx - 1].items.map(x => x.el) : [])];
+      } else if (targetRowIdx > 0) {
+        // First card of the row -> card directly above it stays strictly immobile
+        const prevRow = rows[targetRowIdx - 1];
+        refEl = prevRow.items[0].el;
+        extra = [...prevRow.items.map(x => x.el), ...row.items.slice(1).map(x => x.el)];
+      } else {
+        // First card of the first row -> next card on the same row (or self)
+        refEl = (row.items[1] && row.items[1].el) || row.items[0].el;
+        extra = row.items.map(x => x.el);
+      }
+      lastDynRefSid = refEl ? refEl.dataset.sid : null;
+    } else {
+      // Fallback: pick first card of the row currently closest to viewport top (never off-screen top-left)
+      const visRow = rows.find(row => row.items[0].r.bottom > vr.top + 8) || rows[0];
+      refEl = visRow.items[0].el;
+      extra = visRow.items.map(x => x.el);
+      if (!opts || !opts.isUndo) lastDynRefSid = refEl.dataset.sid;
+    }
+
+    return makeResult(refEl, extra);
   }
   function applyAnchor(anchor) {
-    if (!anchor || !anchor.list.length) return;
-    const targetDy = anchor.list[0].dy;
-    for (const item of anchor.list) {
-      const cs = getComputedStyle(item.el);
+    if (!anchor) return;
+    const candidates = [{ el: anchor.el, top: anchor.top }, ...(anchor.fallbacks || [])];
+    for (const c of candidates) {
+      if (!c.el || !c.el.isConnected) continue;
+      const cs = getComputedStyle(c.el);
       if (cs.display === 'none' || cs.visibility === 'hidden') continue;
-      const nr = item.el.getBoundingClientRect();
+      const nr = c.el.getBoundingClientRect();
       if (nr.width <= 0 || nr.height <= 0) continue;
-      if (item.first && s > 1.02) tx += (anchor.vr.left + item.dx) - nr.left;
-      ty += (anchor.vr.top + (item.first ? item.dy : targetDy)) - nr.top;
+      ty += c.top - nr.top;
       clampT();
       applyT();
       break;
@@ -2523,6 +2840,9 @@ const V = (() => {
     const parchEl = pgEl.querySelector('.dparchment');
     if (!chipsEl || !parchEl) return;
     const freeHide = !!(dynStageEl && dynStageEl.classList.contains('dyn-free') && dynStageEl.classList.contains('hide-hl'));
+    const sig = `n|${Math.round(vp.clientWidth / 4)}|${Math.round(vh / 4)}|${fitWidthOnly ? 1 : 0}|${freeHide ? 1 : 0}|${chipsEl.className}`;
+    if (pgEl.dataset.fitSig === sig) return;
+    pgEl.dataset.fitSig = sig;
     chipsEl.style.removeProperty('--chip-fs');
     chipsEl.style.removeProperty('--chip-gap');
     chipsEl.style.removeProperty('--chip-lh');
@@ -2590,31 +2910,44 @@ const V = (() => {
     if (!dynData || !pgEl || pgEl.style.display === 'none') return;
     const gridEl = pgEl.querySelector('.dgrid');
     if (!gridEl) return;
+    const hz = horiz();
+    const freeHide = !!(dynStageEl && dynStageEl.classList.contains('dyn-free') && dynStageEl.classList.contains('hide-hl'));
+    const sig = `c|${Math.round(vp.clientWidth / 4)}|${Math.round(vh / 4)}|${dynNativePaged ? 1 : 0}|${hz ? 1 : 0}|${freeHide ? 1 : 0}|${gridEl.className}`;
+    if (pgEl.dataset.fitSig === sig) return;
+    pgEl.dataset.fitSig = sig;
     gridEl.style.removeProperty('--card-gap');
     gridEl.style.removeProperty('--card-zoom');
-    if (!dynNativePaged && !horiz()) return;
-    const maxH = vh > 140 ? Math.max(160, vh - 18) : 0;
+    gridEl.style.removeProperty('--dcol');
+    if (!hz || !dynNativePaged) return;
+    const hdrEl = pgEl.querySelector('.dyn-pg-hdr');
+    const hdrH = hdrEl ? (hdrEl.offsetHeight + 6) : 0;
+    const maxH = vh > 120 ? Math.max(110, vh - hdrH - 16) : 0;
     if (!maxH) return;
     pgEl.style.minHeight = '0';
     pgEl.style.height = 'auto';
     pgEl.style.alignSelf = 'flex-start';
     gridEl.style.flex = '0 0 auto';
-    if (gridEl.scrollHeight > maxH) {
+    const curH = () => gridEl.getBoundingClientRect().height || gridEl.scrollHeight || 0;
+    if (curH() > maxH) {
       const locked = hasDynLineBreaks(dynData);
       const pref = locked ? 0 : (normUI().dynCols || 0);
-      if (pref === 0 && dynNativePaged) {
+      if (pref === 0) {
         let curC = parseInt(dynStageEl.style.getPropertyValue('--dcol') || '2', 10) || 2;
-        while (curC < 6 && gridEl.scrollHeight > maxH) {
+        while (curC < 7 && curH() > maxH) {
           curC++;
           gridEl.style.setProperty('--dcol', String(curC));
           gridEl.className = 'dgrid cols-' + curC;
         }
       }
-      if (gridEl.scrollHeight > maxH) {
+      if (curH() > maxH) {
         gridEl.style.setProperty('--card-gap', '4px');
       }
-      if (gridEl.scrollHeight > maxH) {
-        const z = clamp((maxH - 4) / Math.max(1, gridEl.scrollHeight), 0.45, 0.99);
+      // Multi-pass zoom using rendered bounding height so ALL cards fit regardless of column count
+      let z = 1;
+      for (let pass = 0; pass < 3; pass++) {
+        const hNow = curH();
+        if (hNow <= maxH) break;
+        z = clamp(z * ((maxH - 2) / Math.max(1, hNow)), 0.2, 0.99);
         gridEl.style.setProperty('--card-zoom', z.toFixed(3));
       }
     }
@@ -2642,7 +2975,7 @@ const V = (() => {
     mkSvg.setAttribute('class', 'dmark'); mkSvg.setAttribute('viewBox', '0 0 100 100'); mkSvg.setAttribute('preserveAspectRatio', 'none');
     const media = (imgUrl || s.img || hasImgsMeta)
       ? h('div', { class: 'dmedia' },
-          imgUrl ? h('img', { class: 'dphoto', src: imgUrl, alt: s.nom || '', loading: 'lazy' })
+          imgUrl ? h('img', { class: 'dphoto', src: imgUrl, alt: s.nom || '', loading: 'lazy', decoding: 'async' })
             : h('div', { class: 'dnoimg' }, h('span', {}, initialsOf(s.nom))),
           mkSvg)
       : h('div', { class: 'dmedia dmedia-txt' }, mkSvg);
@@ -2708,6 +3041,7 @@ const V = (() => {
       stage.innerHTML = '';
       dynStageEl = h('div', { id: 'dynstage' });
       dynStageEl.classList.toggle('hz', hz);
+      dynStageEl.classList.toggle('is-paged', dynNativePaged);
       dynStageEl.style.setProperty('--pvh', vh + 'px');
       dynStageEl.style.setProperty('--pvw', vw + 'px');
       dynStageEl.style.setProperty('--dcol', String(cols));
@@ -2744,6 +3078,9 @@ const V = (() => {
               dynCardMap.set(sid, { el: chip, s, pIdx, idx, isChip: true });
             });
             if (curLine.children.length) chipsEl.append(curLine);
+            const hasVis = pageSids.some(sid => !markedSids.has(sid));
+            if (hideFree && !hasVis) pgEl.classList.add('is-empty-page');
+            if (dynSourceEntries.length > 1) pgEl.append(h('div', { class: 'dyn-pg-hdr' }, `Page ${pLabel}`));
             pgEl.append(h('div', { class: 'dparchment' }, chipsEl));
           } else {
             const gridEl = h('div', { class: 'dgrid cols-' + cols });
@@ -2754,6 +3091,9 @@ const V = (() => {
               gridEl.append(card);
               dynCardMap.set(sid, { el: card, s, pIdx, idx, isChip: false });
             });
+            const hasVis = pageSids.some(sid => !markedSids.has(sid));
+            if (hideFree && !hasVis) pgEl.classList.add('is-empty-page');
+            if (dynSourceEntries.length > 1) pgEl.append(h('div', { class: 'dyn-pg-hdr' }, `Page ${pLabel}`));
             pgEl.append(gridEl);
           }
           dynStageEl.append(pgEl);
@@ -2870,6 +3210,9 @@ const V = (() => {
                 });
               }
             });
+            const hasVis = pageSids.some(sid => !markedSids.has(sid));
+            if (hideFree && !hasVis) pgEl.classList.add('is-empty-page');
+            if (pageGroups.length > 1) pgEl.append(h('div', { class: 'dyn-pg-hdr' }, `Page ${pIdx + 1} / ${pageGroups.length}`));
             pgEl.append(h('div', { class: 'dparchment' }, chipsEl));
             dynStageEl.append(pgEl);
             pages.push({ el: pgEl, pageNum: pIdx + 1, sids: pageSids, hidden: false, top: 0, left: 0, w: 1, h: 1 });
@@ -2926,6 +3269,9 @@ const V = (() => {
                 dynCardMap.set(it.sid, { el: it.card, s: it.s, pIdx, idx: it.idx, isChip: false });
               });
             });
+            const hasVis = pageSids.some(sid => !markedSids.has(sid));
+            if (hideFree && !hasVis) pgEl.classList.add('is-empty-page');
+            if (pageRowGroups.length > 1) pgEl.append(h('div', { class: 'dyn-pg-hdr' }, `Page ${pIdx + 1} / ${pageRowGroups.length}`));
             pgEl.append(gridEl);
             dynStageEl.append(pgEl);
             pages.push({ el: pgEl, pageNum: pIdx + 1, sids: pageSids, hidden: false, top: 0, left: 0, w: 1, h: 1 });
@@ -3004,6 +3350,7 @@ const V = (() => {
     const vw = vp.clientWidth || window.innerWidth || 375;
     const { locked, pref, cols } = dynColsValue(vw);
     dynStageEl.style.setProperty('--dcol', String(cols));
+    dynStageEl.querySelectorAll('.dyn-page').forEach(p => { delete p.dataset.fitSig; });
     dynStageEl.querySelectorAll('.dgrid').forEach(g => {
       g.style.removeProperty('--dcol');
       g.style.removeProperty('--card-gap');
@@ -3013,15 +3360,15 @@ const V = (() => {
     dynStageEl.querySelectorAll('.dchips').forEach(c => {
       c.className = 'dchips' + (locked ? ' fit-lines' : (pref > 0 ? ' forced cols-' + cols : ''));
     });
-    if (relayout && ready) doLayout();
+    if (relayout && ready) requestAnimationFrame(() => doLayout());
   };
 
-  api.redrawDynAll = () => {
+  api.redrawDynAll = (opts = {}) => {
     if (!dynData || !book) return;
     const prevCurHidden = !!(pages[api.curPage] && pages[api.curPage].hidden);
     const prevHiddenArr = pages.map(p => p.hidden);
     const freeHidden = ready && !!book.hideHl && !dynOrderMatters(book, dynData);
-    const anchor = freeHidden ? findAnchorCandidates() : null;
+    const anchor = freeHidden ? findAnchorCandidates(opts) : null;
     paintDynMarks();
     syncDynStageMode();
     api.refreshHidden(false);
@@ -3032,7 +3379,7 @@ const V = (() => {
     syncDynAllDoneBox();
     if (hiddenChanged || freeHidden) {
       const completedPageNum = api.curPage + 1;
-      doLayout();
+      doLayout(false, !!(freeHidden && anchor));
       const allHidden = pages.length > 0 && pages.every(p => p.hidden);
       if (curJustHidden && !allHidden) {
         const nxt = visIdx(api.curPage);
@@ -3054,9 +3401,10 @@ const V = (() => {
   api.loadDynamic = async (b, dyn) => {
     ready = false; laid = false; docGen++; doc = null; dynData = dyn; book = b; pages = []; dynCardMap.clear();
     stage.innerHTML = ''; grayCache.clear(); api.curPage = 0;
+    const keepPages = b.keepPages !== false;
     const byPage = new Map();
     (dyn.suspects || []).forEach((s, idx) => {
-      const pKey = s.page_num != null ? s.page_num : 1;
+      const pKey = (keepPages && s.page_num != null) ? s.page_num : 1;
       if (!byPage.has(pKey)) byPage.set(pKey, []);
       byPage.get(pKey).push({ s, idx });
     });
@@ -3095,7 +3443,7 @@ const V = (() => {
   };
 
   api.layout = () => { if (ready) doLayout(); };
-  function doLayout(fromRebuild = false) {
+  function doLayout(fromRebuild = false, skipAnchor = false) {
     if ((!doc && !dynData) || !vp) return; const vw = vp.clientWidth, vh = vp.clientHeight; if (!vw || !vh) return;
     const hz = horiz();
     if (dynData && !dynNativePaged && !fromRebuild) {
@@ -3107,9 +3455,10 @@ const V = (() => {
         return;
       }
     }
-    let anchor = null; if (laid && pages.length) { const ref = refLine(), i = pageAt(ref), pp = pages[i]; if (pp && (hz ? pp.w : pp.h) > 0) anchor = { i, f: clamp((ref - (hz ? pp.left : pp.top)) / (hz ? pp.w : pp.h), 0, 1) }; }
+    let anchor = null; if (!skipAnchor && laid && pages.length) { const ref = refLine(), i = pageAt(ref), pp = pages[i]; if (pp && (hz ? pp.w : pp.h) > 0) anchor = { i, f: clamp((ref - (hz ? pp.left : pp.top)) / (hz ? pp.w : pp.h), 0, 1) }; }
     if (dynData && dynStageEl) {
       dynStageEl.classList.toggle('hz', hz);
+      dynStageEl.classList.toggle('is-paged', dynNativePaged);
       dynStageEl.classList.toggle('dyn-cont', !dynNativePaged && !hz);
       dynStageEl.style.setProperty('--pvh', vh + 'px');
       dynStageEl.style.setProperty('--pvw', vw + 'px');
@@ -3117,7 +3466,7 @@ const V = (() => {
       pages.forEach(p => {
         p.el.style.display = p.hidden ? 'none' : '';
         if (!p.hidden && hz) {
-          const pw = p.el.classList.contains('is-names') ? Math.min(560, Math.max(240, vw - 20)) : Math.max(240, vw - 20);
+          const pw = p.el.classList.contains('is-names') ? Math.min(560, Math.max(240, vw - 16)) : Math.max(240, vw - 16);
           p.el.style.width = pw + 'px';
         } else {
           p.el.style.width = '';
@@ -3138,7 +3487,7 @@ const V = (() => {
       TH = hz ? vh : Math.max(vh, dynStageEl.scrollHeight || vh);
       stage.style.width = TW + 'px'; stage.style.height = TH + 'px';
       api.curPage = visIdx(clamp(api.curPage, 0, pages.length - 1));
-      if (anchor) { const pp = pages[anchor.i]; if (pp && !pp.hidden) { if (hz) tx = vp.clientWidth * 0.5 - (pp.left + anchor.f * pp.w) * s; else if (s > 1.02) ty = vp.clientHeight * 0.3 - (pp.top + anchor.f * pp.h) * s; else if (dynNativePaged) ty = -Math.max(0, pp.top - 8); } }
+      if (!skipAnchor && anchor) { const pp = pages[anchor.i]; if (pp && !pp.hidden) { if (hz) tx = vp.clientWidth * 0.5 - (pp.left + anchor.f * pp.w) * s; else if (s > 1.02) ty = vp.clientHeight * 0.3 - (pp.top + anchor.f * pp.h) * s; else if (dynNativePaged) ty = -Math.max(0, pp.top - 8); } }
       if (hz && s <= 1.02) ty = 0;
       laid = true; clampT(); applyT(); return;
     }
@@ -3431,7 +3780,7 @@ const V = (() => {
     switch (gest.type) {
       case 'dyn': {
         if (gest.moved) {
-          lastDynSid = null;
+          lastDynSid = null; lastDynRefSid = null;
           const now = performance.now(), dt = Math.max(1, now - gest.lt);
           const dx = q.x - gest.lx, dy = lockV ? 0 : (q.y - gest.ly);
           tx += dx;
@@ -3921,18 +4270,30 @@ function openSettings() {
         h('div', { style: 'padding:8px 0 4px' }, h('div', {}, 'Phrase sous le titre', h('small', { style: 'display:block' }, 'Laissez vide pour ne rien afficher')), h('input', { type: 'text', value: st.welcome.sub, maxlength: 90, style: inpStyle, oninput: e => { st.welcome.sub = e.target.value; saveSettings(); updPrev(); } })),
         prev,
         h('div', { class: 'line' }, h('div', {}, 'Remettre le message par défaut'), h('button', { class: 'btn sm', onclick: () => { st.welcome = { ...DEF.welcome }; saveSettings(); render(); renderHome(); } }, 'Réinitialiser'))),
-      h('div', { class: 'sec' }, h('h3', {}, 'Sauvegarde & synchro cloud'),
+      h('div', { class: 'sec' }, h('h3', {}, 'Sauvegarde & synchro Cloud (Firebase Storage)'),
         (() => {
           const cst = cloudState();
+          const cMeta = [];
+          if (cst.lastExportAt) cMeta.push('Envoi : ' + fmtCloudDate(cst.lastExportAt));
+          if (cst.lastImportAt) cMeta.push('Réception : ' + fmtCloudDate(cst.lastImportAt));
           return h('div', { class: 'cloud-box' },
             h('div', { class: 'cb-row' },
               h('div', {},
-                h('div', { class: 'cb-email' }, cst.signedIn ? (cst.email || cst.name) : 'Compte Google non connecté'),
-                h('div', { class: 'cb-st' }, cst.signedIn ? (cst.label || 'Synchro multi-appareils active (HTML, JSON, PDF)') : 'Connectez votre compte Google pour synchroniser vos enquêtes et progrès entre appareils.')),
-              !cst.signedIn ? h('button', { class: 'btn sm pri', onclick: async () => { if (window.FB_SYNC && await window.FB_SYNC.signIn()) render(); } }, 'Connexion Google') : null),
+                h('div', { class: 'cb-email' }, cst.signedIn ? (cst.email || cst.name) : 'Non connecté'),
+                h('div', { class: 'cb-st' }, cst.signedIn ? (cst.status === 'offline' ? 'Hors-ligne — synchronisation en attente du réseau.' : (cst.busy ? (cst.label || 'Transfert en cours…') : (cMeta.length ? cMeta.join(' · ') : 'Synchro quasi temps réel active (Firebase Storage + métadonnées Firestore)'))) : 'Connectez votre compte Google pour synchroniser vos enquêtes sans reconnexion à chaque ouverture.'),
+                cst.signedIn && cst.status === 'error' && cst.lastError ? h('div', { class: 'cb-st', style: 'margin-top:4px;color:#ffb3b6;word-break:break-word' }, cst.lastError) : null)),
+            !cst.signedIn ? h('div', { style: 'margin-top:10px' },
+              googleDriveBtn('Se connecter avec Google', async () => { if (window.FB_SYNC && await window.FB_SYNC.signIn()) render(); })) : null,
+            cst.signedIn ? h('div', { class: 'line', style: 'padding:8px 0 4px;margin-top:6px;border-top:1px solid rgba(255,255,255,.08);border-bottom:0' },
+              h('div', { style: 'font-size:12.5px' }, 'Conserver les images originales', h('small', { style: 'display:block' }, 'Sans compression (par défaut : max 1600 px, WebP/JPEG q=0,8)')),
+              h('label', { class: 'sw2' },
+                h('input', { type: 'checkbox', checked: !!st.keepOriginalImages, onchange: e => { st.keepOriginalImages = e.target.checked; saveSettings(); } }),
+                h('i'))) : null,
             cst.signedIn ? h('div', { class: 'cb-acts' },
-              h('button', { class: 'btn sm pri', onclick: async () => { if (window.FB_SYNC) { await window.FB_SYNC.syncNow(); render(); } } }, 'Synchroniser'),
-              h('button', { class: 'btn sm bad', onclick: async () => { if (window.FB_SYNC) { await window.FB_SYNC.signOut(); render(); renderHome(); } } }, 'Déconnecter')) : null);
+              h('button', { class: 'btn sm pri', disabled: !!cst.busy, onclick: async () => { await doCloudExport(); render(); } }, 'Tout synchroniser'),
+              h('button', { class: 'btn sm', onclick: () => openCloudSyncModal() }, 'Détails & migration'),
+              h('button', { class: 'btn sm bad', disabled: !!cst.busy, onclick: async () => { if (await doCloudSignOut()) { render(); renderHome(); } } }, 'Se déconnecter')) : null,
+            cst.signedIn ? renderCloudReport(cst.lastReport) : null);
         })(),
         toggle('Enregistrement automatique', 'Après chaque modification, dans la mémoire de l’appareil', st.autosave, v => { st.autosave = v; saveSettings(); if (!v) toast('Attention : pensez à enregistrer à la main (icône en bas à gauche)', 3500); else if (S.cur) changed(); render(); }),
         !st.autosave ? h('div', { class: 'warn' }, 'Enregistrement automatique désactivé : vous devez toucher l’icône d’enregistrement du lecteur pour sauvegarder votre progression.') : null,
@@ -3997,7 +4358,7 @@ function drawShape(done) {
 }
 
 /* ---------------------------------------------------------------- export / import */
-function bookState(b) { const { id, title, status, culprit, culpritId, officialUrl, notes, pinNote, disabled, linkDone, clues, clueIdx, cluePage, clueRect, ann, crossSize, crossTh, pos, attempts, cardGrid, cardAsked, suspectTotal, suspectSchema, suspectSetupDone, draftAttempt, hideHl, orderMatters } = b; return { id, title, status, culprit, culpritId, officialUrl, notes, pinNote, disabled, linkDone, clues, clueIdx, cluePage, clueRect, ann, crossSize, crossTh, pos, attempts, cardGrid, cardAsked, suspectTotal, suspectSchema, suspectSetupDone, draftAttempt, hideHl: !!hideHl, orderMatters: typeof orderMatters === 'boolean' ? orderMatters : null }; }
+function bookState(b) { const { id, title, status, culprit, culpritId, officialUrl, notes, pinNote, disabled, linkDone, clues, clueIdx, cluePage, clueRect, ann, crossSize, crossTh, pos, attempts, cardGrid, cardAsked, suspectTotal, suspectSchema, suspectSetupDone, draftAttempt, hideHl, orderMatters, keepPages } = b; return { id, title, status, culprit, culpritId, officialUrl, notes, pinNote, disabled, linkDone, clues, clueIdx, cluePage, clueRect, ann, crossSize, crossTh, pos, attempts, cardGrid, cardAsked, suspectTotal, suspectSchema, suspectSetupDone, draftAttempt, hideHl: !!hideHl, orderMatters: typeof orderMatters === 'boolean' ? orderMatters : null, keepPages: typeof keepPages === 'boolean' ? keepPages : null }; }
 const hasDirPicker = () => 'showDirectoryPicker' in window;
 async function getDirHandle(ask) {
   if (!hasDirPicker()) return null;
@@ -4372,7 +4733,7 @@ function initNav() {
   navSync();
 }
 
-const APP_VER = '32';
+const APP_VER = '36';
 const NEWS = [
   [17, '🔁', 'Les flèches d’indices font la boucle : après le dernier indice, on revient au premier (et inversement). Les indices validés restent sautés.'],
   [17, '🎛️', 'Un interrupteur pour chaque outil (surligner, couleur, barrer, pinceau, gomme, annuler, enregistrer, page, notes, masquer des pages) dans Menu ≡ > « Personnaliser l’interface ». L’interface se réorganise toute seule.'],
@@ -4486,14 +4847,22 @@ function startTuto(kind) {
   setInterval(() => { if (document.visibilityState === 'visible' && !document.querySelector('.modal')) annTick(); }, 30000);
   window.__S = S; window.__V = V;
   window.__APP_HELPERS = {
-    dbGet, dbPut, dbDel,
+    dbGet, dbPut, dbDel, dbAll, dbAllKeys,
     getBooks: () => S.books,
     getCur: () => S.cur,
+    getDyn: () => S.dyn,
     getSettings: () => S.settings,
     dynAssetUrl,
     toast,
+    goHome,
+    reopenCurrentBook: id => openBook(id),
     refreshUI: () => { if (!S.cur) renderHome(); else { updateSuspectBadge(); updatePageStrip(); } },
     updateCloudBtn: () => { const b = $('#cloudbtn'); if (b) applyCloudBtnUi(b); },
+    refreshBookSyncBadge: (id, st) => {
+      document.querySelectorAll('.sync-badge[data-sync-id]').forEach(el => {
+        if (el.getAttribute('data-sync-id') === String(id)) applyBookSyncBadgeEl(el, st);
+      });
+    },
     onCurrentBookUpdated: () => {
       if (!S.cur) return;
       setClue(S.cur.clueIdx || 0, true);

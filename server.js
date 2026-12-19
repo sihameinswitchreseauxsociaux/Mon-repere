@@ -125,6 +125,25 @@ app.get('/api/extension.zip', (_req, res) => {
   res.send(zip);
 });
 
+app.get('/api/convertir_enquete.py', (_req, res) => {
+  const filePath = path.join(__dirname, 'convertisseur', 'convertir_enquete.py');
+  if (!fs.existsSync(filePath)) return res.status(404).end();
+  res.setHeader('Content-Type', 'text/x-python; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="convertir_enquete.py"');
+  res.setHeader('Cache-Control', 'no-store');
+  res.sendFile(filePath);
+});
+
+app.get('/api/convertir_enquete.zip', (_req, res) => {
+  const convDir = path.join(__dirname, 'convertisseur');
+  if (!fs.existsSync(convDir)) return res.status(404).end();
+  const zip = buildZipBuffer(convDir, 'convertisseur_enquete');
+  res.setHeader('Content-Type', 'application/zip');
+  res.setHeader('Content-Disposition', 'attachment; filename="convertir_enquete.zip"');
+  res.setHeader('Cache-Control', 'no-store');
+  res.send(zip);
+});
+
 const foldStr = s => String(s || '')
   .normalize('NFD')
   .replace(/[\u0300-\u036f]/g, '')
@@ -807,6 +826,7 @@ function pruneSolveJobs() {
 }
 
 app.get('/api/solve-status/:jobId', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   pruneSolveJobs();
   const job = SOLVE_JOBS.get(req.params.jobId);
   if (!job) {
@@ -886,6 +906,7 @@ app.use((req, res, next) => {
     req.path === '/firestore.rules.test.ts' ||
     req.path === '/eslint.config.js' ||
     req.path.startsWith('/chrome-extension') ||
+    req.path.startsWith('/convertisseur') ||
     req.path.startsWith('/node_modules')
   ) {
     return res.status(404).end();

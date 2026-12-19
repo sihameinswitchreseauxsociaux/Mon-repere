@@ -151,6 +151,81 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "bookId", "fileHash", "idx", "bin", "createdAt", "updatedAt"]
+    },
+    "EnqueteMetadata": {
+      "title": "EnqueteMetadata",
+      "description": "Lightweight Firestore metadata pointer for an investigation stored in Firebase Storage (no investigation content in Firestore).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "nom": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["pdf", "dynamic"],
+          "maxLength": 20
+        },
+        "tailleOctets": {
+          "type": "number",
+          "description": "Total size in bytes of lightweight state + heavy assets."
+        },
+        "version": {
+          "type": "number",
+          "description": "Integer incremented on each modification."
+        },
+        "deviceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "cheminStorage": {
+          "type": "string",
+          "description": "Firebase Storage path of the lightweight JSON state file.",
+          "maxLength": 512
+        },
+        "stateHash": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "stateUpdatedMs": {
+          "type": "number",
+          "description": "Client modification timestamp in milliseconds for conflict detection."
+        },
+        "pieces": {
+          "type": "array",
+          "description": "Manifest of heavy files (PDF or extracted compressed images) stored separately in Firebase Storage."
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "id",
+        "nom",
+        "kind",
+        "tailleOctets",
+        "version",
+        "deviceId",
+        "cheminStorage",
+        "stateUpdatedMs",
+        "pieces",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -158,13 +233,17 @@
       "schema": "UserProfile",
       "description": "Private synced settings profile belonging exclusively to userId."
     },
+    "/users/{userId}/enquetes/{enqueteId}": {
+      "schema": "EnqueteMetadata",
+      "description": "Metadata-only index pointing to lightweight JSON state and heavy assets in Firebase Storage."
+    },
     "/users/{userId}/books/{bookId}": {
       "schema": "BookRecord",
-      "description": "Investigation metadata, clues, progress, annotations, and source file manifest owned by userId."
+      "description": "Legacy investigation records kept readable for one-click migration to Firebase Storage."
     },
     "/users/{userId}/books/{bookId}/chunks/{chunkId}": {
       "schema": "FileChunk",
-      "description": "Sub-1MB compressed binary chunks storing multi-MB HTML, JSON+images, or PDF files for bookId."
+      "description": "Legacy sub-1MB binary chunks kept readable for one-click migration to Firebase Storage."
     }
   }
 }

@@ -1,0 +1,49 @@
+name: Déployer sur GitHub Pages
+
+on:
+  push:
+    branches: ["main", "master"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Récupérer le dépôt
+        uses: actions/checkout@v4
+
+      - name: Préparer les fichiers statiques de la PWA
+        run: |
+          rm -rf _site
+          mkdir -p _site
+          for f in index.html style.css app.js fb-sync.js sw.js manifest.json \
+                   firebase-applet-config.json annonce.json favicon.ico \
+                   ico180.png ico192.png ico512.png icomask.png \
+                   pdf.min.js pdf.worker.min.js jsQR.js jspdf.umd.min.js; do
+            if [ -f "$f" ]; then cp "$f" _site/; fi
+          done
+          touch _site/.nojekyll
+
+      - name: Configurer GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Envoyer l'artefact Pages
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: Déployer sur GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
