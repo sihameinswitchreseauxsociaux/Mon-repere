@@ -1,6 +1,6 @@
 {
- "name": "Enquêtes – carnet d'indices",
- "short_name": "Enquêtes",
+ "name": "Mon repère – carnet d'indices",
+ "short_name": "Mon repère",
  "start_url": "./index.html",
  "scope": "./",
  "display": "standalone",

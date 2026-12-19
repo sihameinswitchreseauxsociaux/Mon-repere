@@ -106,7 +106,7 @@ const confirmBox = (title, text, yes = 'Confirmer', cls = 'pri') => ask(title, t
 /* ---------------------------------------------------------------- IndexedDB */
 function openDB() {
   return new Promise((res, rej) => {
-    const r = indexedDB.open('enquetes', 1);
+    const r = indexedDB.open('mon-repere-db', 1);
     r.onupgradeneeded = () => { const d = r.result; d.createObjectStore('books', { keyPath: 'id' }); d.createObjectStore('files'); d.createObjectStore('kv'); d.createObjectStore('pending'); };
     r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
   });
@@ -4554,7 +4554,7 @@ function openUiPanel() {
 }
 
 /* ---------------------------------------------------------------- boîte de sécurité (copies automatiques) */
-const boxDB = () => new Promise((res, rej) => { const r = indexedDB.open('enquetes-box', 1); r.onupgradeneeded = () => r.result.createObjectStore('snaps', { keyPath: 'at' }); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+const boxDB = () => new Promise((res, rej) => { const r = indexedDB.open('mon-repere-box', 1); r.onupgradeneeded = () => r.result.createObjectStore('snaps', { keyPath: 'at' }); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
 const boxTx = (mode, fn) => boxDB().then(d => new Promise((res, rej) => { const t = d.transaction('snaps', mode), rq = fn(t.objectStore('snaps')); t.oncomplete = () => { d.close(); res(rq && rq.result); }; t.onerror = t.onabort = () => { d.close(); rej(t.error); }; }));
 const boxList = async () => ((await boxTx('readonly', st => st.getAll())) || []).sort((x, y) => y.at - x.at);
 async function boxSnapshot(reason) {
@@ -4607,7 +4607,7 @@ function registerSW() {
 }
 
 async function swVersion() {
-  try { const r = await fetch('sw.js?t=' + Date.now(), { cache: 'no-store' }); const m = (await r.text()).match(/enquetes-v(\d+)/); return m ? +m[1] : null; } catch (e) { return null; }
+  try { const r = await fetch('sw.js?t=' + Date.now(), { cache: 'no-store' }); const m = (await r.text()).match(/(?:mon-repere|enquetes)-v(\d+)/); return m ? +m[1] : null; } catch (e) { return null; }
 }
 async function checkUpdateNow() {
   if (!navigator.onLine) { toast('Pas de connexion internet', 2500); return; }
