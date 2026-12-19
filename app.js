@@ -328,12 +328,16 @@ function applyCloudBtnUi(btn) {
   if (!btn) return;
   const st = cloudState();
   btn.className = st.signedIn
-    ? (st.status === 'syncing' ? 'syncing' : (st.status === 'error' || st.status === 'offline' ? 'err' : 'on'))
+    ? (st.status === 'syncing' ? 'syncing' : (st.status === 'error' || st.status === 'offline' ? 'err' : (st.needsDriveAuth ? '' : 'on')))
     : '';
   btn.innerHTML = '';
   const txt = st.signedIn
-    ? (st.status === 'syncing' ? (st.label || 'Synchro…') : (st.status === 'offline' ? 'Hors-ligne' : (st.status === 'error' ? (st.label || 'Erreur Cloud') : (st.pendingCount ? `${st.pendingCount} en attente` : 'Cloud à jour'))))
-    : 'Synchro Cloud';
+    ? (st.status === 'syncing' ? (st.label || 'Synchro…')
+      : (st.status === 'offline' ? 'Hors-ligne'
+        : (st.needsDriveAuth ? 'Connecter Drive'
+          : (st.status === 'error' ? (st.label || 'Erreur Drive')
+            : (st.pendingCount ? `${st.pendingCount} en attente` : 'Drive connecté')))))
+    : 'Synchro Drive';
   btn.append(ic('cloud', 15), h('span', {}, txt));
 }
 async function doCloudExport() {
@@ -344,24 +348,19 @@ async function doCloudImport() {
   if (!window.FB_SYNC) return false;
   return await window.FB_SYNC.importFromCloud();
 }
+async function doDriveConnect() {
+  if (!window.FB_SYNC || !window.FB_SYNC.connectDrive) return false;
+  return await window.FB_SYNC.connectDrive();
+}
+async function doDriveDisconnect() {
+  if (!window.FB_SYNC || !window.FB_SYNC.disconnectDrive) return false;
+  if (!await confirmBox('Déconnecter Google Drive ?', 'L’accès automatique sera révoqué sur tous vos appareils. Vous pourrez le reconnecter en un clic. Vos fichiers restent dans votre Drive.', 'Déconnecter', 'bad')) return false;
+  return await window.FB_SYNC.disconnectDrive();
+}
 async function doCloudSignOut() {
   if (!window.FB_SYNC) return false;
   if (!await confirmBox('Se déconnecter ?', 'Vos enquêtes déjà présentes restent sur cet appareil.', 'Se déconnecter', 'bad')) return false;
   return await window.FB_SYNC.signOut();
-}
-async function doDeleteVerifiedLegacy() {
-  if (!window.FB_SYNC) return false;
-  const st = cloudState();
-  const verified = (st.migration?.legacyBooks || []).filter(b => b.verified && !b.deleted);
-  if (!verified.length) return false;
-  const names = verified.map(b => `« ${b.title} »`).join(', ');
-  if (!await confirmBox(
-    'Supprimer les anciens chunks Firestore ?',
-    `Les enquêtes suivantes ont été migrées ET vérifiées dans Firebase Storage : ${names}. Voulez-vous supprimer définitivement leurs anciens chunks Firestore ?`,
-    'Supprimer définitivement',
-    'bad'
-  )) return false;
-  return await window.FB_SYNC.deleteVerifiedLegacyChunks();
 }
 function renderCloudReport(report) {
   if (!report || !Array.isArray(report.items) || !report.items.length) return null;
@@ -381,7 +380,7 @@ function renderCloudBookList() {
   for (const b of S.books) {
     const st = window.FB_SYNC.getBookStatus(b.id);
     const info = formatSyncBadgeInfo(st) || { cls: 'off', txt: 'en attente' };
-    const showBar = st.status === 'uploading' || st.status === 'downloading' || st.status === 'paused';
+    const showBar = st.status === 'uploading' || st.status === 'downloading';
     rows.push(
       h('div', { class: 'sync-row' },
         h('div', { class: 'sync-row-top' },
@@ -389,48 +388,12 @@ function renderCloudBookList() {
           h('span', { class: 'sync-badge ' + info.cls }, info.txt)),
         showBar ? h('div', { class: 'sync-prog' }, h('i', { style: `width:${st.progress || 0}%` })) : null,
         st.error ? h('div', { class: 'sync-row-err' }, st.error) : null,
-        (st.canCancel || st.canRetry || st.status === 'paused') ? h('div', { class: 'sync-row-acts' },
-          st.status === 'uploading' ? h('button', { class: 'btn sm', onclick: () => window.FB_SYNC.pauseTransfer(b.id) }, 'Pause') : null,
-          st.status === 'paused' ? h('button', { class: 'btn sm pri', onclick: () => window.FB_SYNC.resumeTransfer(b.id) }, 'Reprendre') : null,
+        (st.canCancel || st.canRetry) ? h('div', { class: 'sync-row-acts' },
           st.canCancel ? h('button', { class: 'btn sm bad', onclick: () => window.FB_SYNC.cancelTransfer(b.id) }, 'Annuler') : null,
           st.canRetry ? h('button', { class: 'btn sm pri', onclick: () => window.FB_SYNC.retryTransfer(b.id) }, 'Réessayer') : null) : null)
     );
   }
   return h('div', { class: 'sync-list' }, ...rows);
-}
-function renderMigrationBox(st, redraw) {
-  const mig = st.migration || {};
-  const books = (mig.legacyBooks || []).filter(b => !b.deleted);
-  const verifiedCount = books.filter(b => b.verified).length;
-  const remainingCount = books.filter(b => !b.verified).length;
-  return h('div', { class: 'cloud-box', style: 'margin-top:8px' },
-    h('div', { class: 'cb-email', style: 'font-size:12.5px' }, 'Migration des anciens chunks Firestore'),
-    h('div', { class: 'cb-st', style: 'margin-top:2px' },
-      mig.checking ? 'Recherche des anciens chunks…'
-        : books.length ? `${books.length} ancienne(s) enquête(s) détectée(s) (${verifiedCount} vérifiée(s)).`
-          : 'Aucun ancien chunk Firestore détecté.'),
-    mig.lastError ? h('div', { class: 'sync-row-err', style: 'margin-top:4px' }, mig.lastError) : null,
-    books.length ? h('div', { class: 'sync-list', style: 'margin-top:6px' },
-      ...books.map(it => {
-        const lbl = it.status === 'verified' ? 'vérifiée ✓'
-          : it.status === 'uploading' ? `envoi ${it.progress || 0} %`
-            : it.status === 'verifying' ? 'vérification…'
-              : it.status === 'reading' ? 'lecture chunks…'
-                : it.status === 'error' ? 'erreur'
-                  : 'à migrer';
-        const cls = it.status === 'verified' ? 'ok' : it.status === 'error' ? 'err' : (it.status === 'uploading' || it.status === 'reading' || it.status === 'verifying') ? 'up' : 'wait';
-        return h('div', { class: 'sync-row' },
-          h('div', { class: 'sync-row-top' },
-            h('span', { class: 'sync-row-name' }, it.title),
-            h('span', { class: 'sync-badge ' + cls }, lbl)),
-          (it.status === 'reading' || it.status === 'uploading' || it.status === 'verifying')
-            ? h('div', { class: 'sync-prog' }, h('i', { style: `width:${it.progress || 0}%` })) : null,
-          it.error ? h('div', { class: 'sync-row-err' }, it.error) : null);
-      })) : null,
-    h('div', { class: 'cb-acts' },
-      h('button', { class: 'btn sm', disabled: !!mig.running || !!mig.checking, onclick: async () => { await window.FB_SYNC.scanLegacyChunks(); redraw(); } }, 'Rechercher'),
-      remainingCount > 0 ? h('button', { class: 'btn sm pri', disabled: !!mig.running, onclick: async () => { await window.FB_SYNC.migrateLegacyChunks(); redraw(); } }, mig.running ? 'Migration…' : 'Migrer mes enquêtes') : null,
-      verifiedCount > 0 ? h('button', { class: 'btn sm bad', disabled: !!mig.running, onclick: async () => { await doDeleteVerifiedLegacy(); redraw(); } }, 'Supprimer les anciens chunks') : null));
 }
 function openCloudSyncModal() {
   const body = h('div', {});
@@ -440,8 +403,8 @@ function openCloudSyncModal() {
     const st = cloudState();
     if (!st.signedIn) {
       put(body,
-        h('p', { style: 'margin:0 0 10px' }, 'Connectez votre compte Google (Firebase Auth) pour synchroniser vos enquêtes en quasi temps réel via Firebase Storage, sans reconnexion à chaque ouverture.'),
-        h('div', { class: 'note', style: 'font-size:13px' }, 'Les fichiers lourds (PDF, images compressées) sont envoyés une seule fois dans Firebase Storage et mis en cache localement ; Firestore ne stocke que les métadonnées légères.'),
+        h('p', { style: 'margin:0 0 10px' }, 'Connectez votre compte Google pour synchroniser vos enquêtes en quasi temps réel via votre Google Drive, sans reconnexion à chaque ouverture.'),
+        h('div', { class: 'note', style: 'font-size:13px' }, 'Les fichiers lourds (PDF, images compressées) sont enregistrés dans votre dossier « Enquêtes – Sauvegarde » sur Google Drive et mis en cache sur cet appareil. Firestore ne conserve que les métadonnées légères.'),
         h('div', { style: 'margin-top:12px' },
           googleDriveBtn('Se connecter avec Google', async () => {
             if (!window.FB_SYNC) return toast('Module Cloud en cours de chargement…');
@@ -452,11 +415,23 @@ function openCloudSyncModal() {
       const metaParts = [];
       if (st.lastExportAt) metaParts.push('Dernier envoi : ' + fmtCloudDate(st.lastExportAt));
       if (st.lastImportAt) metaParts.push('Dernière réception : ' + fmtCloudDate(st.lastImportAt));
+      const statusTxt = st.status === 'offline'
+        ? 'Hors-ligne — les modifications partiront dès le retour du réseau'
+        : (st.busy ? (st.label || 'Transfert en cours…')
+          : (st.needsDriveAuth ? 'Autorisation Google Drive requise (une seule fois pour ce compte)'
+            : (st.status === 'error' ? (st.label || 'Erreur Drive') : 'Google Drive connecté · synchro temps réel active')));
       put(body,
         h('div', { class: 'cloud-box' },
           h('div', { class: 'cb-email' }, st.email || st.name),
-          h('div', { class: 'cb-st' }, st.status === 'offline' ? 'Hors-ligne — les modifications partiront dès le retour du réseau' : (st.busy ? (st.label || 'Transfert en cours…') : (st.status === 'error' ? (st.label || 'Erreur de synchro') : 'Firebase Storage · synchro temps réel active'))),
+          h('div', { class: 'cb-st' }, statusTxt),
           st.status === 'error' && st.lastError ? h('div', { class: 'cb-st', style: 'margin-top:4px;color:#ffb3b6;word-break:break-word' }, st.lastError) : null,
+          st.needsDriveAuth ? h('div', { class: 'note', style: 'margin-top:8px;font-size:12.5px' },
+            'Cliquez une seule fois ci-dessous pour autoriser l’accès au dossier « Enquêtes – Sauvegarde ». L’accès se renouvellera ensuite automatiquement sans reconnexion.',
+            h('div', { style: 'margin-top:8px' },
+              googleDriveBtn(st.hasToken ? 'Reconnecter Drive' : 'Connecter Drive', async () => {
+                await doDriveConnect();
+                draw();
+              }))) : null,
           metaParts.length ? h('div', { class: 'cb-st', style: 'margin-top:4px;opacity:.85' }, metaParts.join(' · ')) : null,
           st.pendingCount ? h('div', { class: 'cb-st', style: 'margin-top:4px;color:var(--accent)' }, `${st.pendingCount} enquête(s) en attente d’envoi.`) : null,
           h('div', { class: 'line', style: 'padding:8px 0 4px;margin-top:6px;border-top:1px solid rgba(255,255,255,.08);border-bottom:0' },
@@ -465,18 +440,18 @@ function openCloudSyncModal() {
               h('input', { type: 'checkbox', checked: !!S.settings.keepOriginalImages, onchange: e => { S.settings.keepOriginalImages = e.target.checked; saveSettings(); toast(e.target.checked ? 'Images originales conservées' : 'Compression auto activée (recommandé)'); } }),
               h('i'))),
           h('div', { class: 'cb-acts' },
-            h('button', { class: 'btn sm pri', disabled: !!st.busy, onclick: () => doCloudExport().then(draw) }, 'Tout synchroniser'),
-            h('button', { class: 'btn sm', disabled: !!st.busy, onclick: () => doCloudImport().then(draw) }, 'Vérifier le cloud'),
+            h('button', { class: 'btn sm pri', disabled: !!st.busy || !!st.needsDriveAuth, onclick: () => doCloudExport().then(draw) }, 'Tout synchroniser'),
+            h('button', { class: 'btn sm', disabled: !!st.busy || !!st.needsDriveAuth, onclick: () => doCloudImport().then(draw) }, 'Vérifier le cloud'),
+            !st.needsDriveAuth ? h('button', { class: 'btn sm', disabled: !!st.busy, onclick: async () => { await doDriveDisconnect(); draw(); } }, 'Déconnecter Drive') : null,
             h('button', { class: 'btn sm bad', disabled: !!st.busy, onclick: async () => { if (await doCloudSignOut()) { draw(); renderHome(); } } }, 'Se déconnecter')),
           renderCloudBookList(),
           renderCloudReport(st.lastReport)),
-        renderMigrationBox(st, draw),
-        h('div', { class: 'hint' }, 'Cache local actif : un fichier déjà téléchargé à la même version n’est jamais retéléchargé afin de préserver votre quota gratuit (~1 Go/jour).'));
+        h('div', { class: 'hint' }, 'Cache local actif : un fichier déjà téléchargé à la même version n’est jamais retéléchargé. L’accès Drive est renouvelé automatiquement via votre Worker sécurisé.'));
     }
   }
   draw();
   if (window.FB_SYNC) unsub = window.FB_SYNC.subscribe(() => draw());
-  openModal('Synchro Firebase Storage', body, [{ label: 'Fermer', cls: 'pri', value: 1 }], { onclose: () => { unsub && unsub(); } });
+  openModal('Synchro Google Drive', body, [{ label: 'Fermer', cls: 'pri', value: 1 }], { onclose: () => { unsub && unsub(); } });
 }
 const EXT_VER = '1.0.8';
 function hasScannerExt() {
@@ -493,7 +468,11 @@ function isScannerOutdated() {
 async function downloadScannerZip() {
   try {
     toast('Préparation du fichier ZIP…', 3000);
-    const r = await fetch('/api/extension.zip', { cache: 'no-store' });
+    const r = await fetch('./api/extension.zip', { cache: 'no-store' });
+    if (r.status === 404) {
+      toast('Le téléchargement direct du .zip n’est pas disponible sur l’hébergement statique GitHub Pages.', 4800);
+      return;
+    }
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const blob = await r.blob();
     const u = URL.createObjectURL(blob);
@@ -505,7 +484,7 @@ async function downloadScannerZip() {
     setTimeout(() => { URL.revokeObjectURL(u); a.remove(); }, 2000);
   } catch (err) {
     console.error(err);
-    toast('Téléchargement impossible : réessayez hors aperçu');
+    toast('Téléchargement impossible depuis cette adresse', 4000);
   }
 }
 function openInstallScannerModal() {
@@ -1082,8 +1061,9 @@ const SOLVING_BOOKS = new Map();
 const SOLVE_PROGRESS = new Map();
 const SOLVE_LISTENERS = new Set();
 const SOLVER_MODEL_OPTIONS = [
-  ['auto', 'Auto (Hydrogen → Flash-Lite)'],
+  ['auto', 'Auto (Flash-Lite gratuit)'],
   ['gemini-3.5-flash-lite', 'Gemini 3.5 Flash-Lite (rapide)'],
+  ['gemini-3.8-flash', 'Gemini 3.8 Flash (équilibré)'],
   ['gemini-4-hydrogen', 'Gemini 4 Hydrogen (avancé)']
 ];
 const solverModelLabel = id => {
@@ -1135,21 +1115,64 @@ async function resolveBookSolution(b) {
   } catch (_) { }
   return null;
 }
+function parseJsonFromAiText(raw) {
+  if (!raw) return null;
+  if (typeof raw === 'object') return raw;
+  const s = String(raw).trim();
+  if (!s) return null;
+  try { return JSON.parse(s); } catch (_) { }
+  const fence = s.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fence && fence[1]) {
+    try { return JSON.parse(fence[1].trim()); } catch (_) { }
+  }
+  const start = s.indexOf('{');
+  const end = s.lastIndexOf('}');
+  if (start >= 0 && end > start) {
+    try { return JSON.parse(s.slice(start, end + 1)); } catch (_) { }
+  }
+  return null;
+}
+function dataUrlToInlineImage(url) {
+  if (typeof url !== 'string') return null;
+  const m = /^data:([^;,]+);base64,(.+)$/s.exec(url);
+  if (!m) return null;
+  return { mimeType: m[1] || 'image/jpeg', data: m[2] };
+}
 function solveDynBook(bookId, opts = {}) {
   const silent = opts.silent !== false;
   if (SOLVING_BOOKS.has(bookId)) return SOLVING_BOOKS.get(bookId);
-  const chosenModel = opts.model || (S.settings && S.settings.solverModel) || 'auto';
+  const requestedModel = opts.model || (S.settings && S.settings.solverModel) || 'auto';
+  const workerModel = (requestedModel && requestedModel !== 'auto') ? requestedModel : 'gemini-3.5-flash-lite';
   const startedAt = Date.now();
   const setProgress = patch => {
-    const prev = SOLVE_PROGRESS.get(bookId) || { phase: 'Préparation…', model: chosenModel, startedAt };
+    const prev = SOLVE_PROGRESS.get(bookId) || { phase: 'Préparation…', model: workerModel, startedAt };
     SOLVE_PROGRESS.set(bookId, { ...prev, ...patch, startedAt });
     notifySolveChange(bookId);
   };
-  SOLVE_PROGRESS.set(bookId, { phase: 'Préparation des indices…', model: chosenModel, startedAt });
+  SOLVE_PROGRESS.set(bookId, { phase: 'Préparation des indices…', model: workerModel, startedAt });
   const p = (async () => {
     const b = S.books.find(x => x.id === bookId);
     try {
       if (b) b._solError = '';
+      if (!navigator.onLine) {
+        const msg = 'Hors-ligne : connectez-vous à Internet pour analyser les indices.';
+        if (b) b._solError = msg;
+        if (!silent) toast(msg, 4000);
+        return null;
+      }
+      if (!window.FB_SYNC || !window.FB_SYNC.callAi) {
+        const msg = 'Module Cloud/IA non chargé. Rechargez la page.';
+        if (b) b._solError = msg;
+        if (!silent) toast(msg, 4000);
+        return null;
+      }
+      const cst = window.FB_SYNC.getState ? window.FB_SYNC.getState() : null;
+      if (!cst || !cst.signedIn) {
+        const msg = 'Connectez-vous avec Google (bouton « Synchro Drive ») pour lancer l’analyse IA.';
+        if (b) b._solError = msg;
+        if (!silent) toast(msg, 4500);
+        return null;
+      }
       const dyn = (S.cur && S.cur.id === bookId && S.dyn) ? S.dyn : await dbGet('files', bookId);
       if (!b || !dyn || !Array.isArray(dyn.suspects) || !Array.isArray(dyn.indices) || !dyn.indices.length) {
         if (b) b._solError = 'Données de l’enquête incomplètes pour l’analyse.';
@@ -1157,48 +1180,65 @@ function solveDynBook(bookId, opts = {}) {
         return null;
       }
       const skipKeys = new Set(['id', 'index', 'page', 'page_num', 'ordre_page', 'nouvelle_ligne', 'nom', 'img', 'image_locale', 'badges', 'badgeGroups', 'champs']);
-      const resolveImg = async (ref, maxDim = 960, quality = 0.82, maxBytes = 240000) => {
-        if (!ref) return '';
+      const MAX_IMG_B64_TOTAL = 10 * 1024 * 1024; // garde une marge sous la limite 15 Mo du Worker
+      let totalImgB64 = 0;
+      const images = [];
+      const addImage = async (ref, label, maxDim = 960, quality = 0.78, maxBytes = 240000) => {
+        if (!ref) return false;
         const raw = ref.startsWith('data:') ? ref : (dynAssetUrl(dyn, ref) || '');
-        return raw ? shrinkDataUrlForAi(raw, maxDim, quality, maxBytes) : '';
+        if (!raw) return false;
+        const shrunk = await shrinkDataUrlForAi(raw, maxDim, quality, maxBytes);
+        const inline = dataUrlToInlineImage(shrunk);
+        if (!inline) return false;
+        if (totalImgB64 + inline.data.length > MAX_IMG_B64_TOTAL) return false;
+        totalImgB64 += inline.data.length;
+        images.push(inline);
+        return true;
       };
-      const indicesPayload = [];
+      const titre = b.title || (dyn.meta && dyn.meta.titre) || 'Enquête';
+      const reponseChamps = (dyn.meta && dyn.meta.reponse_champs) || suspectSchemaOf(b).fields || [];
+      const promptLines = [
+        `ENQUÊTE : "${titre}"`,
+        `Suspects : ${dyn.suspects.length}`,
+        `Champs attendus pour valider le coupable : ${reponseChamps.length ? reponseChamps.join(' | ') : 'Prénom (et Numéro de page ou Code si présent)'}`,
+        '',
+        `=== INDICES (${dyn.indices.length}) ===`
+      ];
       for (let i = 0; i < dyn.indices.length; i++) {
         const ind = dyn.indices[i] || {};
-        const visuelDataUrl = await resolveImg(ind.visuel);
-        const mapItems = async arr => {
-          const out = [];
-          for (const im of (arr || [])) {
+        promptLines.push(`\n--- ${ind.titre || `Indice ${i + 1}`} ---`);
+        if (ind.texte) promptLines.push(String(ind.texte));
+        if (Array.isArray(ind.notes) && ind.notes.length) promptLines.push('Notes: ' + ind.notes.join(' | '));
+        const hasVis = await addImage(ind.visuel, `indice_${i + 1}`);
+        if (hasVis) promptLines.push(`[Image jointe n°${images.length} : visuel de l’indice ${i + 1}]`);
+        if (Array.isArray(ind.images) && ind.images.length) {
+          const itemLabels = [];
+          for (const im of ind.images) {
             const label = im.label || '';
-            const srcDataUrl = (!label && (im.src || im.img))
-              ? await resolveImg(im.src || im.img, 180, 0.75, 18000)
-              : '';
-            out.push({ label, actif: !!im.actif, ...(srcDataUrl ? { srcDataUrl } : {}) });
+            if (label) {
+              itemLabels.push(`${label}${im.actif ? ' [ACTIF/VALIDE]' : ''}`);
+            } else if (im.src || im.img) {
+              const added = await addImage(im.src || im.img, `indice_${i + 1}_item`, 220, 0.72, 22000);
+              itemLabels.push(`${added ? `[Image n°${images.length}]` : '[vignette]'}${im.actif ? ' [ACTIF/VALIDE]' : ''}`);
+            }
           }
-          return out;
-        };
-        let cdp = null;
-        if (ind.coup_de_pouce) {
-          cdp = {
-            texte: ind.coup_de_pouce.texte || '',
-            visuelDataUrl: await resolveImg(ind.coup_de_pouce.visuel),
-            images: await mapItems(ind.coup_de_pouce.images)
-          };
+          if (itemLabels.length) promptLines.push('Éléments visuels: ' + itemLabels.join(', '));
         }
-        indicesPayload.push({
-          titre: ind.titre || `Indice ${i + 1}`,
-          texte: ind.texte || '',
-          notes: Array.isArray(ind.notes) ? ind.notes : [],
-          visuelDataUrl,
-          items: await mapItems(ind.images),
-          cdp
-        });
+        if (ind.coup_de_pouce) {
+          const cdp = ind.coup_de_pouce;
+          promptLines.push('[Coup de pouce]');
+          if (cdp.texte) promptLines.push(String(cdp.texte));
+          if (await addImage(cdp.visuel, `cdp_${i + 1}`)) {
+            promptLines.push(`[Image jointe n°${images.length} : visuel du coup de pouce ${i + 1}]`);
+          }
+          if (Array.isArray(cdp.images) && cdp.images.length) {
+            const cdpLabels = cdp.images.map(im => `${im.label || '?'}${im.actif ? ' [ACTIF]' : ''}`);
+            promptLines.push('Éléments coup de pouce: ' + cdpLabels.join(', '));
+          }
+        }
       }
-      if (dyn.suspects.some(s => s && (s.img || s.image_locale))) {
-        setProgress({ phase: 'Préparation des portraits…' });
-      }
-      const portraits = {};
-      const suspectsPayload = [];
+      const records = [];
+      const compactLines = [];
       for (let k = 0; k < dyn.suspects.length; k++) {
         const s = dyn.suspects[k];
         const sid = String(s.id != null ? s.id : `${s.page_num || 1}_${k + 1}`);
@@ -1214,120 +1254,119 @@ function solveDynBook(bookId, opts = {}) {
         const badges = [...(s.badges || []), ...((s.badgeGroups || []).flat())]
           .filter(Boolean)
           .map(bg => baseName(String(bg)));
-        const imgRef = s.img || s.image_locale || '';
-        let hasImage = false;
-        if (imgRef) {
-          const pUrl = await resolveImg(imgRef, 256, 0.72, 24000);
-          if (pUrl) {
-            portraits[sid] = pUrl;
-            hasImage = true;
-          }
-        }
-        suspectsPayload.push({
-          sid,
-          nom: s.nom || '',
-          page_num: s.page_num != null ? s.page_num : 1,
-          ordre_page: s.ordre_page != null ? s.ordre_page : (k + 1),
-          nouvelle_ligne: !!s.nouvelle_ligne,
-          hasImage,
-          fields,
-          badges
-        });
+        const pageNum = s.page_num != null ? s.page_num : 1;
+        const ordrePage = s.ordre_page != null ? s.ordre_page : (k + 1);
+        records.push({ sid, nom: s.nom || '', nomNorm: foldMatch(s.nom || ''), page_num: pageNum, ordre_page: ordrePage, fields, badges });
+        const fieldStr = Object.entries(fields).map(([fk, fv]) => `${fk}=${fv}`).join(' ');
+        const badgeStr = badges.length ? ` badges=[${badges.join(',')}]` : '';
+        compactLines.push(`[${sid}] ${s.nom || ''} (p${pageNum} #${ordrePage}${s.nouvelle_ligne ? ' NL' : ''})${fieldStr ? ' ' + fieldStr : ''}${badgeStr}`);
       }
-      setProgress({ phase: 'Envoi au serveur…' });
-      const payloadStr = JSON.stringify({
-        model: chosenModel,
-        titre: b.title || (dyn.meta && dyn.meta.titre) || 'Enquête',
-        reponse_champs: (dyn.meta && dyn.meta.reponse_champs) || suspectSchemaOf(b).fields,
-        indices: indicesPayload,
-        suspects: suspectsPayload,
-        portraits
+      promptLines.push(`\n=== LISTE DES SUSPECTS (${records.length}) ===`);
+      promptLines.push(...compactLines);
+      const sysInstruction =
+        `Tu es un détective logicien expert chargé de résoudre une enquête du Club des Enquêteurs.\n` +
+        `Analyse TOUS les indices (textes, images jointes, coups de pouce, énigmes, chiffres, positions, lettres, badges) pour identifier l’UNIQUE suspect coupable.\n` +
+        `Ne devine pas au hasard : vérifie que le suspect choisi satisfait TOUS les indices.\n` +
+        `Réponds UNIQUEMENT par un objet JSON valide de la forme :\n` +
+        `{"solved":true,"confidence":"high"|"medium"|"low","culpritSid":"sid exact","culpritName":"nom exact","culpritValues":["valeur 1","valeur 2"],"reason":"explication courte et précise"}\n` +
+        `Si un indice crucial reste réellement impossible à résoudre sans voir les portraits, mets "solved":false et explique pourquoi dans "reason".`;
+      setProgress({ phase: 'Analyse IA via votre Worker…', model: workerModel });
+      const res = await window.FB_SYNC.callAi({
+        model: workerModel,
+        system: sysInstruction,
+        prompt: promptLines.join('\n'),
+        images,
+        jsonMode: true
       });
-      let resp = null;
-      for (let attempt = 0; attempt < 2; attempt++) {
-        try {
-          resp = await fetch('/api/solve-investigation?async=1', {
-            method: 'POST',
-            cache: 'no-store',
-            headers: { 'Content-Type': 'application/json' },
-            body: payloadStr
-          });
-          break;
-        } catch (netErr) {
-          if (attempt === 0) {
-            setProgress({ phase: 'Nouvelle tentative d’envoi…' });
-            await new Promise(r => setTimeout(r, 1500));
-            continue;
-          }
-          throw netErr;
-        }
-      }
-      let data = await resp.json().catch(() => null);
-      if (resp.ok && data && data.jobId && data.status === 'running') {
-        setProgress({ phase: data.phase || 'Analyse en cours…', model: data.model || chosenModel });
-        const jobId = encodeURIComponent(data.jobId);
-        let netFails = 0;
-        for (let poll = 0; poll < 600; poll++) {
-          await new Promise(r => setTimeout(r, netFails ? Math.min(5000, 2000 + netFails * 800) : 2000));
-          let sResp;
-          try {
-            sResp = await fetch('/api/solve-status/' + jobId, { cache: 'no-store' });
-            netFails = 0;
-          } catch (_) {
-            netFails++;
-            if (netFails >= 6) {
-              data = { ok: false, error: 'Connexion interrompue avec le serveur pendant l’analyse. Vérifiez votre réseau et réessayez.' };
-              break;
-            }
-            setProgress({ phase: `Reconnexion au serveur… (${netFails}/6)` });
-            continue;
-          }
-          const sData = await sResp.json().catch(() => null);
-          if (!sResp.ok) {
-            data = sData || { ok: false, error: sResp.status === 404 ? 'Le serveur a redémarré pendant l’analyse. Veuillez relancer.' : 'Erreur serveur pendant l’analyse.' };
-            if (sResp.status === 404) {
-              data.error = 'Le serveur a redémarré pendant l’analyse. Veuillez relancer.';
-            }
-            break;
-          }
-          if (!sData || sData.status === 'running') {
-            if (sData) {
-              setProgress({
-                phase: sData.phase || 'Analyse en cours…',
-                model: sData.model || chosenModel
-              });
-            }
-            continue;
-          }
-          data = sData;
-          break;
-        }
-        if (data && data.status === 'running') {
-          data = { ok: false, error: 'L’analyse a pris trop de temps. Réessayez.' };
-        }
-      }
-      if (!data || !data.ok || !data.solution) {
-        const errMsg = (data && data.error) || 'Impossible de résoudre cette enquête pour le moment.';
+      if (res && res.ok === false) {
+        const errMsg = res.error || 'Impossible de résoudre cette enquête pour le moment.';
         b._solError = errMsg;
-        if (!silent) toast(errMsg, (data && data.code === 'rate_limit') ? 5500 : 3600);
+        if (!silent) toast(errMsg, res.code === 'rate_limit' ? 5500 : 3800);
         return null;
       }
+      const rawOutput = (res && (res.solution || res.text || res.output || res.candidates?.[0]?.content?.parts?.[0]?.text)) || null;
+      const parsed = parseJsonFromAiText(rawOutput);
+      const modelUsed = (res && res.model) || workerModel;
+      let solution = null;
+      if (!parsed || !parsed.solved) {
+        solution = {
+          solved: false,
+          confidence: parsed?.confidence || 'low',
+          reason: parsed?.reason || 'Impossible de conclure avec certitude.',
+          modelUsed
+        };
+      } else {
+        const matchBySid = records.find(r => r.sid === String(parsed.culpritSid || '').trim());
+        const matchByName = !matchBySid && parsed.culpritName
+          ? records.find(r => r.nomNorm === foldMatch(parsed.culpritName))
+          : null;
+        const rec = matchBySid || matchByName || null;
+        if (!rec) {
+          solution = {
+            solved: false,
+            confidence: 'low',
+            reason: 'Le suspect trouvé ne correspond pas exactement à la liste.',
+            modelUsed
+          };
+        } else {
+          const buildExpectedValues = () => {
+            if (!reponseChamps.length) {
+              if (Array.isArray(parsed.culpritValues) && parsed.culpritValues.length) return parsed.culpritValues.map(String);
+              return [rec.nom, rec.fields.code || (rec.page_num > 1 ? String(rec.page_num) : '')].filter(Boolean);
+            }
+            return reponseChamps.map((ch, idx) => {
+              const fc = foldMatch(ch);
+              if (idx === 0 || /prenom|nom/.test(fc)) return rec.nom;
+              if (/page/.test(fc)) return String(rec.page_num);
+              for (const [fk, fv] of Object.entries(rec.fields || {})) {
+                if (foldMatch(fk) === fc || foldMatch(fk).includes(fc) || fc.includes(foldMatch(fk))) return String(fv);
+              }
+              if (Array.isArray(parsed.culpritValues) && parsed.culpritValues[idx]) return String(parsed.culpritValues[idx]);
+              return '';
+            });
+          };
+          solution = {
+            solved: true,
+            confidence: parsed.confidence || 'medium',
+            sid: rec.sid,
+            name: rec.nom,
+            pageNum: rec.page_num,
+            ordrePage: rec.ordre_page,
+            values: buildExpectedValues(),
+            fields: rec.fields,
+            reason: String(parsed.reason || ''),
+            modelUsed
+          };
+        }
+      }
       b._solError = '';
-      dyn._solution = data.solution;
-      b._sol = data.solution;
-      if (S.cur && S.cur.id === bookId && S.dyn) S.dyn._solution = data.solution;
+      dyn._solution = solution;
+      b._sol = solution;
+      if (S.cur && S.cur.id === bookId && S.dyn) S.dyn._solution = solution;
       await dbPut('files', JSON.parse(JSON.stringify(dyn)), bookId);
       await dbPut('books', JSON.parse(JSON.stringify(b)));
       window.FB_SYNC && window.FB_SYNC.pushBookAndFile(b, true);
       if (!silent) {
-        toast(data.solution.solved ? 'Analyse terminée ✓ Aides prêtes' : (data.solution.reason || 'Solution incertaine pour le moment'), 3200);
+        toast(solution.solved ? 'Analyse terminée ✓ Aides prêtes' : (solution.reason || 'Solution incertaine pour le moment'), 3200);
       }
-      return data.solution;
+      return solution;
     } catch (err) {
-      console.warn('Solve network error:', err);
-      const errMsg = 'Impossible de joindre le serveur pour l’analyse. Vérifiez votre connexion ou réessayez.';
+      console.warn('Solve Worker AI error:', err);
+      const code = String(err?.code || '').toLowerCase();
+      const status = Number(err?.status || 0);
+      const rawMsg = String(err?.message || '');
+      let errMsg = rawMsg || 'Impossible de joindre votre Worker IA. Vérifiez votre connexion ou réessayez.';
+      if (!navigator.onLine) {
+        errMsg = 'Hors-ligne : connectez-vous à Internet pour analyser les indices.';
+      } else if (code === 'not_signed_in' || status === 401) {
+        errMsg = 'Connectez-vous avec Google pour utiliser l’analyse IA.';
+      } else if (code === 'too_large' || status === 413) {
+        errMsg = 'Images trop lourdes pour une seule analyse IA (limite 15 Mo).';
+      } else if (code === 'rate_limit' || status === 429 || isRateLimitMsg(rawMsg)) {
+        errMsg = 'Quota gratuit Gemini atteint temporairement. Réessayez dans quelques instants ou changez de modèle.';
+      }
       if (b) b._solError = errMsg;
-      if (!silent) toast(errMsg, 4000);
+      if (!silent) toast(errMsg, (code === 'rate_limit' || status === 429) ? 5500 : 4200);
       return null;
     } finally {
       SOLVING_BOOKS.delete(bookId);
@@ -4270,7 +4309,7 @@ function openSettings() {
         h('div', { style: 'padding:8px 0 4px' }, h('div', {}, 'Phrase sous le titre', h('small', { style: 'display:block' }, 'Laissez vide pour ne rien afficher')), h('input', { type: 'text', value: st.welcome.sub, maxlength: 90, style: inpStyle, oninput: e => { st.welcome.sub = e.target.value; saveSettings(); updPrev(); } })),
         prev,
         h('div', { class: 'line' }, h('div', {}, 'Remettre le message par défaut'), h('button', { class: 'btn sm', onclick: () => { st.welcome = { ...DEF.welcome }; saveSettings(); render(); renderHome(); } }, 'Réinitialiser'))),
-      h('div', { class: 'sec' }, h('h3', {}, 'Sauvegarde & synchro Cloud (Firebase Storage)'),
+      h('div', { class: 'sec' }, h('h3', {}, 'Sauvegarde & synchro Google Drive'),
         (() => {
           const cst = cloudState();
           const cMeta = [];
@@ -4280,18 +4319,26 @@ function openSettings() {
             h('div', { class: 'cb-row' },
               h('div', {},
                 h('div', { class: 'cb-email' }, cst.signedIn ? (cst.email || cst.name) : 'Non connecté'),
-                h('div', { class: 'cb-st' }, cst.signedIn ? (cst.status === 'offline' ? 'Hors-ligne — synchronisation en attente du réseau.' : (cst.busy ? (cst.label || 'Transfert en cours…') : (cMeta.length ? cMeta.join(' · ') : 'Synchro quasi temps réel active (Firebase Storage + métadonnées Firestore)'))) : 'Connectez votre compte Google pour synchroniser vos enquêtes sans reconnexion à chaque ouverture.'),
+                h('div', { class: 'cb-st' }, cst.signedIn
+                  ? (cst.status === 'offline' ? 'Hors-ligne — synchronisation en attente du réseau.'
+                    : (cst.needsDriveAuth ? 'Autorisation Google Drive requise (une seule fois).'
+                      : (cst.busy ? (cst.label || 'Transfert en cours…')
+                        : (cMeta.length ? cMeta.join(' · ') : 'Google Drive connecté · métadonnées Firestore temps réel'))))
+                  : 'Connectez votre compte Google pour synchroniser vos enquêtes sans reconnexion à chaque ouverture.'),
                 cst.signedIn && cst.status === 'error' && cst.lastError ? h('div', { class: 'cb-st', style: 'margin-top:4px;color:#ffb3b6;word-break:break-word' }, cst.lastError) : null)),
             !cst.signedIn ? h('div', { style: 'margin-top:10px' },
               googleDriveBtn('Se connecter avec Google', async () => { if (window.FB_SYNC && await window.FB_SYNC.signIn()) render(); })) : null,
+            cst.signedIn && cst.needsDriveAuth ? h('div', { style: 'margin-top:10px' },
+              googleDriveBtn(cst.hasToken ? 'Reconnecter Drive' : 'Connecter Drive', async () => { await doDriveConnect(); render(); })) : null,
             cst.signedIn ? h('div', { class: 'line', style: 'padding:8px 0 4px;margin-top:6px;border-top:1px solid rgba(255,255,255,.08);border-bottom:0' },
               h('div', { style: 'font-size:12.5px' }, 'Conserver les images originales', h('small', { style: 'display:block' }, 'Sans compression (par défaut : max 1600 px, WebP/JPEG q=0,8)')),
               h('label', { class: 'sw2' },
                 h('input', { type: 'checkbox', checked: !!st.keepOriginalImages, onchange: e => { st.keepOriginalImages = e.target.checked; saveSettings(); } }),
                 h('i'))) : null,
             cst.signedIn ? h('div', { class: 'cb-acts' },
-              h('button', { class: 'btn sm pri', disabled: !!cst.busy, onclick: async () => { await doCloudExport(); render(); } }, 'Tout synchroniser'),
-              h('button', { class: 'btn sm', onclick: () => openCloudSyncModal() }, 'Détails & migration'),
+              h('button', { class: 'btn sm pri', disabled: !!cst.busy || !!cst.needsDriveAuth, onclick: async () => { await doCloudExport(); render(); } }, 'Tout synchroniser'),
+              h('button', { class: 'btn sm', onclick: () => openCloudSyncModal() }, 'Détails & cache'),
+              !cst.needsDriveAuth ? h('button', { class: 'btn sm', disabled: !!cst.busy, onclick: async () => { await doDriveDisconnect(); render(); } }, 'Déconnecter Drive') : null,
               h('button', { class: 'btn sm bad', disabled: !!cst.busy, onclick: async () => { if (await doCloudSignOut()) { render(); renderHome(); } } }, 'Se déconnecter')) : null,
             cst.signedIn ? renderCloudReport(cst.lastReport) : null);
         })(),
@@ -4323,7 +4370,7 @@ function openSettings() {
           h('button', { class: 'btn sm' + (isScannerOutdated() ? ' pri' : ''), onclick: () => openInstallScannerModal() }, isScannerOutdated() ? `Mettre à jour v${EXT_VER}` : 'Télécharger (.zip)'))),
       h('div', { class: 'sec' }, h('h3', {}, 'Résolution automatique'),
         h('div', { class: 'line' },
-          h('div', {}, 'Modèle d’analyse', h('small', {}, 'Auto bascule automatiquement vers Flash-Lite si le quota d’Hydrogen est atteint.')),
+          h('div', {}, 'Modèle d’analyse', h('small', {}, 'Passe par votre Cloudflare Worker sécurisé (Flash-Lite recommandé pour le quota gratuit).')),
           h('select', { onchange: e => { st.solverModel = e.target.value; saveSettings(); } },
             SOLVER_MODEL_OPTIONS.map(([val, lbl]) => h('option', { value: val, selected: (st.solverModel || 'auto') === val }, lbl))))),
       h('div', { class: 'sec' }, h('h3', {}, 'Surlignage'),
@@ -4333,7 +4380,7 @@ function openSettings() {
         h('div', { class: 'line' }, h('div', {}, 'Personnaliser l’interface', h('small', {}, 'Déplacez les blocs directement sur l’enquête, retirez des outils')), h('button', { class: 'btn sm', onclick: () => { sm && sm.close(); setTimeout(startUiEdit, 60); } }, 'Ouvrir'))),
       h('div', { class: 'sec' }, h('h3', {}, 'Aide'), h('div', { class: 'line' }, h('div', {}, 'Nouveautés', h('small', {}, 'Version ' + APP_VER)), h('button', { class: 'btn sm', onclick: () => maybeShowNews(true) }, 'Voir')), h('div', { class: 'line' }, h('div', {}, 'Tutoriel', h('small', {}, S.cur ? 'Visite guidée du lecteur' : 'Visite guidée de l’accueil')), h('button', { class: 'btn sm', onclick: () => { sm && sm.close(); setTimeout(() => startTuto(S.cur ? 'reader' : 'home'), 200); } }, 'Revoir'))),
       h('div', { class: 'sec' }, h('button', { class: 'btn bad', style: 'width:100%', onclick: async () => { if (await confirmBox('Réinitialiser les paramètres ?', 'Tous les paramètres reviennent à leurs valeurs par défaut. Vos enquêtes ne sont pas touchées.', 'Réinitialiser', 'bad')) { S.settings = structuredClone(DEF); applyHide(); saveSettings(); V.redrawAll(); render(); } } }, 'Tout réinitialiser aux valeurs par défaut')),
-      h('p', { style: 'font-size:12px;color:var(--mut);text-align:center' }, 'Cette application ne contacte aucun serveur : vos PDF et vos annotations ne quittent jamais votre appareil.'));
+      h('p', { style: 'font-size:12px;color:var(--mut);text-align:center' }, 'Vos enquêtes sont stockées localement sur cet appareil et ne sont synchronisées que vers votre propre Google Drive si vous activez la synchro.'));
     updPersist(); updSnaps(); updDir(); fillBox();
   }
   async function updDir() { const e = $('#dirn'); if (!e) return; try { const dh = await dbGet('kv', 'dirHandle'); e.textContent = dh ? dh.name + ' (les fichiers n°1 et n°2 y sont remplacés)' : 'Non choisi'; } catch (_) { e.textContent = 'Non choisi'; } }

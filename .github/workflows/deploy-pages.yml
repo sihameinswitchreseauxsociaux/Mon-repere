@@ -28,7 +28,7 @@ jobs:
         run: |
           rm -rf _site
           mkdir -p _site
-          for f in index.html style.css app.js fb-sync.js sw.js manifest.json \
+          for f in index.html privacy.html style.css app.js fb-sync.js sw.js manifest.json \
                    firebase-applet-config.json annonce.json favicon.ico \
                    ico180.png ico192.png ico512.png icomask.png \
                    pdf.min.js pdf.worker.min.js jsQR.js jspdf.umd.min.js; do

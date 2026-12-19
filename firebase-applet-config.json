@@ -1,12 +1,8 @@
 {
-  "projectId": "yogic-arc-d7c1c",
-  "appId": "1:964480707422:web:d24f02fdc1b051a404bdcf",
-  "apiKey": "AIzaSyDtS3Q0yzrG0-YR07G8EKJmLxa_pwRwhCk",
-  "authDomain": "yogic-arc-d7c1c.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-suivisenquete-6c776c30-b026-45ce-ab8b-6fb7f232dfa1",
-  "storageBucket": "yogic-arc-d7c1c.firebasestorage.app",
-  "messagingSenderId": "964480707422",
-  "measurementId": "",
-  "oAuthClientId": "964480707422-43jj6149dmh5vubg3i81shlos3kgpt8l.apps.googleusercontent.com",
-  "recaptchaSiteKey": ""
+  "apiKey": "AIzaSyB8-hLSi4A0VE5iXc8tRo4xtXh7kMeK39I",
+  "authDomain": "cloud-mon-repere.firebaseapp.com",
+  "projectId": "cloud-mon-repere",
+  "storageBucket": "cloud-mon-repere.firebasestorage.app",
+  "messagingSenderId": "624091419393",
+  "appId": "1:624091419393:web:631bc7f7b1995a22d2c100"
 }

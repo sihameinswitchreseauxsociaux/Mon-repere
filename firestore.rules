@@ -1,20 +1,18 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Global Safety Net (Default Deny)
+    // Refus par défaut
     match /{document=**} {
       allow read, write: if false;
     }
 
-    // Core Identity & Validation Primitives
     function isSignedIn() {
       return request.auth != null;
     }
-    function isVerified() {
-      return isSignedIn() && request.auth.token.email_verified == true;
-    }
     function isOwner(userId) {
-      return isVerified() && request.auth.uid == userId;
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.uid == userId;
     }
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
@@ -28,111 +26,17 @@ service cloud.firestore {
     function optStr(data, key, maxLen) {
       return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
     }
-    function optBool(data, key) {
-      return !(key in data) || data[key] is bool;
-    }
     function optNumOrNull(data, key) {
       return !(key in data) || data[key] == null || data[key] is number;
-    }
-    function optMapOrNull(data, key) {
-      return !(key in data) || data[key] == null || data[key] is map;
-    }
-    function optBoolOrNull(data, key) {
-      return !(key in data) || data[key] == null || data[key] is bool;
-    }
-
-    function isValidUserProfile(data, userId) {
-      return data.keys().hasAll(['ownerId', 'settings', 'settingsUpdatedMs', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'settings', 'settingsUpdatedMs', 'createdAt', 'updatedAt'])
-        && data.ownerId is string && data.ownerId.size() <= 128 && data.ownerId == userId
-        && data.settings is map && data.settings.keys().size() <= 30
-        && data.settingsUpdatedMs is number && data.settingsUpdatedMs >= 0
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
-    }
-
-    function isValidFileMeta(fm) {
-      return fm is map
-        && fm.keys().hasAll(['fileHash', 'mime', 'compressed', 'totalBytes', 'chunkCount'])
-        && fm.keys().hasOnly(['fileHash', 'mime', 'compressed', 'totalBytes', 'chunkCount'])
-        && fm.fileHash is string && fm.fileHash.size() >= 1 && fm.fileHash.size() <= 128 && fm.fileHash.matches('^[a-zA-Z0-9_\\-]+$')
-        && fm.mime is string && fm.mime.size() <= 128
-        && fm.compressed is bool
-        && fm.totalBytes is number && fm.totalBytes >= 0 && fm.totalBytes <= 104857600
-        && fm.chunkCount is int && fm.chunkCount >= 0 && fm.chunkCount <= 500;
-    }
-
-    function isValidBook(data, userId, bookId) {
-      return data.keys().hasAll([
-          'ownerId', 'id', 'kind', 'title', 'addedAt', 'lastOpened', 'updatedMs',
-          'status', 'numPages', 'clues', 'notes', 'disabled', 'ann', 'attempts',
-          'fileMeta', 'createdAt', 'updatedAt'
-        ])
-        && data.keys().hasOnly([
-          'ownerId', 'id', 'kind', 'title', 'addedAt', 'lastOpened', 'updatedMs',
-          'status', 'culprit', 'culpritId', 'officialUrl', 'numPages', 'cover',
-          'clues', 'clueIdx', 'cluePage', 'clueRect', 'notes', 'disabled', 'linkDone',
-          'suspectTotal', 'suspectSchema', 'suspectSetupDone', 'draftAttempt', 'ann',
-          'crossSize', 'crossTh', 'cardGrid', 'cardAsked', 'pos', 'attempts',
-          'hideHl', 'orderMatters', 'fileMeta', 'createdAt', 'updatedAt'
-        ])
-        && data.ownerId is string && data.ownerId.size() <= 128 && data.ownerId == userId
-        && data.id is string && data.id.size() <= 128 && data.id == bookId
-        && data.kind is string && data.kind.size() <= 20 && data.kind in ['pdf', 'dynamic']
-        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
-        && data.addedAt is number && data.addedAt >= 0
-        && data.lastOpened is number && data.lastOpened >= 0
-        && data.updatedMs is number && data.updatedMs >= 0
-        && data.status is string && data.status.size() <= 16 && data.status in ['new', 'doing', 'done']
-        && optStr(data, 'culprit', 200)
-        && optStr(data, 'culpritId', 200)
-        && optStr(data, 'officialUrl', 1000)
-        && data.numPages is number && data.numPages >= 0 && data.numPages <= 5000
-        && optStr(data, 'cover', 250000)
-        && data.clues is list && data.clues.size() <= 200 && (data.clues.size() == 0 || data.clues[0] is map)
-        && optNumOrNull(data, 'clueIdx')
-        && optNumOrNull(data, 'cluePage')
-        && optMapOrNull(data, 'clueRect')
-        && data.notes is list && data.notes.size() <= 200 && (data.notes.size() == 0 || data.notes[0] is map)
-        && data.disabled is list && data.disabled.size() <= 500 && (data.disabled.size() == 0 || data.disabled[0] is int)
-        && optBool(data, 'linkDone')
-        && optNumOrNull(data, 'suspectTotal')
-        && optMapOrNull(data, 'suspectSchema')
-        && optBool(data, 'suspectSetupDone')
-        && optMapOrNull(data, 'draftAttempt')
-        && data.ann is list && data.ann.size() <= 5000 && (data.ann.size() == 0 || data.ann[0] is map)
-        && optMapOrNull(data, 'crossSize')
-        && optNumOrNull(data, 'crossTh')
-        && optMapOrNull(data, 'cardGrid')
-        && optBool(data, 'cardAsked')
-        && optMapOrNull(data, 'pos')
-        && data.attempts is list && data.attempts.size() <= 100 && (data.attempts.size() == 0 || data.attempts[0] is map)
-        && optBool(data, 'hideHl')
-        && optBoolOrNull(data, 'orderMatters')
-        && isValidFileMeta(data.fileMeta)
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
-    }
-
-    function isValidChunk(data, userId, bookId) {
-      return data.keys().hasAll(['ownerId', 'bookId', 'fileHash', 'idx', 'bin', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'bookId', 'fileHash', 'idx', 'bin', 'createdAt', 'updatedAt'])
-        && data.ownerId is string && data.ownerId.size() <= 128 && data.ownerId == userId
-        && data.bookId is string && data.bookId.size() <= 128 && data.bookId == bookId
-        && data.fileHash is string && data.fileHash.size() >= 1 && data.fileHash.size() <= 128 && data.fileHash.matches('^[a-zA-Z0-9_\\-]+$')
-        && data.idx is int && data.idx >= 0 && data.idx <= 500
-        && data.bin is bytes && data.bin.size() > 0 && data.bin.size() <= 750000
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
     }
 
     function isValidPiece(p) {
       return p is map
-        && p.keys().hasAll(['nom', 'chemin', 'taille', 'hash'])
-        && p.keys().hasOnly(['nom', 'chemin', 'taille', 'hash', 'mime', 'date'])
+        && p.keys().hasAll(['nom', 'driveId', 'taille', 'hash'])
+        && p.keys().hasOnly(['nom', 'driveId', 'taille', 'hash', 'mime', 'date'])
         && p.nom is string && p.nom.size() >= 1 && p.nom.size() <= 200
-        && p.chemin is string && p.chemin.size() >= 1 && p.chemin.size() <= 512
-        && p.taille is number && p.taille >= 0 && p.taille <= 314572800
+        && p.driveId is string && p.driveId.size() >= 1 && p.driveId.size() <= 256
+        && p.taille is number && p.taille >= 0 && p.taille <= 536870912
         && p.hash is string && p.hash.size() >= 1 && p.hash.size() <= 128
         && optStr(p, 'mime', 128)
         && optNumOrNull(p, 'date');
@@ -141,23 +45,22 @@ service cloud.firestore {
     function isValidEnquete(data, userId, enqueteId) {
       return data.keys().hasAll([
           'ownerId', 'id', 'nom', 'kind', 'tailleOctets', 'version',
-          'deviceId', 'cheminStorage', 'stateUpdatedMs', 'pieces',
+          'deviceId', 'stateDriveId', 'stateUpdatedMs', 'pieces',
           'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
           'ownerId', 'id', 'nom', 'kind', 'tailleOctets', 'version',
-          'deviceId', 'cheminStorage', 'stateHash', 'stateUpdatedMs', 'pieces',
+          'deviceId', 'stateDriveId', 'stateHash', 'stateUpdatedMs', 'pieces',
           'createdAt', 'updatedAt'
         ])
         && data.ownerId is string && data.ownerId.size() <= 128 && data.ownerId == userId
         && data.id is string && data.id.size() <= 128 && data.id == enqueteId
         && data.nom is string && data.nom.size() >= 1 && data.nom.size() <= 200
         && data.kind is string && data.kind.size() <= 20 && data.kind in ['pdf', 'dynamic']
-        && data.tailleOctets is number && data.tailleOctets >= 0 && data.tailleOctets <= 536870912
+        && data.tailleOctets is number && data.tailleOctets >= 0 && data.tailleOctets <= 2147483648
         && data.version is int && data.version >= 1
         && data.deviceId is string && data.deviceId.size() >= 1 && data.deviceId.size() <= 128
-        && data.cheminStorage is string && data.cheminStorage.size() >= 1 && data.cheminStorage.size() <= 512
-        && data.cheminStorage.matches('^users/' + userId + '/enquetes/' + enqueteId + '/.+$')
+        && data.stateDriveId is string && data.stateDriveId.size() >= 1 && data.stateDriveId.size() <= 256
         && optStr(data, 'stateHash', 128)
         && data.stateUpdatedMs is number && data.stateUpdatedMs >= 0
         && data.pieces is list && data.pieces.size() <= 1500
@@ -169,16 +72,8 @@ service cloud.firestore {
     match /users/{userId} {
       allow get: if isValidId(userId) && isOwner(userId);
       allow list: if false;
-      allow create: if isValidId(userId) && isOwner(userId)
-        && isValidUserProfile(incoming(), userId)
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
-      allow update: if isValidId(userId) && isOwner(userId)
-        && isValidUserProfile(incoming(), userId)
-        && incoming().ownerId == existing().ownerId
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['settings', 'settingsUpdatedMs', 'updatedAt']);
+      allow create, update: if isValidId(userId) && isOwner(userId)
+        && incoming().ownerId == userId;
       allow delete: if isValidId(userId) && isOwner(userId);
 
       match /enquetes/{enqueteId} {
@@ -197,63 +92,10 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().version >= existing().version
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'nom', 'tailleOctets', 'version', 'deviceId', 'cheminStorage',
+            'nom', 'tailleOctets', 'version', 'deviceId', 'stateDriveId',
             'stateHash', 'stateUpdatedMs', 'pieces', 'updatedAt'
           ]);
         allow delete: if isValidId(userId) && isValidId(enqueteId) && isOwner(userId);
-      }
-
-      match /books/{bookId} {
-        allow get: if isValidId(userId) && isValidId(bookId) && isOwner(userId);
-        allow list: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
-        allow create: if isValidId(userId) && isValidId(bookId) && isOwner(userId)
-          && isValidBook(incoming(), userId, bookId)
-          && incoming().createdAt == request.time
-          && incoming().updatedAt == request.time;
-        allow update: if isValidId(userId) && isValidId(bookId) && isOwner(userId)
-          && isValidBook(incoming(), userId, bookId)
-          && incoming().ownerId == existing().ownerId
-          && incoming().id == existing().id
-          && incoming().kind == existing().kind
-          && incoming().addedAt == existing().addedAt
-          && incoming().createdAt == existing().createdAt
-          && incoming().updatedAt == request.time
-          && (
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'title', 'lastOpened', 'updatedMs', 'status', 'culprit', 'culpritId',
-              'officialUrl', 'numPages', 'cover', 'clues', 'clueIdx', 'cluePage',
-              'clueRect', 'notes', 'disabled', 'linkDone', 'suspectTotal',
-              'suspectSchema', 'suspectSetupDone', 'draftAttempt', 'ann',
-              'crossSize', 'crossTh', 'cardGrid', 'cardAsked', 'pos', 'attempts',
-              'hideHl', 'orderMatters', 'fileMeta', 'updatedAt'
-            ])
-          );
-        allow delete: if isValidId(userId) && isValidId(bookId) && isOwner(userId);
-
-        match /chunks/{chunkId} {
-          allow get: if isValidId(userId) && isValidId(bookId) && isValidId(chunkId) && isOwner(userId)
-            && exists(/databases/$(database)/documents/users/$(userId)/books/$(bookId))
-            && get(/databases/$(database)/documents/users/$(userId)/books/$(bookId)).data.ownerId == request.auth.uid;
-          allow list: if isValidId(userId) && isValidId(bookId) && isOwner(userId)
-            && existing().ownerId == request.auth.uid
-            && existing().bookId == bookId;
-          allow create: if isValidId(userId) && isValidId(bookId) && isValidId(chunkId) && isOwner(userId)
-            && isValidChunk(incoming(), userId, bookId)
-            && incoming().createdAt == request.time
-            && incoming().updatedAt == request.time
-            && exists(/databases/$(database)/documents/users/$(userId)/books/$(bookId))
-            && get(/databases/$(database)/documents/users/$(userId)/books/$(bookId)).data.ownerId == request.auth.uid;
-          allow update: if isValidId(userId) && isValidId(bookId) && isValidId(chunkId) && isOwner(userId)
-            && isValidChunk(incoming(), userId, bookId)
-            && incoming().ownerId == existing().ownerId
-            && incoming().bookId == existing().bookId
-            && incoming().createdAt == existing().createdAt
-            && incoming().updatedAt == request.time
-            && incoming().diff(existing()).affectedKeys().hasOnly(['fileHash', 'idx', 'bin', 'updatedAt'])
-            && exists(/databases/$(database)/documents/users/$(userId)/books/$(bookId))
-            && get(/databases/$(database)/documents/users/$(userId)/books/$(bookId)).data.ownerId == request.auth.uid;
-          allow delete: if isValidId(userId) && isValidId(bookId) && isValidId(chunkId) && isOwner(userId);
-        }
       }
     }
   }
