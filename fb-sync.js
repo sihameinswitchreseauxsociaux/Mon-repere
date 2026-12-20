@@ -67,6 +67,7 @@ let autoSyncPaused = (() => {
 })();
 let syncStatus = 'off'; // 'off' | 'idle' | 'syncing' | 'offline' | 'error'
 let syncLabel = '';
+let syncProgress = null; // 0..100 | null
 let lastError = '';
 let lastExportAt = 0;
 let lastImportAt = 0;
@@ -178,10 +179,14 @@ function notify() {
   }
 }
 
-function setStatus(st, lbl = '') {
-  if (syncStatus === st && syncLabel === lbl) return;
+function setStatus(st, lbl = '', progress = null) {
+  const nextProg = (st === 'syncing' && typeof progress === 'number' && Number.isFinite(progress))
+    ? Math.max(0, Math.min(100, Math.round(progress)))
+    : null;
+  if (syncStatus === st && syncLabel === lbl && syncProgress === nextProg) return;
   syncStatus = st;
   syncLabel = lbl;
+  syncProgress = nextProg;
   notify();
 }
 
@@ -808,10 +813,15 @@ async function downloadDriveBlob(fileId, label, onProgress, retry401 = true, tra
     xhr.open('GET', `${DRIVE_API}/files/${encodeURIComponent(fileId)}?alt=media`, true);
     xhr.responseType = 'blob';
     xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+    let lastPct = -1;
     xhr.onprogress = e => {
       resetStall();
       if (onProgress && e.lengthComputable && e.total > 0) {
-        onProgress(Math.min(100, Math.round((e.loaded / e.total) * 100)));
+        const pct = Math.min(100, Math.round((e.loaded / e.total) * 100));
+        if (pct !== lastPct) {
+          lastPct = pct;
+          onProgress(pct, e.loaded, e.total);
+        }
       }
     };
     xhr.onload = async () => {
@@ -1295,7 +1305,7 @@ async function clearPendingUpload(bookId) {
   if (pendingQueue.delete(String(bookId))) await savePendingQueue();
 }
 
-async function pushBook(book, { includeHeavy = false, quiet = false } = {}) {
+async function pushBook(book, { includeHeavy = false, quiet = false, onProgress = null } = {}) {
   if (!authReady || !currentUser || !book) return false;
   const H = await waitForAppHelpers();
   if (!H) return false;
@@ -1336,9 +1346,17 @@ async function pushBook(book, { includeHeavy = false, quiet = false } = {}) {
     dirty: true
   });
 
+  const emitProgress = pct => {
+    const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+    setBookStatus(bookId, { status: 'uploading', progress: clamped, canCancel: true });
+    if (onProgress) onProgress(clamped);
+    else if (!quiet) setStatus('syncing', `Envoi « ${book.title || enqueteId} » · ${clamped} %`, clamped);
+  };
+
   try {
     setBookStatus(bookId, { status: 'uploading', progress: 0, error: '', canCancel: true, canRetry: false });
-    if (!quiet) setStatus('syncing', `Envoi « ${book.title || enqueteId} »…`);
+    if (onProgress) onProgress(0);
+    else if (!quiet) setStatus('syncing', `Envoi « ${book.title || enqueteId} » · 0 %`, 0);
 
     const rootFolderId = await findOrCreateFolder();
     const enqFolders = await findOrCreateEnqueteFolders(rootFolderId, enqueteId, book.title);
@@ -1378,11 +1396,11 @@ async function pushBook(book, { includeHeavy = false, quiet = false } = {}) {
               trackingId: bookId,
               onProgress: (_pct, loaded) => {
                 const overall = Math.min(95, Math.round(((doneBytes + loaded) / totalUpBytes) * 95));
-                setBookStatus(bookId, { status: 'uploading', progress: overall, canCancel: true });
-                if (!quiet) setStatus('syncing', `Envoi « ${book.title || enqueteId} » · ${overall} %`);
+                emitProgress(overall);
               }
             });
             doneBytes += p.blob.size;
+            emitProgress(Math.min(95, Math.round((doneBytes / totalUpBytes) * 95)));
             uploadedMap.set(p.hash, res.id);
             await cachePut('assets', { hash: p.hash, blob: p.blob, mime: p.mime, size: p.blob.size, cachedAt: Date.now() });
           }
@@ -1410,8 +1428,7 @@ async function pushBook(book, { includeHeavy = false, quiet = false } = {}) {
               trackingId: bookId,
               onProgress: pct => {
                 const overall = Math.min(95, Math.round(pct * 0.95));
-                setBookStatus(bookId, { status: 'uploading', progress: overall, canCancel: true });
-                if (!quiet) setStatus('syncing', `Envoi « ${book.title || enqueteId} » · ${overall} %`);
+                emitProgress(overall);
               }
             });
             driveId = res.id;
@@ -1436,7 +1453,7 @@ async function pushBook(book, { includeHeavy = false, quiet = false } = {}) {
         trackingId: bookId,
         onProgress: pct => {
           const overall = needHeavy ? Math.min(99, 95 + Math.round(pct * 0.04)) : Math.min(99, pct);
-          setBookStatus(bookId, { status: 'uploading', progress: overall, canCancel: true });
+          emitProgress(overall);
         }
       });
     } catch (upErr) {
@@ -1451,7 +1468,7 @@ async function pushBook(book, { includeHeavy = false, quiet = false } = {}) {
           trackingId: bookId,
           onProgress: pct => {
             const overall = needHeavy ? Math.min(99, 95 + Math.round(pct * 0.04)) : Math.min(99, pct);
-            setBookStatus(bookId, { status: 'uploading', progress: overall, canCancel: true });
+            emitProgress(overall);
           }
         });
       } else {
@@ -1566,7 +1583,7 @@ async function purgeOrphanedEnquete(enqueteId, bookId, H, { removeLocalIfClean =
   }
 }
 
-async function pullRemoteEnqueteDetailed(meta, { forceHeavy = false, verifyDriveExists = false } = {}) {
+async function pullRemoteEnqueteDetailed(meta, { forceHeavy = false, verifyDriveExists = false, onProgress = null, silent = false } = {}) {
   if (!authReady || !currentUser || !meta?.id) return { outcome: 'skipped', detail: 'Ignorée' };
   const enqueteId = sanitizeId(meta.id);
   if (pendingQueue.get(enqueteId)?.reason === 'delete') return { outcome: 'purged', detail: 'Suppression en attente' };
@@ -1622,12 +1639,21 @@ async function pullRemoteEnqueteDetailed(meta, { forceHeavy = false, verifyDrive
   pullingIds.add(enqueteId);
   const wasMissing = !localBook;
   const startedBgStatus = !busy;
+  const emitDlProgress = pct => {
+    const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+    setBookStatus(bookId, { status: 'downloading', progress: clamped, canCancel: true });
+    if (onProgress) onProgress(clamped);
+    else if (startedBgStatus && !silent) setStatus('syncing', `Récup. « ${meta.nom || enqueteId} » · ${clamped} %`, clamped);
+  };
   try {
-    setBookStatus(bookId, { status: 'downloading', progress: 5, error: '', canCancel: true, canRetry: false });
-    if (startedBgStatus) setStatus('syncing', `Récupération « ${meta.nom || enqueteId} »…`);
+    setBookStatus(bookId, { status: 'downloading', progress: 0, error: '', canCancel: true, canRetry: false });
+    if (onProgress) onProgress(0);
+    else if (startedBgStatus && !silent) setStatus('syncing', `Récup. « ${meta.nom || enqueteId} » · 0 %`, 0);
     let remoteState = null;
     if (!localBook || !localCache || localCache.stateHash !== meta.stateHash || forceHeavy) {
-      const sBlob = await downloadDriveBlob(meta.stateDriveId, meta.nom || enqueteId, null, true, bookId);
+      const sBlob = await downloadDriveBlob(meta.stateDriveId, meta.nom || enqueteId, pct => {
+        emitDlProgress(pieces.length ? Math.round(pct * 0.08) : Math.min(98, Math.round(pct * 0.98)));
+      }, true, bookId);
       remoteState = JSON.parse(await sBlob.text());
     } else {
       remoteState = buildLightState(localBook);
@@ -1655,19 +1681,34 @@ async function pullRemoteEnqueteDetailed(meta, { forceHeavy = false, verifyDrive
     let reconstructedFile = null;
 
     if (pieces.length && (forceHeavy || !localFileExists || !samePieces)) {
-      let done = 0;
+      const totalBytes = pieces.reduce((a, p) => a + (Number(p.taille) || 0), 0);
+      const useBytes = totalBytes > 0;
+      let doneBytes = 0;
+      let doneCount = 0;
+      const calcOverall = (extraLoaded = 0, extraTotal = 0) => {
+        if (useBytes) {
+          return Math.min(98, 8 + Math.round(((doneBytes + extraLoaded) / totalBytes) * 90));
+        }
+        const frac = extraTotal > 0 ? Math.min(1, extraLoaded / extraTotal) : 0;
+        return Math.min(98, 8 + Math.round(((doneCount + frac) / pieces.length) * 90));
+      };
       const getPieceCached = async piece => {
         if (cancelRequested) throw new Error('Téléchargement annulé.');
+        const pSize = Number(piece.taille) || 0;
         const cached = await cacheGet('assets', piece.hash);
         if (cached?.blob) {
-          done++;
-          setBookStatus(bookId, { status: 'downloading', progress: Math.min(95, Math.round((done / pieces.length) * 95)), canCancel: true });
+          doneCount++;
+          doneBytes += pSize;
+          emitDlProgress(calcOverall());
           return cached.blob;
         }
-        const blob = await downloadDriveBlob(piece.driveId, piece.nom || piece.hash, null, true, bookId);
+        const blob = await downloadDriveBlob(piece.driveId, piece.nom || piece.hash, (_pct, loaded, total) => {
+          emitDlProgress(calcOverall(loaded, total || pSize));
+        }, true, bookId);
         await cachePut('assets', { hash: piece.hash, blob, mime: piece.mime || blob.type, size: blob.size, cachedAt: Date.now() });
-        done++;
-        setBookStatus(bookId, { status: 'downloading', progress: Math.min(95, Math.round((done / pieces.length) * 95)), canCancel: true });
+        doneCount++;
+        doneBytes += pSize || blob.size;
+        emitDlProgress(calcOverall());
         return blob;
       };
 
@@ -1950,8 +1991,16 @@ async function exportToCloud() {
     for (let i = 0; i < localBooks.length; i++) {
       if (cancelRequested) break;
       const b = localBooks[i];
-      setStatus('syncing', `Synchro (${i + 1}/${localBooks.length})…`);
-      const ok = await pushBook(b, { includeHeavy: true, quiet: true });
+      const basePct = Math.round((i / localBooks.length) * 100);
+      setStatus('syncing', `Envoi (${i + 1}/${localBooks.length}) · ${basePct} %`, basePct);
+      const ok = await pushBook(b, {
+        includeHeavy: true,
+        quiet: true,
+        onProgress: pct => {
+          const totalPct = Math.min(99, Math.round(((i + pct / 100) / localBooks.length) * 100));
+          setStatus('syncing', `Envoi (${i + 1}/${localBooks.length}) · ${totalPct} %`, totalPct);
+        }
+      });
       const st = getBookStatus(b.id);
       if (ok) {
         okCount++;
@@ -2025,8 +2074,16 @@ async function importFromCloud({ silent = false } = {}) {
       if (cancelRequested) break;
       const m = metas[i];
       remoteMetaById.set(sanitizeId(m.id), m);
-      if (!silent) setStatus('syncing', `Vérification (${i + 1}/${metas.length})…`);
-      const res = await pullRemoteEnqueteDetailed(m, { verifyDriveExists: true });
+      const basePct = Math.round((i / metas.length) * 100);
+      if (!silent) setStatus('syncing', `Vérif. (${i + 1}/${metas.length}) · ${basePct} %`, basePct);
+      const res = await pullRemoteEnqueteDetailed(m, {
+        verifyDriveExists: true,
+        silent,
+        onProgress: pct => {
+          const totalPct = Math.min(99, Math.round(((i + pct / 100) / metas.length) * 100));
+          if (!silent) setStatus('syncing', `Récup. (${i + 1}/${metas.length}) · ${totalPct} %`, totalPct);
+        }
+      });
       if (res.outcome === 'added') { okCount++; addedCount++; }
       else if (res.outcome === 'updated') { okCount++; updatedCount++; }
       else if (res.outcome === 'local_newer') { okCount++; keptLocalCount++; }
@@ -2287,6 +2344,7 @@ function getState() {
     name: currentUser ? (currentUser.displayName || currentUser.email || '') : '',
     status: syncStatus,
     label: syncLabel,
+    progress: syncProgress,
     lastError,
     lastExportAt,
     lastImportAt,

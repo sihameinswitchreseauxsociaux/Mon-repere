@@ -294,7 +294,18 @@ function sortedBooks() {
 }
 const welcomeName = () => ((S.settings.welcome && S.settings.welcome.name) || '').trim() || DEF.welcome.name;
 function cloudState() {
-  return window.FB_SYNC ? window.FB_SYNC.getState() : { ready: false, signedIn: false, busy: false, email: '', name: '', status: 'off', label: '', lastExportAt: 0, lastImportAt: 0 };
+  return window.FB_SYNC ? window.FB_SYNC.getState() : { ready: false, signedIn: false, busy: false, email: '', name: '', status: 'off', label: '', progress: null, lastExportAt: 0, lastImportAt: 0 };
+}
+function renderGlobalSyncProgress(st) {
+  const active = !!(st.busy || st.activeTransfer || st.status === 'syncing');
+  if (!active) return null;
+  const pct = (typeof st.progress === 'number' && Number.isFinite(st.progress)) ? Math.max(0, Math.min(100, Math.round(st.progress))) : null;
+  return h('div', { style: 'margin-top:6px' },
+    h('div', { style: 'display:flex;justify-content:space-between;gap:8px;font-size:11.5px;color:var(--accent);font-weight:700;margin-bottom:3px' },
+      h('span', { style: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, st.label || 'Transfert en cours…'),
+      h('span', { style: 'flex:none' }, pct != null ? `${pct} %` : '…')),
+    h('div', { class: 'sync-prog', style: 'margin-top:0;height:6px;border-radius:3px' },
+      h('i', { style: `width:${pct != null ? pct : 12}%` })));
 }
 function fmtCloudDate(ms) {
   if (!ms) return '';
@@ -429,6 +440,7 @@ function openCloudSyncModal() {
         h('div', { class: 'cloud-box' },
           h('div', { class: 'cb-email' }, st.email || st.name),
           h('div', { class: 'cb-st' }, statusTxt),
+          renderGlobalSyncProgress(st),
           st.status === 'error' && st.lastError ? h('div', { class: 'cb-st', style: 'margin-top:4px;color:#ffb3b6;word-break:break-word' }, st.lastError) : null,
           st.needsDriveAuth ? h('div', { class: 'note', style: 'margin-top:8px;font-size:12.5px' },
             'Cliquez une seule fois ci-dessous pour autoriser l’accès au dossier « Enquêtes – Sauvegarde ». L’accès se renouvellera ensuite automatiquement sans reconnexion.',
@@ -4363,13 +4375,14 @@ function openSettings() {
             h('div', { class: 'cb-row' },
               h('div', {},
                 h('div', { class: 'cb-email' }, cst.signedIn ? (cst.email || cst.name) : 'Non connecté'),
-                h('div', { class: 'cb-st' }, cst.signedIn
+                h('div', { class: 'cb-st', id: 'set-cloud-st' }, cst.signedIn
                   ? (cst.status === 'offline' ? 'Hors-ligne — synchronisation en attente du réseau.'
                     : (cst.needsDriveAuth ? 'Autorisation Google Drive requise (une seule fois).'
                       : (cActive ? (cst.label || 'Transfert en cours…')
                         : (cst.autoSyncPaused ? 'Synchronisation automatique suspendue — mode manuel uniquement.'
                           : (cMeta.length ? cMeta.join(' · ') : 'Google Drive connecté · métadonnées Firestore temps réel')))))
                   : 'Connectez votre compte Google pour synchroniser vos enquêtes sans reconnexion à chaque ouverture.'),
+                h('div', { id: 'set-cloud-prog' }, cst.signedIn ? renderGlobalSyncProgress(cst) : null),
                 cst.signedIn && cst.status === 'error' && cst.lastError ? h('div', { class: 'cb-st', style: 'margin-top:4px;color:#ffb3b6;word-break:break-word' }, cst.lastError) : null)),
             !cst.signedIn ? h('div', { style: 'margin-top:10px' },
               googleDriveBtn('Se connecter avec Google', async () => { if (window.FB_SYNC && await window.FB_SYNC.signIn()) render(); })) : null,
@@ -4443,7 +4456,26 @@ function openSettings() {
   }
   async function updPersist() { const e = $('#pst'); if (!e) return; try { const p = navigator.storage && navigator.storage.persisted ? await navigator.storage.persisted() : false; e.textContent = p ? 'Oui : le navigateur ne devrait pas effacer vos données' : 'Non accordé : faites des copies de secours'; } catch (_) { e.textContent = 'Indisponible'; } }
   async function askPersist() { try { const ok = await navigator.storage.persist(); toast(ok ? 'Stockage protégé ✓' : 'Refusé par le navigateur (essayez après installation sur l’écran d’accueil)', 3500); } catch (_) { toast('Indisponible'); } updPersist(); }
-  render(); sm = openModal('Paramètres', body, [{ label: 'Fermer', cls: 'pri', value: 1 }], { full: true });
+  let unsubCloud = null;
+  let lastSetActive = !!(cloudState().busy || cloudState().activeTransfer || cloudState().status === 'syncing');
+  if (window.FB_SYNC) {
+    unsubCloud = window.FB_SYNC.subscribe(cst => {
+      const box = $('#set-cloud-prog');
+      const stEl = $('#set-cloud-st');
+      const isAct = !!(cst.busy || cst.activeTransfer || cst.status === 'syncing');
+      if (box) {
+        box.innerHTML = '';
+        const node = cst.signedIn ? renderGlobalSyncProgress(cst) : null;
+        if (node) box.append(node);
+      }
+      if (stEl && cst.signedIn && isAct) stEl.textContent = cst.label || 'Transfert en cours…';
+      if (isAct !== lastSetActive) {
+        lastSetActive = isAct;
+        render();
+      }
+    });
+  }
+  render(); sm = openModal('Paramètres', body, [{ label: 'Fermer', cls: 'pri', value: 1 }], { full: true, onclose: () => { unsubCloud && unsubCloud(); } });
 }
 function drawShape(done) {
   const c = h('canvas', { id: 'pad', width: 520, height: 520 }); const ctx = c.getContext('2d'); let strokes = [], cur = null;
