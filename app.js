@@ -1115,26 +1115,32 @@ const foldMatch = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]
 const SOLVING_BOOKS = new Map();
 const SOLVE_PROGRESS = new Map();
 const SOLVE_LISTENERS = new Set();
+const RATE_LIMITED_MODELS = new Map(); // modelId -> timestamp
 const SOLVER_MODEL_OPTIONS = [
-  ['auto', 'Auto (Flash-Lite gratuit)'],
-  ['gemini-3.5-flash-lite', 'Gemini 3.5 Flash-Lite (rapide)'],
-  ['gemini-3.8-flash', 'Gemini 3.8 Flash (équilibré)'],
-  ['gemini-4-hydrogen', 'Gemini 4 Hydrogen (avancé)']
+  ['auto', 'Auto (Flash-Lite gratuit · recommandé)'],
+  ['gemini-3.5-flash-lite', 'Gemini 3.5 Flash-Lite (gratuit, sans carte)'],
+  ['gemini-3.8-flash', 'Gemini 3.8 Flash (quota gratuit limité / 20 par jour)'],
+  ['gemini-4-hydrogen', 'Gemini 4 Hydrogen (nécessite facturation / quota Pro)']
 ];
 const solverModelLabel = id => {
   const m = SOLVER_MODEL_OPTIONS.find(x => x[0] === id);
   return m ? m[1] : (id || 'Auto');
+};
+const isModelRateLimited = id => {
+  const ts = RATE_LIMITED_MODELS.get(id);
+  return !!(ts && Date.now() - ts < 10 * 60 * 1000);
 };
 const isRateLimitMsg = msg => /(429|quota|rate limit|limite de requ)/i.test(String(msg || ''));
 function notifySolveChange(bookId) {
   for (const fn of SOLVE_LISTENERS) { try { fn(bookId); } catch (_) { } }
 }
 async function shrinkDataUrlForAi(url, maxDim = 960, quality = 0.82, maxBytes = 240000) {
-  if (typeof url !== 'string' || !url.startsWith('data:image/')) return '';
+  if (typeof url !== 'string' || (!url.startsWith('data:image/') && !/^blob:|^https?:/i.test(url))) return '';
   const isRaster = /^data:image\/(jpeg|jpg|png|webp|gif);/i.test(url);
   if (isRaster && url.length <= maxBytes) return url;
   return new Promise(resolve => {
     const im = new Image();
+    if (/^https?:/i.test(url)) im.crossOrigin = 'anonymous';
     im.onload = () => {
       try {
         const w = im.naturalWidth || 1, hgt = im.naturalHeight || 1;
@@ -1367,93 +1373,137 @@ function solveDynBook(bookId, opts = {}) {
         `Tu es un détective logicien expert chargé de résoudre une enquête du Club des Enquêteurs.\n` +
         `Analyse TOUS les indices (textes, images jointes, coups de pouce, énigmes, chiffres, positions page/ligne/colonne, lettres, badges) pour identifier l’UNIQUE suspect coupable.\n` +
         (hasPortraits
-          ? `Des portraits existent dans l’enquête mais ne sont pas joints ici ; exploite d’abord tous les autres indices. Si un indice physique visuel est vraiment indispensable pour trancher entre plusieurs finalistes, explique exactement quels suspects restent en lice dans "analyse" et "reason".\n`
-          : `Il n’y a AUCUN portrait caché dans cette enquête : toutes les informations nécessaires (prénoms, page p, ligne L, colonne col, rang #, nombre de lettres, indices et images d’indices) sont fournies. La solution est 100 % déductible : résous chaque indice étape par étape sans abandonner.\n`) +
-        `Ne devine pas au hasard : vérifie que le suspect choisi satisfait TOUS les indices.\n` +
-        `Réponds UNIQUEMENT par un objet JSON valide commençant OBLIGATOIREMENT par le champ "analyse" (raisonnement détaillé indice par indice) :\n` +
-        `{"analyse":"1) Indice 1 : ... 2) Indice 2 : ... Candidats restants : ...","solved":true,"confidence":"high"|"medium"|"low","culpritSid":"sid exact","culpritName":"nom exact","culpritValues":["valeur 1","valeur 2"],"reason":"résumé précis expliquant pourquoi ce suspect est le seul coupable (ou ce qui reste bloquant)"}\n` +
-        `Si tu ne peux vraiment pas conclure avec certitude, mets "solved":false mais détaille impérativement dans "analyse" et "reason" ce que chaque indice donne et les suspects encore en lice.`;
+          ? `Des portraits existent dans l’enquête mais ne sont pas joints ici ; exploite d’abord tous les autres indices. Si un indice physique visuel est vraiment indispensable pour trancher entre plusieurs finalistes, explique exactement quels suspects restent en lice.\n`
+          : `Il n’y a AUCUN portrait caché dans cette enquête : toutes les informations nécessaires (prénoms, page p, ligne L, colonne col, rang #, nombre de lettres len/V/C, indices et images d’indices) sont fournies. La solution est 100 % déductible : vérifie chaque indice méthodiquement.\n`) +
+        `PROCÉDURE OBLIGATOIRE :\n` +
+        `1) Commence par rédiger en français clair une section "ANALYSE :" détaillant CHAQUE indice (ce qu’il indique, les prénoms/suspects éliminés ou retenus, et les finalistes).\n` +
+        `2) Termine OBLIGATOIREMENT par un unique bloc JSON valide (et rien après) de la forme :\n` +
+        "```json\n" +
+        `{"solved":true,"confidence":"high"|"medium"|"low","culpritSid":"sid exact","culpritName":"nom exact","culpritValues":["valeur 1","valeur 2"],"reason":"résumé court et précis"}\n` +
+        "```\n" +
+        `Ne devine pas au hasard. Si tu n’arrives vraiment pas à conclure, mets "solved":false dans le JSON final, et explique clairement dans "ANALYSE :" et "reason" quel indice te bloque et quels candidats restent possibles.`;
+
+      const splitAnalysisAndJson = rawText => {
+        const txt = String(rawText || '').trim();
+        if (!txt) return { prose: '', parsed: null };
+        const parsed = parseJsonFromAiText(txt);
+        let prose = txt
+          .replace(/```(?:json)?[\s\S]*?```/ig, '')
+          .trim();
+        const firstBrace = prose.lastIndexOf('{');
+        if (firstBrace >= 0 && prose.indexOf('"solved"', firstBrace) >= 0) {
+          prose = prose.slice(0, firstBrace).trim();
+        }
+        return { prose, parsed };
+      };
 
       const runWithModel = async modelId => {
         setProgress({ phase: `Analyse IA (${solverModelLabel(modelId)})…`, model: modelId });
-        const res = await window.FB_SYNC.callAi({
-          model: modelId,
-          system: sysInstruction,
-          prompt: promptLines.join('\n'),
-          images,
-          jsonMode: true
-        });
-        if (res && res.ok === false) {
-          return { workerError: res.error || 'Impossible de résoudre cette enquête pour le moment.', rateLimited: res.code === 'rate_limit', modelUsed: (res && res.model) || modelId };
-        }
-        const rawOutput = (res && (res.solution || res.text || res.output || res.result || res.answer || res.candidates?.[0]?.content?.parts?.[0]?.text)) || null;
-        const parsed = parseJsonFromAiText(rawOutput);
-        const modelUsed = (res && res.model) || modelId;
-        const rawPreview = rawOutput ? String(typeof rawOutput === 'object' ? JSON.stringify(rawOutput) : rawOutput).trim() : '';
-        if (!parsed || !parsed.solved) {
-          const analyseTxt = String(parsed?.analyse || (!parsed && rawPreview ? rawPreview.slice(0, 1200) : '') || '').trim();
-          const reasonTxt = String(parsed?.reason || parsed?.explication || (!parsed && rawPreview ? rawPreview.slice(0, 500) : '') || 'Impossible de conclure avec certitude.').trim();
-          return {
-            solution: {
-              solved: false,
-              confidence: parsed?.confidence || 'low',
-              reason: reasonTxt,
-              analyse: analyseTxt,
-              modelUsed
-            }
-          };
-        }
-        const matchBySid = records.find(r => r.sid === String(parsed.culpritSid || '').trim());
-        const matchByName = !matchBySid && parsed.culpritName
-          ? records.find(r => r.nomNorm === foldMatch(parsed.culpritName))
-          : null;
-        const rec = matchBySid || matchByName || null;
-        if (!rec) {
-          return {
-            solution: {
-              solved: false,
-              confidence: 'low',
-              reason: parsed.reason ? `Suspect « ${parsed.culpritName || parsed.culpritSid || '?'} » introuvable dans la liste (${parsed.reason}).` : 'Le suspect trouvé ne correspond pas exactement à la liste.',
-              analyse: String(parsed.analyse || '').trim(),
-              modelUsed
-            }
-          };
-        }
-        const buildExpectedValues = () => {
-          if (!reponseChamps.length) {
-            if (Array.isArray(parsed.culpritValues) && parsed.culpritValues.length) return parsed.culpritValues.map(String);
-            return [rec.nom, rec.fields.code || (rec.page_num > 1 ? String(rec.page_num) : '')].filter(Boolean);
-          }
-          return reponseChamps.map((ch, idx) => {
-            const fc = foldMatch(ch);
-            if (idx === 0 || /prenom|nom/.test(fc)) return rec.nom;
-            if (/page/.test(fc)) return String(rec.page_num);
-            for (const [fk, fv] of Object.entries(rec.fields || {})) {
-              if (foldMatch(fk) === fc || foldMatch(fk).includes(fc) || fc.includes(foldMatch(fk))) return String(fv);
-            }
-            if (Array.isArray(parsed.culpritValues) && parsed.culpritValues[idx]) return String(parsed.culpritValues[idx]);
-            return '';
+        try {
+          const res = await window.FB_SYNC.callAi({
+            model: modelId,
+            system: sysInstruction,
+            prompt: promptLines.join('\n'),
+            images,
+            jsonMode: false
           });
-        };
-        return {
-          solution: {
-            solved: true,
-            confidence: parsed.confidence || 'medium',
-            sid: rec.sid,
-            name: rec.nom,
-            pageNum: rec.page_num,
-            ordrePage: rec.ordre_page,
-            values: buildExpectedValues(),
-            fields: rec.fields,
-            reason: String(parsed.reason || ''),
-            analyse: String(parsed.analyse || ''),
-            modelUsed
+          if (res && res.ok === false) {
+            const errMsg = res.error || 'Impossible de résoudre cette enquête pour le moment.';
+            const rl = res.code === 'rate_limit' || isRateLimitMsg(errMsg);
+            if (rl) RATE_LIMITED_MODELS.set(modelId, Date.now());
+            return { workerError: errMsg, rateLimited: rl, modelUsed: (res && res.model) || modelId };
           }
-        };
+          RATE_LIMITED_MODELS.delete(modelId);
+          const rawOutput = (res && (res.solution || res.text || res.output || res.result || res.answer || res.candidates?.[0]?.content?.parts?.[0]?.text)) || null;
+          const modelUsed = (res && res.model) || modelId;
+          const rawPreview = rawOutput ? String(typeof rawOutput === 'object' ? JSON.stringify(rawOutput) : rawOutput).trim() : '';
+          const { prose, parsed } = (typeof rawOutput === 'object' && rawOutput !== null)
+            ? { prose: String(rawOutput.analyse || ''), parsed: rawOutput }
+            : splitAnalysisAndJson(rawPreview);
+          if (!parsed || !parsed.solved) {
+            const analyseTxt = String(prose || parsed?.analyse || (!parsed && rawPreview ? rawPreview.slice(0, 1500) : '') || '').trim();
+            const reasonTxt = String(parsed?.reason || parsed?.explication || (analyseTxt ? analyseTxt.split('\n').filter(Boolean).slice(-1)[0].slice(0, 260) : '') || 'Impossible de conclure avec certitude.').trim();
+            return {
+              solution: {
+                solved: false,
+                confidence: parsed?.confidence || 'low',
+                reason: reasonTxt,
+                analyse: analyseTxt,
+                modelUsed
+              }
+            };
+          }
+          const matchBySid = records.find(r => r.sid === String(parsed.culpritSid || '').trim());
+          const matchByName = !matchBySid && parsed.culpritName
+            ? records.find(r => r.nomNorm === foldMatch(parsed.culpritName))
+            : null;
+          const rec = matchBySid || matchByName || null;
+          if (!rec) {
+            return {
+              solution: {
+                solved: false,
+                confidence: 'low',
+                reason: parsed.reason ? `Suspect « ${parsed.culpritName || parsed.culpritSid || '?'} » introuvable dans la liste (${parsed.reason}).` : 'Le suspect trouvé ne correspond pas exactement à la liste.',
+                analyse: String(prose || parsed.analyse || '').trim(),
+                modelUsed
+              }
+            };
+          }
+          const buildExpectedValues = () => {
+            if (!reponseChamps.length) {
+              if (Array.isArray(parsed.culpritValues) && parsed.culpritValues.length) return parsed.culpritValues.map(String);
+              return [rec.nom, rec.fields.code || (rec.page_num > 1 ? String(rec.page_num) : '')].filter(Boolean);
+            }
+            return reponseChamps.map((ch, idx) => {
+              const fc = foldMatch(ch);
+              if (idx === 0 || /prenom|nom/.test(fc)) return rec.nom;
+              if (/page/.test(fc)) return String(rec.page_num);
+              for (const [fk, fv] of Object.entries(rec.fields || {})) {
+                if (foldMatch(fk) === fc || foldMatch(fk).includes(fc) || fc.includes(foldMatch(fk))) return String(fv);
+              }
+              if (Array.isArray(parsed.culpritValues) && parsed.culpritValues[idx]) return String(parsed.culpritValues[idx]);
+              return '';
+            });
+          };
+          return {
+            solution: {
+              solved: true,
+              confidence: parsed.confidence || 'medium',
+              sid: rec.sid,
+              name: rec.nom,
+              pageNum: rec.page_num,
+              ordrePage: rec.ordre_page,
+              values: buildExpectedValues(),
+              fields: rec.fields,
+              reason: String(parsed.reason || ''),
+              analyse: String(prose || parsed.analyse || ''),
+              modelUsed
+            }
+          };
+        } catch (mErr) {
+          const mMsg = String(mErr?.message || '');
+          const rl = mErr?.code === 'rate_limit' || Number(mErr?.status || 0) === 429 || isRateLimitMsg(mMsg);
+          if (rl) {
+            RATE_LIMITED_MODELS.set(modelId, Date.now());
+            return {
+              workerError: `Quota gratuit Google atteint sur ${solverModelLabel(modelId)}. Utilisez « Gemini 3.5 Flash-Lite » (gratuit sans carte).`,
+              rateLimited: true,
+              modelUsed: modelId
+            };
+          }
+          throw mErr;
+        }
       };
 
       let attempt = await runWithModel(workerModel);
-      if (requestedModel === 'auto' && (!attempt.solution || !attempt.solution.solved)) {
+      if (attempt.rateLimited && workerModel !== 'gemini-3.5-flash-lite' && !isModelRateLimited('gemini-3.5-flash-lite')) {
+        setProgress({ phase: 'Bascule automatique vers Gemini 3.5 Flash-Lite (gratuit)…', model: 'gemini-3.5-flash-lite' });
+        const fallbackLite = await runWithModel('gemini-3.5-flash-lite');
+        if (fallbackLite && !fallbackLite.rateLimited) {
+          attempt = fallbackLite;
+          b._solError = `Quota atteint sur ${solverModelLabel(workerModel)} → analyse effectuée avec Gemini 3.5 Flash-Lite.`;
+        }
+      } else if (requestedModel === 'auto' && (!attempt.solution || !attempt.solution.solved) && !isModelRateLimited('gemini-3.8-flash')) {
         try {
           setProgress({ phase: 'Approfondissement avec Gemini 3.8 Flash…', model: 'gemini-3.8-flash' });
           const escalated = await runWithModel('gemini-3.8-flash');
@@ -1471,7 +1521,7 @@ function solveDynBook(bookId, opts = {}) {
         return null;
       }
       const solution = attempt.solution;
-      b._solError = '';
+      if (!attempt.rateLimited && !(b._solError || '').includes('Bascule')) b._solError = '';
       dyn._solution = solution;
       b._sol = solution;
       if (S.cur && S.cur.id === bookId && S.dyn) S.dyn._solution = solution;
@@ -2529,20 +2579,28 @@ async function openAidsModal() {
     if (!sol || !sol.solved) {
       const errText = b._solError || '';
       const usedModel = sol && sol.modelUsed ? solverModelLabel(sol.modelUsed) : '';
-      const detailAnalyse = sol && sol.analyse && sol.analyse !== sol.reason ? sol.analyse : '';
+      const detailAnalyse = sol && sol.analyse ? sol.analyse : '';
+      const showTry38 = sol && !sol.solved && sol.modelUsed === 'gemini-3.5-flash-lite' && !isModelRateLimited('gemini-3.8-flash');
+      const showTry4 = sol && !sol.solved && sol.modelUsed === 'gemini-3.8-flash' && !isModelRateLimited('gemini-4-hydrogen');
+      const showTryLite = isRateLimitMsg(errText) && !isModelRateLimited('gemini-3.5-flash-lite');
       put(body,
         h('div', { class: 'aid-card' },
           h('strong', {}, 'Solution cachée non disponible'),
           h('small', {}, (sol && sol.reason)
             ? `Dernière analyse${usedModel ? ` (${usedModel})` : ''} : ${sol.reason}`
             : 'Cette enquête n’a pas encore été analysée en arrière-plan (ou a été importée avant cette mise à jour).'),
-          detailAnalyse ? h('div', { class: 'aid-res', style: 'margin:8px 0;font-size:12px;line-height:1.4;white-space:pre-wrap;max-height:180px;overflow:auto' }, detailAnalyse) : null,
+          detailAnalyse && detailAnalyse !== (sol && sol.reason)
+            ? h('div', { class: 'aid-res', style: 'margin:8px 0;font-size:12px;line-height:1.45;white-space:pre-wrap;max-height:220px;overflow:auto' }, detailAnalyse)
+            : null,
           errText ? h('div', { class: 'aid-res warn', style: 'margin:6px 0 8px' }, errText) : null,
+          (isModelRateLimited('gemini-3.8-flash') || isModelRateLimited('gemini-4-hydrogen'))
+            ? h('div', { class: 'hint', style: 'margin:6px 0' }, 'Sur clé Google AI Studio gratuite (sans carte bancaire), seul « Gemini 3.5 Flash-Lite » est disponible librement lorsque les autres modèles atteignent leur quota gratuit.')
+            : null,
           h('div', { style: 'margin:8px 0 10px' },
             h('div', { style: 'font-size:12px;color:var(--mut)' }, 'Modèle d’analyse :'),
             mkModelSelect()),
           h('div', { class: 'aid-btns' },
-            (sol && !sol.solved && sol.modelUsed === 'gemini-3.5-flash-lite') ? h('button', {
+            showTry38 ? h('button', {
               class: 'btn pri',
               onclick: async ev => {
                 const btn = ev.currentTarget;
@@ -2553,7 +2611,7 @@ async function openAidsModal() {
                 renderBody();
               }
             }, 'Réessayer avec Gemini 3.8 Flash') : null,
-            (sol && !sol.solved && sol.modelUsed === 'gemini-3.8-flash') ? h('button', {
+            showTry4 ? h('button', {
               class: 'btn pri',
               onclick: async ev => {
                 const btn = ev.currentTarget;
@@ -2564,7 +2622,7 @@ async function openAidsModal() {
                 renderBody();
               }
             }, 'Réessayer avec Gemini 4 Hydrogen') : null,
-            isRateLimitMsg(errText) ? h('button', {
+            showTryLite ? h('button', {
               class: 'btn pri',
               onclick: async ev => {
                 const btn = ev.currentTarget;
@@ -2574,9 +2632,9 @@ async function openAidsModal() {
                 sol = await resolveBookSolution(b);
                 renderBody();
               }
-            }, 'Essayer avec Gemini 3.5 Flash-Lite') : null,
+            }, 'Utiliser Gemini 3.5 Flash-Lite (gratuit)') : null,
             h('button', {
-              class: (isRateLimitMsg(errText) || (sol && !sol.solved && (sol.modelUsed === 'gemini-3.5-flash-lite' || sol.modelUsed === 'gemini-3.8-flash'))) ? 'btn' : 'btn pri',
+              class: (showTryLite || showTry38 || showTry4) ? 'btn' : 'btn pri',
               onclick: async ev => {
                 const btn = ev.currentTarget;
                 btn.disabled = true; btn.textContent = 'Analyse en cours…';
