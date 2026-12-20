@@ -1251,6 +1251,8 @@ function dataUrlToInlineImage(url) {
 function cleanAiPlainText(raw) {
   let s = String(raw || '').replace(/\r\n?/g, '\n');
   s = s.replace(/\*\*([^*\n]+)\*\*/g, '$1').replace(/__([^_\n]+)__/g, '$1');
+  s = s.replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,;:]|$)/g, '$1$2');
+  s = s.replace(/\$([^$\n]{1,40})\$/g, '$1');
   s = s.replace(/^[ \t]{0,3}#{1,6}[ \t]+/gm, '');
   s = s.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
   return s;
@@ -1772,6 +1774,153 @@ function applyDeclarativeRules(records, rawRules) {
   }
   return { mode: strict.survivors.length > 160 ? 'too_many' : 'none', survivors: strict.survivors, logs: strict.logs };
 }
+function extractFrenchClueRulesFallback(clueItems) {
+  const numWords = { un: 1, une: 1, deux: 2, trois: 3, quatre: 4, cinq: 5, six: 6, sept: 7, huit: 8, neuf: 9, dix: 10, onze: 11, douze: 12, treize: 13, quatorze: 14, quinze: 15, seize: 16 };
+  const parseFrNum = tok => {
+    const t = foldMatch(tok);
+    if (/^\d+$/.test(t)) return parseInt(t, 10);
+    return numWords[t] || null;
+  };
+  const rules = [];
+  for (const item of (clueItems || [])) {
+    const idx = item.clueIndex || (rules.length + 1);
+    const full = [item.texte || '', ...(item.notes || [])].join(' ').trim();
+    if (!full) continue;
+    const folded = foldMatch(full);
+
+    // 1. Page sans tréma sur le e (ë)
+    if (/(?:page|dossier)[^\n.]*(?:aucun|pas\s+de|sans)[^\n.]*(?:trema\s+sur\s+le\s+e|\be\s+trema|ë)/i.test(folded) || /trema\s+sur\s+le\s+e/i.test(folded) && /aucun|pas\s+de/i.test(folded)) {
+      rules.push({ clueIndex: idx, label: `Indice ${idx} (page sans ë)`, scope: 'exclude_page_if_any_suspect', match: { op: 'contains_raw_chars', chars: ['ë'] } });
+    }
+
+    // 2. Page éliminée si certains prénoms cités après ":" (ex: "Trois prénoms d’hiver se sont glissés dans le dossier : Neige, Blanche et Aurore.")
+    if (/(?:gliss|elimin|aucun|pas\s+de|interdit)/i.test(folded) && /prenom/i.test(folded)) {
+      const mList = full.match(/:\s*([A-ZÀ-ÖØ-Þ][^\n.!?]+)/);
+      if (mList && mList[1]) {
+        const names = mList[1]
+          .split(/\s*(?:,|;|\bet\b|\bou\b)\s*/i)
+          .map(x => x.replace(/["«»().]/g, '').trim())
+          .filter(x => /^[A-ZÀ-ÖØ-Þ][a-zà-öø-ÿA-ZÀ-ÖØ-Þœæ-]{1,24}$/.test(x));
+        if (names.length >= 1 && names.length <= 10) {
+          rules.push({ clueIndex: idx, label: `Indice ${idx} (pages avec ${names.join(', ')})`, scope: 'exclude_page_if_any_suspect', match: { op: 'name_in_fold', values: names } });
+        }
+      }
+    }
+
+    // 3. Aucune lettre descendante sous la ligne (g, j, p, q, y)
+    if (/(?:aucune|pas\s+de|sans)\s+lettre[^\n.]*(?:descend|jambage|sous\s+la\s+ligne)/i.test(folded)) {
+      rules.push({ clueIndex: idx, label: `Indice ${idx} (sans g,j,p,q,y minuscules)`, scope: 'suspect', match: { op: 'forbids_lowercase_letters', letters: ['g', 'j', 'p', 'q', 'y'] } });
+    }
+
+    // 4. Consonne ou voyelle initiale
+    if (/commence\s+par\s+une\s+consonne/i.test(folded)) {
+      rules.push({ clueIndex: idx, label: `Indice ${idx} (commence par consonne)`, scope: 'suspect', match: { op: 'starts_with_consonant', value: true } });
+    } else if (/commence\s+par\s+une\s+voyelle/i.test(folded)) {
+      rules.push({ clueIndex: idx, label: `Indice ${idx} (commence par voyelle)`, scope: 'suspect', match: { op: 'starts_with_vowel', value: true } });
+    }
+
+    // 5. Ne se termine pas par / se termine par une lettre
+    const mNotEnd = full.match(/ne\s+se\s+termine\s+pas\s+par\s+(?:un|une|la\s+lettre)?\s*["«']?([a-zA-ZÀ-ÿ])["»']?(?:\s|[.,;!?]|$)/i);
+    if (mNotEnd && mNotEnd[1]) {
+      rules.push({ clueIndex: idx, label: `Indice ${idx} (ne finit pas par ${mNotEnd[1]})`, scope: 'suspect', match: { op: 'forbids_ends_with', letters: [mNotEnd[1]] } });
+    } else {
+      const mEnd = full.match(/(?:^|[.,;\s])se\s+termine\s+par\s+(?:un|une|la\s+lettre)?\s*["«']?([a-zA-ZÀ-ÿ])["»']?(?:\s|[.,;!?]|$)/i);
+      if (mEnd && mEnd[1]) {
+        rules.push({ clueIndex: idx, label: `Indice ${idx} (finit par ${mEnd[1]})`, scope: 'suspect', match: { op: 'ends_with_letters', letters: [mEnd[1]] } });
+      }
+    }
+
+    // 6. Longueur en lettres (ignore "au moins une lettre du...")
+    const numPat = '(\\d+|deux|trois|quatre|cinq|six|sept|huit|neuf|dix|onze|douze|treize|quatorze|quinze|seize)';
+    const mGte = folded.match(new RegExp(`(?:${numPat}\\s+lettres?\\s+(?:ou\\s+plus|minimum)|au\\s+moins\\s+${numPat}\\s+lettres?(?!\\s+(?:du|de|d['’]|parmi)))`, 'i'));
+    const mLte = folded.match(new RegExp(`(?:${numPat}\\s+lettres?\\s+(?:ou\\s+moins|maximum)|au\\s+plus\\s+${numPat}\\s+lettres?)`, 'i'));
+    const mGt = folded.match(new RegExp(`plus\\s+de\\s+${numPat}\\s+lettres?`, 'i'));
+    const mLt = folded.match(new RegExp(`moins\\s+de\\s+${numPat}\\s+lettres?`, 'i'));
+    const mEq = folded.match(new RegExp(`(?:compte|comporte|fait|possede)\\s+(?:exactement\\s+)?${numPat}\\s+lettres?(?:\\s|[.,;!?]|$)`, 'i'));
+    if (mGte) {
+      const n = parseFrNum(mGte[1] || mGte[2]);
+      if (n && n >= 2) rules.push({ clueIndex: idx, label: `Indice ${idx} (longueur ≥ ${n})`, scope: 'suspect', match: { op: 'len_cmp', cmp: 'gte', value: n } });
+    } else if (mLte) {
+      const n = parseFrNum(mLte[1] || mLte[2]);
+      if (n && n >= 2) rules.push({ clueIndex: idx, label: `Indice ${idx} (longueur ≤ ${n})`, scope: 'suspect', match: { op: 'len_cmp', cmp: 'lte', value: n } });
+    } else if (mGt) {
+      const n = parseFrNum(mGt[1]);
+      if (n && n >= 1) rules.push({ clueIndex: idx, label: `Indice ${idx} (longueur > ${n})`, scope: 'suspect', match: { op: 'len_cmp', cmp: 'gt', value: n } });
+    } else if (mLt) {
+      const n = parseFrNum(mLt[1]);
+      if (n && n >= 2) rules.push({ clueIndex: idx, label: `Indice ${idx} (longueur < ${n})`, scope: 'suspect', match: { op: 'len_cmp', cmp: 'lt', value: n } });
+    } else if (mEq && !/ou\s+(?:plus|moins)/i.test(folded)) {
+      const n = parseFrNum(mEq[1]);
+      if (n && n >= 2) rules.push({ clueIndex: idx, label: `Indice ${idx} (longueur = ${n})`, scope: 'suspect', match: { op: 'len_cmp', cmp: 'eq', value: n } });
+    }
+
+    // 7. Lettre répétée / lettre en double
+    if (/(?:meme\s+lettre[^\n.]*(?:deux\s+fois|2\s+fois|repet)|lettre\s+en\s+double|double\s+lettre)/i.test(folded)) {
+      rules.push({ clueIndex: idx, label: `Indice ${idx} (lettre répétée)`, scope: 'suspect', match: { op: 'has_repeated_letter', value: true } });
+    }
+
+    // 8. Contient au moins une lettre du prénom de la victime (ex: "(Hugo)" ou ": Hugo" ou "d'Hugo" / "de Hugo")
+    const mVicPos = full.search(/lettre\s+du\s+pr[eé]nom/i);
+    if (mVicPos >= 0) {
+      const tailVic = full.slice(mVicPos);
+      const mCap = tailVic.match(/(?:^|[\s(:«"''’])([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿœæ-]{1,20})(?=$|[\s).,;!?»"'])/);
+      if (mCap && mCap[1]) {
+        const vName = mCap[1].trim();
+        const letters = [...new Set(foldMatch(vName).replace(/[^a-z]/g, '').split(''))];
+        if (letters.length) {
+          rules.push({ clueIndex: idx, label: `Indice ${idx} (lettre de ${vName})`, scope: 'suspect', match: { op: 'contains_any_letter', letters } });
+        }
+      }
+    }
+
+    // 9. Voisin suivant/précédent a le même nombre de voyelles
+    const mNb = folded.match(/(?:prenom|suspect)[^\n.]*qui\s+(suit|precede)[^\n.]*meme\s+nombre[^\n.]*voyelle/i);
+    if (mNb) {
+      rules.push({
+        clueIndex: idx,
+        label: `Indice ${idx} (même V que le ${mNb[1] === 'suit' ? 'suivant' : 'précédent'})`,
+        scope: 'suspect',
+        match: { op: 'compare_neighbor', offset: mNb[1] === 'suit' ? 1 : -1, samePage: true, metric: 'vowels', cmp: 'eq' }
+      });
+    }
+  }
+  return rules;
+}
+function parsePlainTextCulprit(rawText, preferredPool, allRecords) {
+  const txt = cleanAiPlainText(rawText || '');
+  if (!txt) return null;
+  const matchFrom = (nameRaw, pageRaw) => {
+    const nm = foldMatch(nameRaw);
+    if (!nm) return null;
+    const pg = pageRaw != null && pageRaw !== '' ? parseInt(pageRaw, 10) : null;
+    const search = list => {
+      if (pg != null && !Number.isNaN(pg)) {
+        const exact = list.find(r => r.nomNorm === nm && Number(r.page_num) === pg);
+        if (exact) return exact;
+      }
+      return list.find(r => r.nomNorm === nm) || null;
+    };
+    return (preferredPool && preferredPool.length ? search(preferredPool) : null) || search(allRecords || []);
+  };
+  const mRes = txt.match(/RÉSULTAT\s+DE\s+L['’]ENQUÊTE\s*:\s*([^\n|]+?)(?:\s*\|\s*p(?:age\s*)?(\d+))?(?:\s*\n|$)/i);
+  if (mRes) {
+    const rec = matchFrom(mRes[1], mRes[2]);
+    if (rec) return rec;
+  }
+  const mPr = txt.match(/(?:Prénom|Nom|Coupable)\s*:\s*([^\n(|]+)(?:\s*\|\s*p(?:age\s*)?(\d+))?/i);
+  const mPg = txt.match(/Numéro(?:\s+de)?\s+Page\s*:\s*(\d+)/i);
+  if (mPr) {
+    const rec = matchFrom(mPr[1], mPr[2] || (mPg && mPg[1]));
+    if (rec) return rec;
+  }
+  const tail = txt.slice(-300);
+  const mSid = tail.match(/\[([A-Za-z0-9_-]{2,30})\]/);
+  if (mSid) {
+    const rec = (preferredPool || []).find(r => r.sid === mSid[1]) || (allRecords || []).find(r => r.sid === mSid[1]);
+    if (rec) return rec;
+  }
+  return null;
+}
 function solveDynBook(bookId, opts = {}) {
   const silent = opts.silent !== false;
   if (SOLVING_BOOKS.has(bookId)) return SOLVING_BOOKS.get(bookId);
@@ -1847,6 +1996,7 @@ function solveDynBook(bookId, opts = {}) {
         `=== INDICES (${totalCluesCount}) ===`
       ];
       const clueBodyLines = [];
+      const clueItems = [];
       let textCluesCount = 0;
       const cluePreviewRows = [];
       for (let i = 0; i < totalCluesCount; i++) {
@@ -1917,6 +2067,7 @@ function solveDynBook(bookId, opts = {}) {
             clueBodyLines.push('Éléments coup de pouce: ' + cdpLabels.join(', '));
           }
         }
+        clueItems.push({ clueIndex: i + 1, titre: indTitre, texte: indTexte, notes: notesMerged, hasImg: clueImgsAdded > 0 });
         cluePreviewRows.push(`${indTitre}: ${indTexte ? indTexte.slice(0, 70).replace(/\s+/g, ' ') : '(sans texte)'}${clueImgsAdded ? ` [+${clueImgsAdded} img]` : ''}`);
       }
 
@@ -2047,27 +2198,41 @@ function solveDynBook(bookId, opts = {}) {
               `{"analyse_indices":"Indice 1 : ... | Indice 2 : ...","unhandledClues":[],"rules":[{"clueIndex":1,"label":"Indice 1 : ...","scope":"suspect","match":{...}}]}`;
 
             const rulesPrompt = [
+              '=== TÂCHE EXCEPTIONNELLE : EXTRACTION DES RÈGLES (NE PAS CHOISIR DE COUPABLE ICI) ===',
+              'ATTENTION : La liste des suspects n’est PAS fournie dans cet appel préparatoire. N’écris PAS « RÉSULTAT DE L’ENQUÊTE » et ne devine AUCUN prénom final.',
+              rulesSys,
+              '',
               ...clueHeaderLines,
               ...clueBodyLines,
               '',
               `=== STRUCTURE DES SUSPECTS (${records.length}) ===`,
               `Pages : ${minPage} à ${maxPage}. Champs disponibles : nom (prénom), page_num${hasLineBreaks ? ', line_num, col_line' : ''}, ordre_page${richFieldsList.length ? ', ' + richFieldsList.join(', ') : ''}.`,
               'Exemples de suspects :',
-              ...sampleLines
+              ...sampleLines,
+              '',
+              'RAPPEL FINAL : Réponds UNIQUEMENT par un bloc ```json { "analyse_indices": "...", "unhandledClues": [], "rules": [...] } ```.'
             ].join('\n');
 
-            const p1 = await callWorkerTextOrJson(modelId, rulesSys, rulesPrompt, images, true);
+            const p1 = await callWorkerTextOrJson(modelId, rulesSys, rulesPrompt, images, false);
             if (p1.workerError) return p1;
             const p1Keys = p1.res && typeof p1.res === 'object' ? Object.keys(p1.res).join(',') : typeof p1.res;
             const fromReason = (!p1.parsed || !Array.isArray(p1.parsed.rules)) ? parseJsonFromAiText(p1.parsed?.reason || p1.parsed?.analyse || '') : null;
-            const rulesObj = (p1.parsed && Array.isArray(p1.parsed.rules))
+            let rulesObj = (p1.parsed && Array.isArray(p1.parsed.rules))
               ? p1.parsed
               : ((fromReason && Array.isArray(fromReason.rules)) ? fromReason : parseJsonFromAiText(p1.textStr || ''));
+            let rulesSource = 'ia';
+            if (!rulesObj || !Array.isArray(rulesObj.rules) || !rulesObj.rules.length) {
+              const fbRules = extractFrenchClueRulesFallback(clueItems);
+              if (fbRules.length) {
+                rulesObj = { analyse_indices: 'Règles extraites automatiquement des indices textuels français.', rules: fbRules };
+                rulesSource = 'fallback_js';
+              }
+            }
             if (rulesObj && Array.isArray(rulesObj.rules) && rulesObj.rules.length) {
               pass1Analyse = cleanAiPlainText(rulesObj.analyse_indices || '');
               const evalRes = applyDeclarativeRules(records, rulesObj.rules);
               filterLogs = evalRes.logs || [];
-              p1Diag = `ok(${rulesObj.rules.length} règles, mode=${evalRes.mode}, surv=${evalRes.survivors.length})`;
+              p1Diag = `${rulesSource}(${rulesObj.rules.length} règles, mode=${evalRes.mode}, surv=${evalRes.survivors.length})`;
               if (evalRes.survivors.length >= 1 && evalRes.survivors.length <= 160) {
                 candidateRecords = evalRes.survivors;
                 hybridUsed = true;
@@ -2117,6 +2282,8 @@ function solveDynBook(bookId, opts = {}) {
           finalPromptLines.push(`=== ${hybridUsed ? `CANDIDATS SURVIVANTS (${sendRecords.length} sur ${records.length})` : `LISTE DES SUSPECTS (${sendRecords.length}${sendRecords.length < records.length ? ` affichés sur ${records.length}` : ''})`} ===`);
           finalPromptLines.push('IMPORTANT : Les valeurs len, V (voyelles exactes), C, rep (lettres répétées), consec (doubles consécutives), desc_min (minuscules g/j/p/q/y) et suivant (V exact du suivant) sont calculées EXACTEMENT caractère par caractère : utilise-les sans les recalculer de tête.');
           finalPromptLines.push(...suspectLines);
+          finalPromptLines.push('');
+          finalPromptLines.push('CONSIGNE DE FORMAT FINAL : Écris d’abord ton raisonnement en français clair (sans astérisques ** ni $), puis termine par le bloc ```json { "analyse": "...", "solved": true, "confidence": "high", "culpritSid": "...", "culpritName": "...", "culpritValues": ["...", "..."], "reason": "1 phrase courte" } ```.');
 
           const fullPrompt = finalPromptLines.join('\n');
           const sysInstruction =
@@ -2139,11 +2306,27 @@ function solveDynBook(bookId, opts = {}) {
           const p2 = await callWorkerTextOrJson(modelId, sysInstruction, fullPrompt, images, false);
           if (p2.workerError) return p2;
 
-          const { res, modelUsed, textStr, prose, parsed } = p2;
+          const { res, modelUsed, textStr, prose } = p2;
+          let parsed = p2.parsed;
           const rawPreview = textStr || (parsed ? JSON.stringify(parsed) : (res ? JSON.stringify(res) : ''));
 
+          // Si le Worker a forcé une réponse texte du type "RÉSULTAT DE L'ENQUÊTE : Nom | p20" sans bloc JSON :
+          if ((!parsed || !parsed.solved) && textStr) {
+            const plainRec = parsePlainTextCulprit(textStr, hybridUsed ? candidateRecords : records, records);
+            if (plainRec) {
+              parsed = {
+                solved: true,
+                confidence: hybridUsed ? 'high' : 'medium',
+                culpritSid: plainRec.sid,
+                culpritName: plainRec.nom,
+                reason: `${plainRec.nom}${plainRec.page_num != null ? ` (Page ${plainRec.page_num})` : ''} correspond aux critères analysés.`
+              };
+            }
+          }
+
+          const cleanedProse = (prose || '').replace(/\n*-{3,}\s*\n*RÉSULTAT\s+DE\s+L['’]ENQUÊTE\s*:[\s\S]*$/i, '').trim();
           const prelimNorm = normalizeReasonAndAnalyse(
-            [prose, String(parsed?.analyse || parsed?.analysis || parsed?.raisonnement || parsed?.steps || '')].filter(Boolean).join('\n\n'),
+            [cleanedProse, String(parsed?.analyse || parsed?.analysis || parsed?.raisonnement || parsed?.steps || '')].filter(Boolean).join('\n\n'),
             String(parsed?.reason || parsed?.explication || parsed?.summary || ''),
             parsed?.culpritName || '',
             null
@@ -2165,7 +2348,7 @@ function solveDynBook(bookId, opts = {}) {
             promptChars: fullPrompt.length,
             resKeys: res && typeof res === 'object' ? Object.keys(res) : [typeof res],
             rawTextLen: rawPreview.length,
-            hadAnalyseProse: !!prose,
+            hadAnalyseProse: !!cleanedProse,
             hadAnalyseJson: !!(parsed?.analyse || parsed?.analysis),
             indicesPreview,
             rawPreview: (p1Diag ? `[Pass1: ${p1Diag}]\n` : '') + rawPreview.slice(0, 1100)
@@ -2185,9 +2368,10 @@ function solveDynBook(bookId, opts = {}) {
               }
             };
           }
+          const searchPool = (hybridUsed && candidateRecords.length) ? candidateRecords : records;
           const matchBySid = records.find(r => r.sid === String(parsed.culpritSid || '').trim());
           const matchByName = !matchBySid && parsed.culpritName
-            ? records.find(r => r.nomNorm === foldMatch(parsed.culpritName))
+            ? (searchPool.find(r => r.nomNorm === foldMatch(parsed.culpritName)) || records.find(r => r.nomNorm === foldMatch(parsed.culpritName)))
             : null;
           const rec = matchBySid || matchByName || null;
           if (!rec) {
