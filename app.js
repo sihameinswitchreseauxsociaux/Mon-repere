@@ -1115,7 +1115,31 @@ const foldMatch = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]
 const SOLVING_BOOKS = new Map();
 const SOLVE_PROGRESS = new Map();
 const SOLVE_LISTENERS = new Set();
-const RATE_LIMITED_MODELS = new Map(); // modelId -> timestamp
+const RL_STORE_KEY = 'mon_repere_rl_models_v1';
+const RATE_LIMITED_MODELS = (() => {
+  const m = new Map();
+  try {
+    const raw = sessionStorage.getItem(RL_STORE_KEY);
+    if (raw) {
+      const obj = JSON.parse(raw);
+      for (const [k, ts] of Object.entries(obj || {})) {
+        if (typeof ts === 'number' && Date.now() - ts < 10 * 60 * 1000) m.set(k, ts);
+      }
+    }
+  } catch (_) { }
+  return m;
+})();
+const saveRateLimitedModels = () => {
+  try {
+    const out = {};
+    for (const [k, ts] of RATE_LIMITED_MODELS.entries()) {
+      if (Date.now() - ts < 10 * 60 * 1000) out[k] = ts;
+    }
+    sessionStorage.setItem(RL_STORE_KEY, JSON.stringify(out));
+  } catch (_) { }
+};
+const markModelRateLimited = id => { if (id) { RATE_LIMITED_MODELS.set(id, Date.now()); saveRateLimitedModels(); } };
+const clearModelRateLimited = id => { if (id && RATE_LIMITED_MODELS.delete(id)) saveRateLimitedModels(); };
 const SOLVER_MODEL_OPTIONS = [
   ['auto', 'Auto (Flash-Lite gratuit · recommandé)'],
   ['gemini-3.5-flash-lite', 'Gemini 3.5 Flash-Lite (gratuit, sans carte)'],
@@ -1134,6 +1158,24 @@ const isRateLimitMsg = msg => /(429|quota|rate limit|limite de requ)/i.test(Stri
 function notifySolveChange(bookId) {
   for (const fn of SOLVE_LISTENERS) { try { fn(bookId); } catch (_) { } }
 }
+function parseSvgIntrinsicSize(url) {
+  try {
+    let xml = '';
+    if (url.startsWith('data:image/svg+xml;base64,')) xml = atob(url.slice('data:image/svg+xml;base64,'.length));
+    else if (url.startsWith('data:image/svg+xml')) xml = decodeURIComponent(url.slice(url.indexOf(',') + 1));
+    const vb = xml.match(/viewBox\s*=\s*["']\s*[-\d.]+\s+[-\d.]+\s+([\d.]+)\s+([\d.]+)/i);
+    if (vb) {
+      const vw = parseFloat(vb[1]), vh = parseFloat(vb[2]);
+      if (vw > 0 && vh > 0) return { w: vw, h: vh };
+    }
+    const wm = xml.match(/\bwidth\s*=\s*["']([\d.]+)/i), hm = xml.match(/\bheight\s*=\s*["']([\d.]+)/i);
+    if (wm && hm) {
+      const vw = parseFloat(wm[1]), vh = parseFloat(hm[1]);
+      if (vw > 0 && vh > 0) return { w: vw, h: vh };
+    }
+  } catch (_) { }
+  return { w: 320, h: 320 };
+}
 async function shrinkDataUrlForAi(url, maxDim = 960, quality = 0.82, maxBytes = 240000) {
   if (typeof url !== 'string' || (!url.startsWith('data:image/') && !/^blob:|^https?:/i.test(url))) return '';
   const isRaster = /^data:image\/(jpeg|jpg|png|webp|gif);/i.test(url);
@@ -1143,7 +1185,14 @@ async function shrinkDataUrlForAi(url, maxDim = 960, quality = 0.82, maxBytes = 
     if (/^https?:/i.test(url)) im.crossOrigin = 'anonymous';
     im.onload = () => {
       try {
-        const w = im.naturalWidth || 1, hgt = im.naturalHeight || 1;
+        let w = im.naturalWidth || 0, hgt = im.naturalHeight || 0;
+        if (url.startsWith('data:image/svg') && (w < 16 || hgt < 16)) {
+          const sz = parseSvgIntrinsicSize(url);
+          w = Math.max(sz.w, 240);
+          hgt = Math.round(w * (sz.h / Math.max(1, sz.w)));
+        }
+        if (w < 1) w = 240;
+        if (hgt < 1) hgt = 240;
         const sc = Math.min(1, maxDim / Math.max(w, hgt));
         const c = document.createElement('canvas');
         c.width = Math.max(1, Math.round(w * sc));
@@ -1235,7 +1284,10 @@ function solveDynBook(bookId, opts = {}) {
         return null;
       }
       const dyn = (S.cur && S.cur.id === bookId && S.dyn) ? S.dyn : await dbGet('files', bookId);
-      if (!b || !dyn || !Array.isArray(dyn.suspects) || !Array.isArray(dyn.indices) || !dyn.indices.length) {
+      const dynInds = (dyn && Array.isArray(dyn.indices)) ? dyn.indices : [];
+      const bookClues = (b && Array.isArray(b.clues)) ? b.clues : [];
+      const totalCluesCount = Math.max(dynInds.length, bookClues.length);
+      if (!b || !dyn || !Array.isArray(dyn.suspects) || !totalCluesCount) {
         if (b) b._solError = 'Données de l’enquête incomplètes pour l’analyse.';
         if (!silent) toast('Données de l’enquête incomplètes', 3200);
         return null;
@@ -1243,19 +1295,23 @@ function solveDynBook(bookId, opts = {}) {
       const hasPortraits = dyn.suspects.some(s => !!(s && (s.img || s.image_locale)));
       const skipKeys = new Set(['id', 'index', 'page', 'page_num', 'ordre_page', 'nouvelle_ligne', 'nom', 'img', 'image_locale', 'badges', 'badgeGroups', 'champs']);
       const MAX_IMG_B64_TOTAL = 10 * 1024 * 1024; // garde une marge sous la limite 15 Mo du Worker
+      const MAX_IMAGES = 28;
       let totalImgB64 = 0;
       const images = [];
+      const seenRawImgs = new Set();
       const addImage = async (ref, label, maxDim = 960, quality = 0.78, maxBytes = 240000) => {
-        if (!ref) return false;
-        const raw = ref.startsWith('data:') ? ref : (dynAssetUrl(dyn, ref) || '');
-        if (!raw) return false;
+        if (!ref || images.length >= MAX_IMAGES) return 0;
+        const raw = /^data:|^blob:|^https?:/i.test(ref) ? ref : (dynAssetUrl(dyn, ref) || '');
+        if (!raw) return 0;
+        if (seenRawImgs.has(raw)) return 0;
         const shrunk = await shrinkDataUrlForAi(raw, maxDim, quality, maxBytes);
         const inline = dataUrlToInlineImage(shrunk);
-        if (!inline) return false;
-        if (totalImgB64 + inline.data.length > MAX_IMG_B64_TOTAL) return false;
+        if (!inline) return 0;
+        if (totalImgB64 + inline.data.length > MAX_IMG_B64_TOTAL) return 0;
+        seenRawImgs.add(raw);
         totalImgB64 += inline.data.length;
         images.push(inline);
-        return true;
+        return images.length;
       };
       const titre = b.title || (dyn.meta && dyn.meta.titre) || 'Enquête';
       const reponseChamps = (dyn.meta && dyn.meta.reponse_champs) || suspectSchemaOf(b).fields || [];
@@ -1264,54 +1320,82 @@ function solveDynBook(bookId, opts = {}) {
         `Suspects : ${dyn.suspects.length}${hasPortraits ? ' (portraits non joints)' : ' (aucun portrait photo : enquête textuelle/prénoms et positions uniquement)'}`,
         `Champs attendus pour valider le coupable : ${reponseChamps.length ? reponseChamps.join(' | ') : 'Prénom (et Numéro de page ou Code si présent)'}`,
         '',
-        `=== INDICES (${dyn.indices.length}) ===`
+        `=== INDICES (${totalCluesCount}) ===`
       ];
-      for (let i = 0; i < dyn.indices.length; i++) {
-        const ind = dyn.indices[i] || {};
-        promptLines.push(`\n--- ${ind.titre || `Indice ${i + 1}`} ---`);
-        if (ind.texte) promptLines.push(String(ind.texte));
-        if (Array.isArray(ind.notes) && ind.notes.length) promptLines.push('Notes: ' + ind.notes.join(' | '));
-        const hasVis = await addImage(ind.visuel, `indice_${i + 1}`);
-        if (hasVis) promptLines.push(`[Image jointe n°${images.length} : visuel de l’indice ${i + 1}]`);
-        if (Array.isArray(ind.images) && ind.images.length) {
+      let textCluesCount = 0;
+      const cluePreviewRows = [];
+      for (let i = 0; i < totalCluesCount; i++) {
+        const ind = dynInds[i] || {};
+        const bc = (ind.id != null ? bookClues.find(c => c && c.origId === ind.id) : null) || bookClues[i] || null;
+        const indTitre = ind.titre || (bc && bc.titre) || `Indice ${i + 1}`;
+        const indTexte = String((bc && bc.text && bc.text.trim()) || ind.texte || '').trim();
+        promptLines.push(`\n--- ${indTitre} ---`);
+        if (indTexte) {
+          promptLines.push(indTexte);
+          textCluesCount++;
+        }
+        const notesMerged = [
+          ...(Array.isArray(ind.notes) ? ind.notes : []),
+          ...(bc && bc.note && String(bc.note).trim() ? [String(bc.note).trim()] : [])
+        ].filter(Boolean);
+        if (notesMerged.length) promptLines.push('Notes: ' + [...new Set(notesMerged)].join(' | '));
+
+        let clueImgsAdded = 0;
+        const visNum = await addImage(ind.visuel || (bc && bc.visuel) || (bc && bc.img), `indice_${i + 1}`);
+        if (visNum) {
+          clueImgsAdded++;
+          promptLines.push(`[Image jointe n°${visNum} : visuel de l’indice ${i + 1}]`);
+        }
+        if (bc && bc.img && bc.img !== ind.visuel) {
+          const extraVisNum = await addImage(bc.img, `indice_${i + 1}_user`);
+          if (extraVisNum) {
+            clueImgsAdded++;
+            promptLines.push(`[Image jointe n°${extraVisNum} : image ajoutée à l’indice ${i + 1}]`);
+          }
+        }
+        const indImgs = (Array.isArray(ind.images) && ind.images.length) ? ind.images : ((bc && Array.isArray(bc.items)) ? bc.items : []);
+        if (indImgs.length) {
           const itemLabels = [];
-          for (const im of ind.images) {
-            const label = im.label || '';
+          for (const im of indImgs) {
+            const label = String(im.label || '').trim();
             const imRef = im.src || im.img || im.fichier || '';
-            if (label) {
-              itemLabels.push(`${label}${im.actif ? ' [ACTIF/VALIDE]' : ''}`);
-            } else if (imRef) {
-              const added = await addImage(imRef, `indice_${i + 1}_item`, 220, 0.72, 22000);
-              itemLabels.push(`${added ? `[Image jointe n°${images.length}]` : '[vignette]'}${im.actif ? ' [ACTIF/VALIDE]' : ''}`);
-            }
+            let imgNum = 0;
+            if (imRef) imgNum = await addImage(imRef, `indice_${i + 1}_item`, 360, 0.78, 45000);
+            if (imgNum) clueImgsAdded++;
+            const refTag = imgNum ? `[Image jointe n°${imgNum}]` : (label ? '' : '[vignette]');
+            const parts = [label, refTag].filter(Boolean).join(' ');
+            itemLabels.push(`${parts || '?'}${im.actif ? ' [ACTIF/VALIDE]' : ''}`);
           }
           if (itemLabels.length) promptLines.push('Éléments visuels: ' + itemLabels.join(', '));
         }
-        if (ind.coup_de_pouce) {
-          const cdp = ind.coup_de_pouce;
+        const cdp = ind.coup_de_pouce || (bc && bc.cdp) || null;
+        if (cdp) {
           promptLines.push('[Coup de pouce]');
           if (cdp.texte) promptLines.push(String(cdp.texte));
-          if (await addImage(cdp.visuel, `cdp_${i + 1}`)) {
-            promptLines.push(`[Image jointe n°${images.length} : visuel du coup de pouce ${i + 1}]`);
+          const cdpVisNum = await addImage(cdp.visuel || cdp.img, `cdp_${i + 1}`);
+          if (cdpVisNum) {
+            clueImgsAdded++;
+            promptLines.push(`[Image jointe n°${cdpVisNum} : visuel du coup de pouce ${i + 1}]`);
           }
           if (Array.isArray(cdp.images) && cdp.images.length) {
             const cdpLabels = [];
             for (const im of cdp.images) {
-              const label = im.label || '';
+              const label = String(im.label || '').trim();
               const imRef = im.src || im.img || im.fichier || '';
-              if (label) {
-                cdpLabels.push(`${label}${im.actif ? ' [ACTIF]' : ''}`);
-              } else if (imRef) {
-                const added = await addImage(imRef, `cdp_${i + 1}_item`, 220, 0.72, 22000);
-                cdpLabels.push(`${added ? `[Image jointe n°${images.length}]` : '[vignette]'}${im.actif ? ' [ACTIF]' : ''}`);
-              } else {
-                cdpLabels.push(`?${im.actif ? ' [ACTIF]' : ''}`);
-              }
+              let imgNum = 0;
+              if (imRef) imgNum = await addImage(imRef, `cdp_${i + 1}_item`, 360, 0.78, 45000);
+              if (imgNum) clueImgsAdded++;
+              const refTag = imgNum ? `[Image jointe n°${imgNum}]` : (label ? '' : '[vignette]');
+              const parts = [label, refTag].filter(Boolean).join(' ');
+              cdpLabels.push(`${parts || '?'}${im.actif ? ' [ACTIF]' : ''}`);
             }
             promptLines.push('Éléments coup de pouce: ' + cdpLabels.join(', '));
           }
         }
+        cluePreviewRows.push(`${indTitre}: ${indTexte ? indTexte.slice(0, 70).replace(/\s+/g, ' ') : '(sans texte)'}${clueImgsAdded ? ` [+${clueImgsAdded} img]` : ''}`);
       }
+      const hasLineBreaks = hasDynLineBreaks(dyn);
+      const hasRawPages = dynHasRawPages(dyn);
       const records = [];
       const compactLines = [];
       const lineByPage = new Map();
@@ -1345,11 +1429,13 @@ function solveDynBook(bookId, opts = {}) {
           if (skipKeys.has(k2) || v2 == null || v2 === '' || Array.isArray(v2)) continue;
           fields[k2] = String(v2);
         }
-        const nomVal = String(s.nom || fields.Prénom || fields.Prenom || fields.Nom || '').trim();
+        const nomVal = String(
+          s.nom || fields.Prénom || fields.Prenom || fields.Nom || fields.champ_1 || Object.values(fields).find(v => typeof v === 'string' && v.trim()) || ''
+        ).trim();
         const badges = [...(s.badges || []), ...((s.badgeGroups || []).flat())]
           .filter(Boolean)
           .map(bg => baseName(String(bg)));
-        if (Object.keys(fields).length || badges.length) hasAnyRichField = true;
+        if (s.atelier || s.poste || s.code || s.anciennete != null || badges.length) hasAnyRichField = true;
         const ordrePage = s.ordre_page != null ? s.ordre_page : (k + 1);
         records.push({ sid, nom: nomVal, nomNorm: foldMatch(nomVal), page_num: pageNum, ordre_page: ordrePage, line_num: ln, col_line: col, fields, badges });
       }
@@ -1357,41 +1443,50 @@ function solveDynBook(bookId, opts = {}) {
         const lettersOnly = foldMatch(r.nom).replace(/[^a-z]/g, '');
         const vCount = (lettersOnly.match(/[aeiouy]/g) || []).length;
         const cCount = lettersOnly.length - vCount;
-        const letterInfo = !hasAnyRichField && lettersOnly
-          ? ` [len=${lettersOnly.length},V=${vCount},C=${cCount}${/(.)\1/.test(lettersOnly) ? ',double' : ''}]`
+        const hasAccent = /[À-ÿ]/i.test(r.nom);
+        const hasDash = /-/.test(r.nom);
+        const letterInfo = (!hasAnyRichField || records.length <= 300) && lettersOnly
+          ? ` [len=${lettersOnly.length},V=${vCount},C=${cCount}${/(.)\1/.test(lettersOnly) ? ',double' : ''}${hasAccent ? ',accent' : ''}${hasDash ? ',tiret' : ''}]`
           : '';
         const fieldStr = Object.entries(r.fields).map(([fk, fv]) => `${fk}=${fv}`).join(' ');
         const badgeStr = r.badges.length ? ` badges=[${r.badges.join(',')}]` : '';
-        compactLines.push(`[${r.sid}] ${r.nom} (p${r.page_num} L${r.line_num} col${r.col_line} #${r.ordre_page})${letterInfo}${fieldStr ? ' ' + fieldStr : ''}${badgeStr}`);
+        const posParts = [];
+        if (hasRawPages || r.page_num > 1) posParts.push(`p${r.page_num}`);
+        if (hasLineBreaks) posParts.push(`L${r.line_num} col${r.col_line}`);
+        posParts.push(`#${r.ordre_page}`);
+        compactLines.push(`[${r.sid}] ${r.nom} (${posParts.join(' ')})${letterInfo}${fieldStr ? ' ' + fieldStr : ''}${badgeStr}`);
       }
       promptLines.push(`\n=== LISTE DES SUSPECTS (${records.length}) ===`);
-      if (!hasAnyRichField) {
-        promptLines.push('Légende : (p=page, L=ligne sur la page, col=position sur la ligne, #=rang sur la page), len=nombre de lettres, V=voyelles, C=consonnes.');
-      }
+      promptLines.push('Légende : (p=page, L=ligne sur la page, col=position sur la ligne, #=rang sur la page), len=nombre de lettres, V=voyelles, C=consonnes.');
       promptLines.push(...compactLines);
+      const fullPrompt = promptLines.join('\n');
+      const indicesPreview = cluePreviewRows.join('\n');
+
       const sysInstruction =
         `Tu es un détective logicien expert chargé de résoudre une enquête du Club des Enquêteurs.\n` +
-        `Analyse TOUS les indices (textes, images jointes, coups de pouce, énigmes, chiffres, positions page/ligne/colonne, lettres, badges) pour identifier l’UNIQUE suspect coupable.\n` +
+        `Analyse TOUS les ${totalCluesCount} indices (textes, images jointes, coups de pouce, énigmes, chiffres, positions, lettres, badges) pour identifier l’UNIQUE suspect coupable.\n` +
         (hasPortraits
           ? `Des portraits existent dans l’enquête mais ne sont pas joints ici ; exploite d’abord tous les autres indices. Si un indice physique visuel est vraiment indispensable pour trancher entre plusieurs finalistes, explique exactement quels suspects restent en lice.\n`
-          : `Il n’y a AUCUN portrait caché dans cette enquête : toutes les informations nécessaires (prénoms, page p, ligne L, colonne col, rang #, nombre de lettres len/V/C, indices et images d’indices) sont fournies. La solution est 100 % déductible : vérifie chaque indice méthodiquement.\n`) +
-        `PROCÉDURE OBLIGATOIRE :\n` +
-        `1) Commence par rédiger en français clair une section "ANALYSE :" détaillant CHAQUE indice (ce qu’il indique, les prénoms/suspects éliminés ou retenus, et les finalistes).\n` +
-        `2) Termine OBLIGATOIREMENT par un unique bloc JSON valide (et rien après) de la forme :\n` +
+          : `Il n’y a AUCUN portrait caché dans cette enquête : toutes les informations nécessaires (prénoms, page p, ${hasLineBreaks ? 'ligne L, colonne col, ' : ''}rang #, nombre de lettres len/V/C, indices et images d’indices) sont fournies. La solution est 100 % déductible.\n`) +
+        `MÉTHODE OBLIGATOIRE EN 3 ÉTAPES (NE JAMAIS DEVINER AU HASARD) :\n` +
+        `1) Inventaire : passe en revue CHAQUE indice du n°1 au n°${totalCluesCount} (et chaque image jointe) sans en ignorer aucun.\n` +
+        `2) Filtrage progressif : applique l’indice 1 sur la liste pour réduire les candidats, puis l’indice 2 sur les survivants, etc. Quand il reste peu de candidats, cite-les et vérifie chaque lettre/position explicitement.\n` +
+        `3) CONTRÔLE BLOQUANT avant réponse : prends ton candidat finaliste et re-teste-le sur CHAQUE indice du n°1 au n°${totalCluesCount}. Si ce suspect échoue à UN SEUL indice, il est ÉLIMINÉ : interdiction absolue de le proposer !\n\n` +
+        `FORMAT DE RÉPONSE OBLIGATOIRE :\n` +
+        `- Écris d’abord en français une section "ANALYSE :" détaillant ton raisonnement indice par indice.\n` +
+        `- Termine par un unique bloc JSON valide contenant OBLIGATOIREMENT le champ "analyse" EN PREMIER (même résumé étape par étape, pour garantir la traçabilité même si le texte avant le JSON est coupé) :\n` +
         "```json\n" +
-        `{"solved":true,"confidence":"high"|"medium"|"low","culpritSid":"sid exact","culpritName":"nom exact","culpritValues":["valeur 1","valeur 2"],"reason":"résumé court et précis"}\n` +
+        `{\n  "analyse": "Indice 1 : ... (candidats retenus/éliminés) | Indice 2 : ... | Vérification finale sur le suspect : ...",\n  "solved": true,\n  "confidence": "high",\n  "culpritSid": "sid exact",\n  "culpritName": "nom exact",\n  "culpritValues": ["valeur 1", "valeur 2"],\n  "reason": "synthèse claire montrant comment ce suspect valide tous les indices"\n}\n` +
         "```\n" +
-        `Ne devine pas au hasard. Si tu n’arrives vraiment pas à conclure, mets "solved":false dans le JSON final, et explique clairement dans "ANALYSE :" et "reason" quel indice te bloque et quels candidats restent possibles.`;
+        `Si tu ne parviens vraiment pas à conclure sans deviner, mets "solved":false et explique clairement dans "analyse" et "reason" quel indice bloque et quels candidats restent en lice.`;
 
       const splitAnalysisAndJson = rawText => {
         const txt = String(rawText || '').trim();
         if (!txt) return { prose: '', parsed: null };
         const parsed = parseJsonFromAiText(txt);
-        let prose = txt
-          .replace(/```(?:json)?[\s\S]*?```/ig, '')
-          .trim();
+        let prose = txt.replace(/```(?:json)?[\s\S]*?```/ig, '').trim();
         const firstBrace = prose.lastIndexOf('{');
-        if (firstBrace >= 0 && prose.indexOf('"solved"', firstBrace) >= 0) {
+        if (firstBrace >= 0 && /"(?:solved|analyse|culpritSid|culpritName)"/.test(prose.slice(firstBrace))) {
           prose = prose.slice(0, firstBrace).trim();
         }
         return { prose, parsed };
@@ -1403,33 +1498,64 @@ function solveDynBook(bookId, opts = {}) {
           const res = await window.FB_SYNC.callAi({
             model: modelId,
             system: sysInstruction,
-            prompt: promptLines.join('\n'),
+            prompt: fullPrompt,
             images,
             jsonMode: false
           });
           if (res && res.ok === false) {
             const errMsg = res.error || 'Impossible de résoudre cette enquête pour le moment.';
             const rl = res.code === 'rate_limit' || isRateLimitMsg(errMsg);
-            if (rl) RATE_LIMITED_MODELS.set(modelId, Date.now());
+            if (rl) markModelRateLimited(modelId);
             return { workerError: errMsg, rateLimited: rl, modelUsed: (res && res.model) || modelId };
           }
-          RATE_LIMITED_MODELS.delete(modelId);
-          const rawOutput = (res && (res.solution || res.text || res.output || res.result || res.answer || res.candidates?.[0]?.content?.parts?.[0]?.text)) || null;
+          clearModelRateLimited(modelId);
           const modelUsed = (res && res.model) || modelId;
-          const rawPreview = rawOutput ? String(typeof rawOutput === 'object' ? JSON.stringify(rawOutput) : rawOutput).trim() : '';
-          const { prose, parsed } = (typeof rawOutput === 'object' && rawOutput !== null)
-            ? { prose: String(rawOutput.analyse || ''), parsed: rawOutput }
-            : splitAnalysisAndJson(rawPreview);
+          const textCandidate = res && (res.text || res.output || res.result || res.answer || res.raw || res.candidates?.[0]?.content?.parts?.[0]?.text);
+          const textStr = (typeof textCandidate === 'string') ? textCandidate.trim() : '';
+          const objCandidate = (res && typeof res.solution === 'object' && res.solution !== null)
+            ? res.solution
+            : ((res && typeof res === 'object' && typeof res.solved === 'boolean') ? res : null);
+
+          let prose = '';
+          let parsed = objCandidate;
+          if (textStr) {
+            const split = splitAnalysisAndJson(textStr);
+            prose = split.prose || '';
+            if (!parsed) parsed = split.parsed;
+          } else if (!parsed && typeof res?.solution === 'string') {
+            const split = splitAnalysisAndJson(res.solution);
+            prose = split.prose || '';
+            parsed = split.parsed;
+          }
+
+          const rawPreview = textStr || (parsed ? JSON.stringify(parsed) : (res ? JSON.stringify(res) : ''));
+          const jsonAnalyse = String(parsed?.analyse || parsed?.analysis || parsed?.raisonnement || parsed?.steps || '').trim();
+          const analyseTxt = [prose, jsonAnalyse && jsonAnalyse !== prose ? jsonAnalyse : ''].filter(Boolean).join('\n\n').trim();
+          const debugMeta = {
+            indicesCount: totalCluesCount,
+            textCluesCount,
+            imagesCount: images.length,
+            suspectsCount: records.length,
+            promptChars: fullPrompt.length,
+            resKeys: res && typeof res === 'object' ? Object.keys(res) : [typeof res],
+            rawTextLen: rawPreview.length,
+            hadAnalyseProse: !!prose,
+            hadAnalyseJson: !!jsonAnalyse,
+            indicesPreview,
+            rawPreview: rawPreview.slice(0, 1200)
+          };
+
           if (!parsed || !parsed.solved) {
-            const analyseTxt = String(prose || parsed?.analyse || (!parsed && rawPreview ? rawPreview.slice(0, 1500) : '') || '').trim();
-            const reasonTxt = String(parsed?.reason || parsed?.explication || (analyseTxt ? analyseTxt.split('\n').filter(Boolean).slice(-1)[0].slice(0, 260) : '') || 'Impossible de conclure avec certitude.').trim();
+            const finalAnalyse = analyseTxt || (!parsed && rawPreview ? rawPreview.slice(0, 1500) : '');
+            const reasonTxt = String(parsed?.reason || parsed?.explication || (finalAnalyse ? finalAnalyse.split('\n').filter(Boolean).slice(-1)[0].slice(0, 260) : '') || 'Impossible de conclure avec certitude.').trim();
             return {
               solution: {
                 solved: false,
                 confidence: parsed?.confidence || 'low',
                 reason: reasonTxt,
-                analyse: analyseTxt,
-                modelUsed
+                analyse: finalAnalyse,
+                modelUsed,
+                debugMeta
               }
             };
           }
@@ -1444,8 +1570,9 @@ function solveDynBook(bookId, opts = {}) {
                 solved: false,
                 confidence: 'low',
                 reason: parsed.reason ? `Suspect « ${parsed.culpritName || parsed.culpritSid || '?'} » introuvable dans la liste (${parsed.reason}).` : 'Le suspect trouvé ne correspond pas exactement à la liste.',
-                analyse: String(prose || parsed.analyse || '').trim(),
-                modelUsed
+                analyse: analyseTxt,
+                modelUsed,
+                debugMeta
               }
             };
           }
@@ -1476,15 +1603,16 @@ function solveDynBook(bookId, opts = {}) {
               values: buildExpectedValues(),
               fields: rec.fields,
               reason: String(parsed.reason || ''),
-              analyse: String(prose || parsed.analyse || ''),
-              modelUsed
+              analyse: analyseTxt,
+              modelUsed,
+              debugMeta
             }
           };
         } catch (mErr) {
           const mMsg = String(mErr?.message || '');
           const rl = mErr?.code === 'rate_limit' || Number(mErr?.status || 0) === 429 || isRateLimitMsg(mMsg);
           if (rl) {
-            RATE_LIMITED_MODELS.set(modelId, Date.now());
+            markModelRateLimited(modelId);
             return {
               workerError: `Quota gratuit Google atteint sur ${solverModelLabel(modelId)}. Utilisez « Gemini 3.5 Flash-Lite » (gratuit sans carte).`,
               rateLimited: true,
@@ -2334,6 +2462,45 @@ function doesGuessMatchSolution(vals, sol, dyn, sc) {
   return true;
 }
 
+function formatAiStatsLine(sol) {
+  if (!sol || !sol.debugMeta) return sol && sol.modelUsed ? `Modèle : ${solverModelLabel(sol.modelUsed)}` : '';
+  const dm = sol.debugMeta;
+  return `${solverModelLabel(sol.modelUsed)} · ${dm.indicesCount ?? '?'} indice(s) · ${dm.imagesCount ?? 0} image(s) · ${dm.suspectsCount ?? '?'} suspect(s)`;
+}
+function renderAiDiagDetails(sol, opts = {}) {
+  if (!sol) return null;
+  const dm = sol.debugMeta || {};
+  const showCulprit = !!(opts.includeCulprit !== false && sol.solved);
+  const diagText = [
+    `Modèle : ${sol.modelUsed || '?'}`,
+    `Statut : solved=${!!sol.solved} | confiance=${sol.confidence || '?'}`,
+    dm.indicesCount != null ? `Envoyé : ${dm.indicesCount} indices (${dm.textCluesCount ?? '?'} texte), ${dm.imagesCount ?? 0} image(s), ${dm.suspectsCount ?? '?'} suspects, ${dm.promptChars ?? '?'} car.` : '',
+    dm.resKeys ? `Réponse Worker (clés) : ${Array.isArray(dm.resKeys) ? dm.resKeys.join(', ') : dm.resKeys} (${dm.rawTextLen ?? 0} car.)` : '',
+    showCulprit ? `Suspect retenu : ${sol.name || '?'}${sol.pageNum != null ? ` (Page ${sol.pageNum})` : ''}` : '',
+    sol.reason ? `Résumé : ${sol.reason}` : '',
+    sol.analyse ? `\n=== Raisonnement détaillé ===\n${sol.analyse}` : '\n=== Raisonnement détaillé ===\n(aucun)',
+    dm.indicesPreview ? `\n=== Indices envoyés ===\n${dm.indicesPreview}` : '',
+    dm.rawPreview ? `\n=== Réponse brute ===\n${dm.rawPreview}` : ''
+  ].filter(Boolean).join('\n');
+
+  const cpBtn = h('button', { type: 'button', class: 'btn sm', onclick: () => copyTextBtn(diagText, cpBtn) }, ic('copy', 15), 'Copier le diagnostic');
+  return h('details', { class: 'dg', open: !!opts.openByDefault, style: 'margin-top:8px;border-top:1px solid var(--line);padding-top:8px' },
+    h('summary', { style: 'font-size:13px;font-weight:700;cursor:pointer;color:var(--accent)' }, opts.summaryLabel || 'Voir le raisonnement de l’IA et le diagnostic'),
+    h('div', { style: 'margin-top:8px;display:flex;flex-direction:column;gap:6px;font-size:12px' },
+      showCulprit ? h('div', { style: 'font-weight:700;color:#fff' }, `Suspect retenu par l’IA : ${sol.name || '?'}${sol.pageNum != null ? ` (Page ${sol.pageNum})` : ''}`) : null,
+      sol.reason ? h('div', { style: 'color:var(--mut)' }, `Résumé : ${sol.reason}`) : null,
+      sol.analyse
+        ? h('div', { class: 'aid-res', style: 'margin:0;font-size:12px;line-height:1.45;white-space:pre-wrap;max-height:220px;overflow:auto;font-weight:400;background:#161922;border:1px solid var(--line)' }, sol.analyse)
+        : h('div', { class: 'aid-res warn', style: 'margin:0;font-size:12px;font-weight:500' }, 'Aucun raisonnement détaillé renvoyé par le serveur IA (voir réponse brute ci-dessous).'),
+      dm.indicesCount != null ? h('div', { class: 'hint', style: 'margin:0' },
+        `Données transmises : ${dm.indicesCount} indice(s) (${dm.textCluesCount ?? '?'} avec texte), ${dm.imagesCount ?? 0} image(s) jointe(s), ${dm.suspectsCount ?? '?'} suspect(s) (${dm.promptChars ?? '?'} car.). Clés serveur : ${Array.isArray(dm.resKeys) ? dm.resKeys.join(', ') : (dm.resKeys || '?')}.`) : null,
+      dm.indicesPreview ? h('div', { style: 'white-space:pre-wrap;color:var(--mut);background:#0f1117;border:1px solid var(--line);border-radius:8px;padding:6px 8px;max-height:110px;overflow:auto' }, `Indices envoyés :\n${dm.indicesPreview}`) : null,
+      (!sol.analyse || opts.showRaw !== false) && dm.rawPreview
+        ? h('div', { style: 'white-space:pre-wrap;color:var(--mut);background:#0f1117;border:1px solid var(--line);border-radius:8px;padding:6px 8px;max-height:110px;overflow:auto' }, `Réponse brute serveur :\n${dm.rawPreview}`)
+        : null,
+      h('div', { style: 'display:flex;justify-content:flex-end' }, cpBtn)));
+}
+
 async function openValidate() {
   const b = S.cur;
   if (b.status === 'done') {
@@ -2362,6 +2529,7 @@ async function openValidate() {
   });
   let step = b.draftAttempt && (b.draftAttempt.name || (Array.isArray(b.draftAttempt.values) && b.draftAttempt.values[0])) ? 2 : 1;
   let draft = { values: initVals, name: initVals[0] || '', idVal: initVals.slice(1).filter(Boolean).join(' · ') };
+  let lastVerifyErr = null;
   const body = h('div', {}); const mf = [];
   let m = null;
   function renderStep() {
@@ -2372,6 +2540,7 @@ async function openValidate() {
       btns.forEach(bt => ftr.append(h('button', { class: 'btn ' + (bt.cls || ''), onclick: async () => { if (bt.fn) { const r = await bt.fn(m); if (r === false) return; } if (bt.close !== false) m.close(bt.value); } }, bt.label)));
     };
     if (step === 1) {
+      lastVerifyErr = null;
       const inputs = sc.fields.map((lbl, i) =>
         h('input', { type: 'text', placeholder: lbl + '…', value: draft.values[i] || '', style: 'font-size:17px' }));
       put(body,
@@ -2391,7 +2560,7 @@ async function openValidate() {
             if (!vals[i]) { toast('Indiquez : ' + sc.fields[i]); inputs[i].focus(); return false; }
           }
           draft = { values: vals, name: vals[0] || '', idVal: vals.slice(1).join(' · ') };
-          b.draftAttempt = draft; changed(true); step = 2; renderStep();
+          b.draftAttempt = draft; changed(true); step = 2; lastVerifyErr = null; renderStep();
         } }
       ]);
       setTimeout(() => inputs[0] && inputs[0].focus(), 80);
@@ -2413,9 +2582,10 @@ async function openValidate() {
           if (S.settings.backupDays) setTimeout(() => backupPrompt('end'), 900);
         } else {
           (b.attempts = b.attempts || []).push({ name: draft.name, idVal: draft.idVal, values: draft.values, ok: false, at: Date.now() });
-          b.draftAttempt = null; changed();
-          toast('Ce n’est pas le bon coupable ❌', 3000);
-          m.close(0);
+          changed();
+          lastVerifyErr = { vals: [...draft.values] };
+          toast('Ce n’est pas la réponse retenue par l’IA ❌', 3200);
+          renderStep();
         }
       };
 
@@ -2461,7 +2631,12 @@ async function openValidate() {
             : 'Analyser pour vérifier directement dans l’app'),
           isSolvingNow && progNow && progNow.model
             ? h('div', { class: 'hint', style: 'margin-top:4px;text-align:center' }, `Modèle : ${solverModelLabel(progNow.model)}`)
-            : null)
+            : null,
+          sol && !sol.solved && !isSolvingNow ? renderAiDiagDetails(sol, {
+            summaryLabel: 'Voir pourquoi l’IA n’a pas conclu (raisonnement & diagnostic)',
+            openByDefault: false,
+            includeCulprit: false
+          }) : null)
         : null;
 
       put(body,
@@ -2470,7 +2645,28 @@ async function openValidate() {
         (sol && sol.solved)
           ? [
             h('div', { style: 'margin:12px 0 8px' },
-              h('button', { class: 'btn pri', style: 'width:100%;padding:12px 14px;font-size:15px', onclick: verifyInApp }, '✓ Vérifier directement dans l’app')),
+              h('button', { class: 'btn pri', style: 'width:100%;padding:12px 14px;font-size:15px', disabled: isSolvingNow, onclick: verifyInApp },
+                isSolvingNow ? `${(progNow && progNow.phase) || 'Ré-analyse en cours…'}${elapsedSec ? ` (${elapsedSec} s)` : ''}` : '✓ Vérifier directement dans l’app')),
+            lastVerifyErr ? h('div', { class: 'aid-res warn', style: 'margin:6px 0 8px' },
+              h('div', {}, `« ${lastVerifyErr.vals.filter(Boolean).join(' · ')} » ne correspond pas à la conclusion de la dernière analyse IA (${formatAiStatsLine(sol)}).`),
+              h('div', { style: 'font-size:12px;font-weight:400;margin-top:4px;color:#ffd6d6' }, 'Si vous êtes sûr de votre suspect, ouvrez ci-dessous pour contrôler le raisonnement de l’IA ou relancer l’analyse :'),
+              renderAiDiagDetails(sol, {
+                summaryLabel: 'Voir la piste et le raisonnement de l’IA (⚠ révèle son choix)',
+                openByDefault: false,
+                includeCulprit: true
+              }),
+              h('div', { class: 'aid-btns', style: 'margin-top:8px' },
+                h('button', {
+                  class: 'btn sm',
+                  disabled: isSolvingNow,
+                  onclick: async ev => {
+                    const btn = ev.currentTarget;
+                    btn.disabled = true; btn.textContent = 'Ré-analyse…';
+                    sol = await solveDynBook(b.id, { silent: false });
+                    lastVerifyErr = null;
+                    if (m && document.body.contains(m.el)) renderStep();
+                  }
+                }, 'Ré-analyser avec l’IA'))) : null,
             h('details', { class: 'dg', style: 'margin-top:10px;border-top:1px solid var(--bd);padding-top:6px' },
               h('summary', { style: 'font-size:13px;color:var(--mut)' }, h('span', {}, 'Ou vérifier sur le site officiel')),
               siteBox)
@@ -2578,7 +2774,7 @@ async function openAidsModal() {
     }
     if (!sol || !sol.solved) {
       const errText = b._solError || '';
-      const usedModel = sol && sol.modelUsed ? solverModelLabel(sol.modelUsed) : '';
+      const statsStr = formatAiStatsLine(sol);
       const detailAnalyse = sol && sol.analyse ? sol.analyse : '';
       const showTry38 = sol && !sol.solved && sol.modelUsed === 'gemini-3.5-flash-lite' && !isModelRateLimited('gemini-3.8-flash');
       const showTry4 = sol && !sol.solved && sol.modelUsed === 'gemini-3.8-flash' && !isModelRateLimited('gemini-4-hydrogen');
@@ -2587,11 +2783,16 @@ async function openAidsModal() {
         h('div', { class: 'aid-card' },
           h('strong', {}, 'Solution cachée non disponible'),
           h('small', {}, (sol && sol.reason)
-            ? `Dernière analyse${usedModel ? ` (${usedModel})` : ''} : ${sol.reason}`
+            ? `Dernière analyse${statsStr ? ` (${statsStr})` : ''} : ${sol.reason}`
             : 'Cette enquête n’a pas encore été analysée en arrière-plan (ou a été importée avant cette mise à jour).'),
           detailAnalyse && detailAnalyse !== (sol && sol.reason)
-            ? h('div', { class: 'aid-res', style: 'margin:8px 0;font-size:12px;line-height:1.45;white-space:pre-wrap;max-height:220px;overflow:auto' }, detailAnalyse)
+            ? h('div', { class: 'aid-res', style: 'margin:8px 0;font-size:12px;line-height:1.45;white-space:pre-wrap;max-height:220px;overflow:auto;font-weight:400;background:#161922;border:1px solid var(--line)' }, detailAnalyse)
             : null,
+          sol ? renderAiDiagDetails(sol, {
+            summaryLabel: 'Diagnostic technique (indices envoyés & réponse serveur)',
+            openByDefault: !detailAnalyse,
+            includeCulprit: false
+          }) : null,
           errText ? h('div', { class: 'aid-res warn', style: 'margin:6px 0 8px' }, errText) : null,
           (isModelRateLimited('gemini-3.8-flash') || isModelRateLimited('gemini-4-hydrogen'))
             ? h('div', { class: 'hint', style: 'margin:6px 0' }, 'Sur clé Google AI Studio gratuite (sans carte bancaire), seul « Gemini 3.5 Flash-Lite » est disponible librement lorsque les autres modèles atteignent leur quota gratuit.')
@@ -2714,9 +2915,11 @@ async function openAidsModal() {
         ? 'Le coupable se trouve dans la première moitié des suspects.'
         : 'Le coupable se trouve dans la seconde moitié des suspects.')
       : 'Position exacte indisponible.';
+    const statsLine = formatAiStatsLine(sol);
 
     put(body,
-      h('div', { class: 'hint', style: 'margin-bottom:10px' }, 'Ces aides utilisent la solution enregistrée en arrière-plan sans jamais révéler le coupable.'),
+      h('div', { class: 'hint', style: 'margin-bottom:4px' }, 'Ces aides utilisent la solution enregistrée en arrière-plan sans révéler le coupable par défaut.'),
+      statsLine ? h('div', { class: 'hint', style: 'margin-bottom:10px;color:var(--accent)' }, `Analyse active : ${statsLine}`) : null,
       h('div', { class: 'aid-card' },
         h('strong', {}, 'Vérifier votre avancée'),
         h('small', {}, 'Contrôle si vous avez déjà barré ou surligné le coupable par erreur.'),
@@ -2775,10 +2978,15 @@ async function openAidsModal() {
         zoneFeedback ? h('div', { class: 'aid-res ok' }, zoneFeedback) : null),
 
       h('div', { class: 'aid-card' },
-        h('strong', {}, 'Modèle d’analyse'),
-        h('small', {}, sol.modelUsed ? `Dernière analyse effectuée avec : ${solverModelLabel(sol.modelUsed)}` : 'Choisissez le modèle utilisé si vous relancez l’analyse.'),
+        h('strong', {}, 'Modèle & raisonnement IA'),
+        h('small', {}, statsLine ? `Dernière analyse : ${statsLine}` : 'Choisissez le modèle utilisé si vous relancez l’analyse.'),
         mkModelSelect(),
         b._solError ? h('div', { class: 'aid-res warn', style: 'margin:8px 0 4px' }, b._solError) : null,
+        renderAiDiagDetails(sol, {
+          summaryLabel: 'Voir le raisonnement de l’IA et le diagnostic (⚠ révèle le suspect choisi)',
+          openByDefault: false,
+          includeCulprit: true
+        }),
         h('div', { class: 'aid-btns', style: 'margin-top:8px' },
           h('button', {
             class: 'btn sm',
