@@ -1335,6 +1335,76 @@ function analyzeSuspectTraits(records) {
     r.nextOnPageIdx = (r.nextIdx >= 0 && records[r.nextIdx].page_num === r.page_num) ? r.nextIdx : -1;
   }
 }
+function buildDynSuspectRecords(dyn) {
+  const skipKeys = new Set(['id', 'index', 'page', 'page_num', 'ordre_page', 'nouvelle_ligne', 'nom', 'img', 'image_locale', 'badges', 'badgeGroups', 'champs']);
+  const hasLineBreaks = hasDynLineBreaks(dyn);
+  const hasRawPages = dynHasRawPages(dyn);
+  const records = [];
+  const lineByPage = new Map();
+  const colInLineByPage = new Map();
+  const richKeysSet = new Set();
+  let minPage = Infinity, maxPage = 0;
+  for (let k = 0; k < (dyn && dyn.suspects ? dyn.suspects.length : 0); k++) {
+    const s = dyn.suspects[k] || {};
+    const sid = String(s.id != null ? s.id : `${s.page_num || 1}_${k + 1}`);
+    const pageNum = s.page_num != null ? Number(s.page_num) : 1;
+    if (pageNum < minPage) minPage = pageNum;
+    if (pageNum > maxPage) maxPage = pageNum;
+    let ln = lineByPage.get(pageNum) || 1;
+    let col = (colInLineByPage.get(pageNum) || 0) + 1;
+    if (s.nouvelle_ligne && lineByPage.has(pageNum)) {
+      ln += 1;
+      col = 1;
+    }
+    lineByPage.set(pageNum, ln);
+    colInLineByPage.set(pageNum, col);
+
+    const fields = {};
+    if (s.champs && typeof s.champs === 'object') {
+      for (const [ck, cv] of Object.entries(s.champs)) {
+        const val = (cv && typeof cv === 'object') ? cv.value : cv;
+        if (val != null && String(val).trim() !== '') fields[ck] = String(val).trim();
+      }
+    }
+    if (s.atelier) fields.atelier = String(s.atelier);
+    if (s.poste) fields.poste = String(s.poste);
+    if (s.anciennete != null) fields.anciennete = String(s.anciennete);
+    if (s.code) fields.code = String(s.code);
+    for (const [k2, v2] of Object.entries(s)) {
+      if (skipKeys.has(k2) || v2 == null || v2 === '' || Array.isArray(v2)) continue;
+      fields[k2] = String(v2);
+    }
+    for (const fk of Object.keys(fields)) richKeysSet.add(fk);
+    const nomVal = String(
+      s.nom || fields.Prénom || fields.Prenom || fields.Nom || fields.champ_1 || Object.values(fields).find(v => typeof v === 'string' && v.trim()) || ''
+    ).trim();
+    const badges = [...(s.badges || []), ...((s.badgeGroups || []).flat())]
+      .filter(Boolean)
+      .map(bg => baseName(String(bg)));
+    const ordrePage = s.ordre_page != null ? s.ordre_page : (k + 1);
+    records.push({ sid, nom: nomVal, nomNorm: foldMatch(nomVal), page_num: pageNum, ordre_page: ordrePage, line_num: ln, col_line: col, fields, badges });
+  }
+  analyzeSuspectTraits(records);
+  return { records, hasLineBreaks, hasRawPages, richKeysSet, minPage, maxPage };
+}
+function buildClueItemsForBook(b, dyn) {
+  const dynInds = (dyn && Array.isArray(dyn.indices)) ? dyn.indices : [];
+  const bookClues = (b && Array.isArray(b.clues)) ? b.clues : [];
+  const total = Math.max(dynInds.length, bookClues.length);
+  const items = [];
+  for (let i = 0; i < total; i++) {
+    const ind = dynInds[i] || {};
+    const bc = (ind.id != null ? bookClues.find(c => c && c.origId === ind.id) : null) || bookClues[i] || null;
+    const indTitre = ind.titre || (bc && bc.titre) || `Indice ${i + 1}`;
+    const indTexte = String((bc && bc.text && bc.text.trim()) || ind.texte || '').trim();
+    const notesMerged = [
+      ...(Array.isArray(ind.notes) ? ind.notes : []),
+      ...(bc && bc.note && String(bc.note).trim() ? [String(bc.note).trim()] : [])
+    ].filter(Boolean);
+    items.push({ clueIndex: i + 1, titre: indTitre, texte: indTexte, notes: [...new Set(notesMerged)] });
+  }
+  return items;
+}
 function formatSuspectDetailedLine(r, records, hasLineBreaks, hasRawPages) {
   const posParts = [];
   if (hasRawPages || r.page_num > 1) posParts.push(`p${r.page_num}`);
@@ -1775,7 +1845,7 @@ function applyDeclarativeRules(records, rawRules) {
   }
   return { mode: strict.survivors.length > 160 ? 'too_many' : 'none', survivors: strict.survivors, logs: strict.logs, effectiveRules: baseRules };
 }
-function findViolatedRulesForRecord(rec, records, rules) {
+function findViolatedRuleObjectsForRecord(rec, records, rules) {
   const validRules = (Array.isArray(rules) ? rules : []).filter(r => r && typeof r === 'object' && r.match);
   if (!rec || !validRules.length) return [];
   const violations = [];
@@ -1787,27 +1857,210 @@ function findViolatedRulesForRecord(rec, records, rules) {
       const hasHitOnPage = records.some(x => x.page_num === rec.page_num && evalRuleMatch(rule.match, x, records));
       const keepHit = scope === 'require_page_if_any_suspect';
       if (keepHit ? !hasHitOnPage : hasHitOnPage) {
-        violations.push(keepHit
-          ? `${lbl} (page ${rec.page_num} sans suspect requis)`
-          : `${lbl} (page ${rec.page_num} éliminée par un suspect de la page)`);
+        violations.push({
+          rule,
+          label: lbl,
+          detail: keepHit
+            ? `${lbl} (page ${rec.page_num} sans suspect requis)`
+            : `${lbl} (page ${rec.page_num} éliminée par un suspect de la page)`
+        });
       }
     } else if (scope === 'exclude_line_if_any_suspect' || scope === 'require_line_if_any_suspect') {
       const hasHitOnLine = records.some(x => x.page_num === rec.page_num && x.line_num === rec.line_num && evalRuleMatch(rule.match, x, records));
       const keepHit = scope === 'require_line_if_any_suspect';
       if (keepHit ? !hasHitOnLine : hasHitOnLine) {
-        violations.push(keepHit
-          ? `${lbl} (ligne ${rec.line_num} p${rec.page_num} sans suspect requis)`
-          : `${lbl} (ligne ${rec.line_num} p${rec.page_num} éliminée)`);
+        violations.push({
+          rule,
+          label: lbl,
+          detail: keepHit
+            ? `${lbl} (ligne ${rec.line_num} p${rec.page_num} sans suspect requis)`
+            : `${lbl} (ligne ${rec.line_num} p${rec.page_num} éliminée)`
+        });
       }
     } else {
       const exclude = scope === 'exclude_suspect' || scope === 'exclude';
       const hit = evalRuleMatch(rule.match, rec, records);
       if (exclude ? hit : !hit) {
-        violations.push(`${lbl} (non respecté par ${rec.nom})`);
+        violations.push({
+          rule,
+          label: lbl,
+          detail: `${lbl} (non respecté par ${rec.nom})`
+        });
       }
     }
   }
   return violations;
+}
+function findViolatedRulesForRecord(rec, records, rules) {
+  return findViolatedRuleObjectsForRecord(rec, records, rules).map(v => v.detail);
+}
+function describeViolatedRuleClause(rule, rec, records, clueItems) {
+  if (!rule || !rule.match || !rec) return '';
+  const scope = normRuleOp(rule.scope || 'suspect');
+  const m = rule.match;
+  const op = normRuleOp(m.op || m.type || '');
+  if (scope === 'exclude_page_if_any_suspect') {
+    const hits = records.filter(x => x.page_num === rec.page_num && evalRuleMatch(m, x, records));
+    const names = [...new Set(hits.map(x => x.nom))].slice(0, 3).join(', ');
+    if (op === 'name_in_fold' && names) {
+      return `la page ${rec.page_num} contient « ${names} », ce qui élimine toute la page`;
+    }
+    if (op === 'contains_raw_chars') {
+      const chs = (m.chars || m.letters || []).join(', ');
+      return names
+        ? `la page ${rec.page_num} contient « ${names} » (avec « ${chs} »), ce qui élimine toute la page`
+        : `la page ${rec.page_num} contient un prénom portant « ${chs} »`;
+    }
+    return names
+      ? `la page ${rec.page_num} est éliminée à cause de « ${names} »`
+      : `la page ${rec.page_num} est éliminée par un indice`;
+  }
+  if (scope === 'require_page_if_any_suspect') {
+    return `la page ${rec.page_num} ne contient aucun suspect requis par un indice`;
+  }
+  if (scope === 'exclude_line_if_any_suspect') {
+    return `sa ligne (p. ${rec.page_num}) est éliminée par un indice`;
+  }
+  if (op === 'compare_neighbor') {
+    const off = (m.offset === -1 || m.offset === 'prev') ? -1 : 1;
+    const useSamePage = m.samePage !== false;
+    const nIdx = off > 0 ? (useSamePage ? rec.nextOnPageIdx : rec.nextIdx) : (useSamePage ? rec.prevOnPageIdx : rec.prevIdx);
+    const nb = nIdx >= 0 ? records[nIdx] : null;
+    const dirTxt = off > 0 ? 'qui suit' : 'qui précède';
+    const metric = normRuleOp(m.metric || 'vowels');
+    const cmp = normRuleOp(m.cmp || m.operator || m.comp || 'eq');
+    if (!nb) return `il n’y a aucun prénom ${dirTxt} sur la page ${rec.page_num}`;
+    if ((metric === 'vowels' || metric === 'voyelles' || metric === 'v') && cmp === 'eq') {
+      return `le prénom ${dirTxt} (${nb.nom}) n’a pas le même nombre de voyelles (${rec.vowelsCount} contre ${nb.vowelsCount})`;
+    }
+    return `le prénom ${dirTxt} (${nb.nom}) contredit la règle de voisinage`;
+  }
+  if (op === 'forbids_lowercase_letters' || op === 'forbids_letters' || op === 'forbids_letters_fold') {
+    const src = op === 'forbids_letters' || op === 'forbids_letters_fold' ? rec.letters : rec.rawNoAcc;
+    const bad = [...'gjpqy'].filter(ch => src.includes(ch));
+    if (bad.length) return `son prénom contient la lettre « ${bad.join(', ')} » qui descend sous la ligne`;
+    return `son prénom contient une lettre interdite par un indice`;
+  }
+  if (op === 'has_repeated_letter' || op === 'repeated_letter' || op === 'double_letter') {
+    return `aucune lettre n’apparaît au moins deux fois dans son prénom`;
+  }
+  if (op === 'has_consecutive_double' || op === 'consecutive_double') {
+    return `son prénom ne contient pas deux lettres identiques côte à côte`;
+  }
+  if (op === 'starts_with_consonant') return `son prénom ne commence pas par une consonne`;
+  if (op === 'starts_with_vowel') return `son prénom ne commence pas par une voyelle`;
+  if (op === 'forbids_ends_with' || op === 'not_ends_with') {
+    return `son prénom se termine par « ${rec.nom.slice(-1)} »`;
+  }
+  if (op === 'ends_with_letters') return `son prénom ne se termine pas par la lettre attendue`;
+  if (op === 'len_cmp') {
+    const cmpFr = { gte: 'au moins', lte: 'au plus', eq: 'exactement', gt: 'plus de', lt: 'moins de' }[normRuleOp(m.cmp || 'eq')] || '';
+    return `son prénom compte ${rec.len} lettre(s) alors qu’un indice demande ${cmpFr} ${m.value} lettres`.replace(/\s+/g, ' ');
+  }
+  if (op === 'contains_any_letter') {
+    const ls = toArr(m.letters || m.values || m.value).map(x => String(x).toUpperCase()).join(', ');
+    return `son prénom ne contient aucune des lettres requises (${ls})`;
+  }
+  const ci = (clueItems || []).find(c => c.clueIndex === rule.clueIndex);
+  if (ci && ci.texte) {
+    const ex = ci.texte.slice(0, 110).replace(/\s+/g, ' ').trim();
+    return `il est éliminé par l’indice ${ci.clueIndex} (« ${ex}${ci.texte.length > 110 ? '…' : ''} »)`;
+  }
+  return `il ne respecte pas l’un des indices de l’enquête`;
+}
+function findGuessRecord(vals, records, sc) {
+  if (!Array.isArray(vals) || !vals.length || !Array.isArray(records) || !records.length) return { rec: null, sameNameDiffPage: false };
+  const fields = (sc && Array.isArray(sc.fields)) ? sc.fields : [];
+  let nameIdx = fields.findIndex(f => /prenom|nom/i.test(foldMatch(f)));
+  if (nameIdx < 0) nameIdx = 0;
+  const pageIdx = fields.findIndex(f => /page|numero/i.test(foldMatch(f)));
+  const guessNameNorm = foldMatch(vals[nameIdx] || vals[0] || '');
+  if (!guessNameNorm) return { rec: null, sameNameDiffPage: false };
+  const nameMatches = records.filter(r => r.nomNorm === guessNameNorm);
+  if (!nameMatches.length) return { rec: null, sameNameDiffPage: false };
+  if (pageIdx >= 0 && vals[pageIdx]) {
+    const pgM = String(vals[pageIdx]).match(/\d+/);
+    if (pgM) {
+      const pg = parseInt(pgM[0], 10);
+      const exactPage = nameMatches.find(r => Number(r.page_num) === pg);
+      if (exactPage) return { rec: exactPage, sameNameDiffPage: false };
+      return { rec: null, sameNameDiffPage: true };
+    }
+  }
+  for (let i = 0; i < fields.length; i++) {
+    if (i === nameIdx || !vals[i]) continue;
+    const gVal = foldMatch(vals[i]);
+    const hit = nameMatches.find(r => Object.values(r.fields || {}).some(fv => foldMatch(fv) === gVal));
+    if (hit) return { rec: hit, sameNameDiffPage: false };
+  }
+  return { rec: nameMatches[0], sameNameDiffPage: false };
+}
+async function explainGuessRejection(b, dyn, sol, vals, sc) {
+  const guessNameRaw = String(vals[0] || '').trim();
+  const guessPageRaw = String(vals[1] || '').trim();
+  const shortTag = guessNameRaw ? `${guessNameRaw}${guessPageRaw && /^\d+$/.test(guessPageRaw) ? ` (p. ${guessPageRaw})` : (guessPageRaw ? ` · ${guessPageRaw}` : '')}` : 'ce suspect';
+  if (!b || b.kind !== 'dynamic' || !dyn || !Array.isArray(dyn.suspects) || !dyn.suspects.length) {
+    return `Ce n’est pas ${shortTag} : ce suspect ne correspond pas aux indices de l’enquête.`;
+  }
+  const { records, hasLineBreaks, hasRawPages } = buildDynSuspectRecords(dyn);
+  const { rec, sameNameDiffPage } = findGuessRecord(vals, records, sc);
+  if (!rec) {
+    if (sameNameDiffPage) {
+      return `Ce n’est pas ${shortTag} : ce prénom ne se trouve pas sur cette page (vérifiez le numéro de page).`;
+    }
+    return `Ce n’est pas ${shortTag} : ce suspect ne figure pas dans la liste de l’enquête.`;
+  }
+  const recTag = `${rec.nom}${hasRawPages || rec.page_num > 1 ? ` (p. ${rec.page_num})` : ''}`;
+  const clueItems = buildClueItemsForBook(b, dyn);
+  const fbRules = extractFrenchClueRulesFallback(clueItems);
+  const solRules = Array.isArray(sol?.effectiveRules) ? sol.effectiveRules : [];
+  const fbCluesCovered = new Set(fbRules.map(r => r.clueIndex).filter(Boolean));
+  const mergedRules = [...fbRules, ...solRules.filter(r => !r.clueIndex || !fbCluesCovered.has(r.clueIndex))];
+  const viols = findViolatedRuleObjectsForRecord(rec, records, mergedRules);
+  if (viols.length) {
+    const scorePriority = v => {
+      const op = normRuleOp(v.rule?.match?.op || '');
+      if (op === 'compare_neighbor') return 3;
+      if (normRuleOp(v.rule?.scope || '') === 'exclude_page_if_any_suspect') return 2;
+      return 1;
+    };
+    const sorted = [...viols].sort((a, b2) => scorePriority(b2) - scorePriority(a));
+    const clauses = [...new Set(sorted.map(v => describeViolatedRuleClause(v.rule, rec, records, clueItems)).filter(Boolean))].slice(0, 2);
+    if (clauses.length) {
+      return `Ce n’est pas ${recTag} car ${clauses.join(' et ')}.`;
+    }
+  }
+  if (window.FB_SYNC && window.FB_SYNC.callAi && navigator.onLine && clueItems.length) {
+    try {
+      const modelId = (S.settings && S.settings.solverModel && S.settings.solverModel !== 'auto') ? S.settings.solverModel : 'gemini-3.5-flash-lite';
+      const pageMates = records.filter(x => x.page_num === rec.page_num);
+      const cluesTxt = clueItems.map(c => `Indice ${c.clueIndex} : ${[c.texte, ...(c.notes || [])].filter(Boolean).join(' | ')}`).join('\n');
+      const cardLine = formatSuspectDetailedLine(rec, records, hasLineBreaks, hasRawPages);
+      const prm = [
+        `Le joueur a proposé « ${recTag} », mais ce n’est PAS le coupable.`,
+        `Écris UNE SEULE phrase claire en français commençant EXACTEMENT par « Ce n’est pas ${recTag} car » expliquant quel indice élimine ce suspect.`,
+        `INTERDICTION ABSOLUE de nommer le vrai coupable, d’en proposer un autre, ou de parler d’IA.`,
+        '',
+        '=== INDICES ===',
+        cluesTxt,
+        '',
+        '=== SUSPECT PROPOSÉ ===',
+        cardLine,
+        pageMates.length ? `Prénoms sur la page ${rec.page_num} : ${pageMates.slice(0, 120).map(x => x.nom).join(', ')}` : ''
+      ].filter(Boolean).join('\n');
+      const res = await window.FB_SYNC.callAi({ model: modelId, system: 'Réponds en une seule phrase simple commençant par Ce n’est pas ... car ... sans astérisques ni mention d’IA.', prompt: prm, images: [], jsonMode: false });
+      const raw = cleanAiPlainText(res && (res.text || res.output || res.result || res.raw || ''));
+      const m = raw.match(/Ce n['’]est pas[^\n.!?]{6,220}[.!?]/i);
+      if (m) {
+        const line = m[0].trim();
+        const realNom = sol && sol.name ? foldMatch(sol.name) : '';
+        if ((!realNom || !foldMatch(line).includes(realNom)) && !/\bia\b|gemini|modèle/i.test(line)) {
+          return line;
+        }
+      }
+    } catch (_) { }
+  }
+  return `Ce n’est pas ${recTag} car ce suspect ne valide pas l’ensemble des indices de l’enquête.`;
 }
 function extractFrenchClueRulesFallback(clueItems) {
   const numWords = { un: 1, une: 1, deux: 2, trois: 3, quatre: 4, cinq: 5, six: 6, sept: 7, huit: 8, neuf: 9, dix: 10, onze: 11, douze: 12, treize: 13, quatorze: 14, quinze: 15, seize: 16 };
@@ -1979,14 +2232,14 @@ function solveDynBook(bookId, opts = {}) {
         return null;
       }
       if (!window.FB_SYNC || !window.FB_SYNC.callAi) {
-        const msg = 'Module Cloud/IA non chargé. Rechargez la page.';
+        const msg = 'Module de synchronisation non chargé. Rechargez la page.';
         if (b) b._solError = msg;
         if (!silent) toast(msg, 4000);
         return null;
       }
       const cst = window.FB_SYNC.getState ? window.FB_SYNC.getState() : null;
       if (!cst || !cst.signedIn) {
-        const msg = 'Connectez-vous avec Google (bouton « Synchro Drive ») pour lancer l’analyse IA.';
+        const msg = 'Connectez-vous avec Google (bouton « Synchro Drive ») pour activer la vérification.';
         if (b) b._solError = msg;
         if (!silent) toast(msg, 4500);
         return null;
@@ -2214,7 +2467,7 @@ function solveDynBook(bookId, opts = {}) {
 
           let p1Diag = '';
           if (records.length > 60) {
-            setProgress({ phase: `Étape 1/3 : extraction des règles (${solverModelLabel(modelId)})…`, model: modelId });
+            setProgress({ phase: 'Analyse des règles (1/3)…', model: modelId });
             const sampleLines = records.slice(0, 5).map(r => formatSuspectDetailedLine(r, records, hasLineBreaks, hasRawPages));
             const richFieldsList = [...richKeysSet].slice(0, 12);
             const rulesSys =
@@ -2303,7 +2556,7 @@ function solveDynBook(bookId, opts = {}) {
               return { valid: false, source: 'js', reason: jsViolations.join(' ; '), jsOk: false, aiOk: false };
             }
             const jsOk = effectiveRules.length > 0;
-            setProgress({ phase: `Étape finale : vérification du suspect contre les ${totalCluesCount} indices…`, model: modelId });
+            setProgress({ phase: `Vérification finale des ${totalCluesCount} indices…`, model: modelId });
 
             const pageMates = records.filter(x => x.page_num === rec.page_num);
             const lineMates = hasLineBreaks ? pageMates.filter(x => x.line_num === rec.line_num) : [];
@@ -2400,10 +2653,10 @@ function solveDynBook(bookId, opts = {}) {
 
             setProgress({
               phase: passIdx > 0
-                ? `Nouvelle piste (${activePool.length} candidat(s), essai ${passIdx + 1})…`
+                ? `Nouvel essai de vérification (${passIdx + 1})…`
                 : (hybridUsed
-                  ? `Étape 2/3 : sélection parmi ${activePool.length} candidat(s) (${solverModelLabel(modelId)})…`
-                  : `Analyse IA (${solverModelLabel(modelId)})…`),
+                  ? 'Croisement des indices (2/3)…'
+                  : 'Analyse des indices…'),
               model: modelId
             });
 
@@ -2582,6 +2835,7 @@ function solveDynBook(bookId, opts = {}) {
                 analyse: '',
                 verifiedJs: !!audit.jsOk,
                 verifiedAi: !!audit.aiOk,
+                effectiveRules,
                 modelUsed,
                 debugMeta: { ...debugMeta, rejectedCount: rejected.length }
               }
@@ -2594,6 +2848,7 @@ function solveDynBook(bookId, opts = {}) {
               confidence: 'low',
               reason: 'Impossible de confirmer un coupable sans contradiction avec les indices.',
               analyse: '',
+              effectiveRules,
               modelUsed: lastAttemptMeta.modelUsed || modelId,
               debugMeta: lastAttemptMeta.debugMeta
             }
@@ -2604,7 +2859,7 @@ function solveDynBook(bookId, opts = {}) {
           if (rl) {
             markModelRateLimited(modelId);
             return {
-              workerError: `Quota gratuit Google atteint sur ${solverModelLabel(modelId)}. Utilisez « Gemini 3.5 Flash-Lite » (gratuit sans carte).`,
+              workerError: 'Service momentanément saturé. Réessayez dans quelques instants.',
               rateLimited: true,
               modelUsed: modelId
             };
@@ -2615,15 +2870,15 @@ function solveDynBook(bookId, opts = {}) {
 
       let attempt = await runWithModel(workerModel);
       if (attempt.rateLimited && workerModel !== 'gemini-3.5-flash-lite' && !isModelRateLimited('gemini-3.5-flash-lite')) {
-        setProgress({ phase: 'Bascule automatique vers Gemini 3.5 Flash-Lite (gratuit)…', model: 'gemini-3.5-flash-lite' });
+        setProgress({ phase: 'Analyse des indices en cours…', model: 'gemini-3.5-flash-lite' });
         const fallbackLite = await runWithModel('gemini-3.5-flash-lite');
         if (fallbackLite && !fallbackLite.rateLimited) {
           attempt = fallbackLite;
-          b._solError = `Quota atteint sur ${solverModelLabel(workerModel)} → analyse effectuée avec Gemini 3.5 Flash-Lite.`;
+          b._solError = '';
         }
       } else if (requestedModel === 'auto' && (!attempt.solution || !attempt.solution.solved) && !isModelRateLimited('gemini-3.8-flash')) {
         try {
-          setProgress({ phase: 'Approfondissement avec Gemini 3.8 Flash…', model: 'gemini-3.8-flash' });
+          setProgress({ phase: 'Vérification approfondie des indices…', model: 'gemini-3.8-flash' });
           const escalated = await runWithModel('gemini-3.8-flash');
           if (escalated && escalated.solution && (escalated.solution.solved || !attempt.solution)) {
             attempt = escalated;
@@ -2639,15 +2894,15 @@ function solveDynBook(bookId, opts = {}) {
         return null;
       }
       const solution = attempt.solution;
-      if (!attempt.rateLimited && !(b._solError || '').includes('Bascule')) b._solError = '';
+      if (!attempt.rateLimited) b._solError = '';
       dyn._solution = solution;
       b._sol = solution;
       if (S.cur && S.cur.id === bookId && S.dyn) S.dyn._solution = solution;
       await dbPut('files', JSON.parse(JSON.stringify(dyn)), bookId);
       await dbPut('books', JSON.parse(JSON.stringify(b)));
       window.FB_SYNC && window.FB_SYNC.pushBookAndFile(b, true);
-      if (!silent) {
-        toast(solution.solved ? 'Analyse terminée ✓ Aides prêtes' : 'Analyse terminée : aucune piste fiable confirmée pour le moment.', 3200);
+      if (!silent && !solution.solved) {
+        toast('Impossible de vérifier automatiquement cette enquête pour le moment.', 3200);
       }
       return solution;
     } catch (err) {
@@ -2655,15 +2910,15 @@ function solveDynBook(bookId, opts = {}) {
       const code = String(err?.code || '').toLowerCase();
       const status = Number(err?.status || 0);
       const rawMsg = String(err?.message || '');
-      let errMsg = rawMsg || 'Impossible de joindre votre Worker IA. Vérifiez votre connexion ou réessayez.';
+      let errMsg = rawMsg || 'Impossible de vérifier les indices pour le moment. Vérifiez votre connexion ou réessayez.';
       if (!navigator.onLine) {
-        errMsg = 'Hors-ligne : connectez-vous à Internet pour analyser les indices.';
+        errMsg = 'Hors-ligne : connectez-vous à Internet pour vérifier les indices.';
       } else if (code === 'not_signed_in' || status === 401) {
-        errMsg = 'Connectez-vous avec Google pour utiliser l’analyse IA.';
+        errMsg = 'Connectez-vous avec Google pour activer la vérification.';
       } else if (code === 'too_large' || status === 413) {
-        errMsg = 'Images trop lourdes pour une seule analyse IA (limite 15 Mo).';
+        errMsg = 'Images trop lourdes pour une vérification automatique.';
       } else if (code === 'rate_limit' || status === 429 || isRateLimitMsg(rawMsg)) {
-        errMsg = 'Quota gratuit Gemini atteint temporairement. Réessayez dans quelques instants ou changez de modèle.';
+        errMsg = 'Service momentanément saturé. Réessayez dans quelques instants.';
       }
       if (b) b._solError = errMsg;
       if (!silent) toast(errMsg, (code === 'rate_limit' || status === 429) ? 5500 : 4200);
@@ -3452,128 +3707,308 @@ function doesGuessMatchSolution(vals, sol, dyn, sc) {
   return true;
 }
 
-function formatAiStatsLine(sol) {
-  if (!sol || !sol.debugMeta) return sol && sol.modelUsed ? `Modèle : ${solverModelLabel(sol.modelUsed)}` : '';
-  const dm = sol.debugMeta;
-  const filt = dm.hybridUsed && dm.filteredCandidatesCount != null ? ` → ${dm.filteredCandidatesCount} candidat(s)` : '';
-  const verif = sol.solved && (sol.verifiedAi || sol.verifiedJs) ? ' · ✓ contrôlé' : '';
-  return `${solverModelLabel(sol.modelUsed)} · ${dm.indicesCount ?? '?'} indice(s) · ${dm.imagesCount ?? 0} image(s) · ${dm.suspectsCount ?? '?'} suspect(s)${filt}${verif}`;
-}
-
 async function openValidate() {
   const b = S.cur;
-  if (b.status === 'done') {
-    const sc = suspectSchemaOf(b);
-    const vals = Array.isArray(b.culpritValues) && b.culpritValues.length
-      ? b.culpritValues
-      : [b.culprit || '—', ...(b.culpritId ? [b.culpritId] : [])];
-    const body = h('div', {},
-      sc.fields.map((lbl, i) => h('div', { class: 'val-card' },
-        h('div', { class: 'vc-txt' },
-          h('div', { class: 'vc-lbl' }, lbl),
-          h('div', { class: 'vc-val' }, vals[i] || '—')))),
-      (b.attempts && b.attempts.length) ? h('div', { style: 'margin-top:8px' }, h('div', { class: 'hint' }, 'Historique des essais :'),
-        h('div', { class: 'att-list' }, b.attempts.map(a => h('span', { class: 'att-pill' + (a.ok ? ' ok' : '') }, (a.ok ? '✓ ' : '✕ ') + (Array.isArray(a.values) ? a.values.filter(Boolean).join(' · ') : (a.name + (a.idVal ? ' · ' + a.idVal : ''))))))) : null);
-    const r = await openModal('Enquête terminée', body, [{ label: 'Fermer', value: 0 }, { label: 'Recommencer l’enquête', cls: 'bad', value: 1 }]).promise;
-    if (r === 1 && await confirmBox('Recommencer ?', 'Surlignages, croix et avancement seront effacés (indices conservés).', 'Recommencer', 'bad')) { resetBook(b); S.undo = []; S.redo = []; setClue(0, true); V.redrawAll(); updateSuspectBadge(); await doSave(); toast('Enquête remise à zéro'); }
-    return;
-  }
   let sol = await resolveBookSolution(b);
   const sc = suspectSchemaOf(b);
+  const mkCard = (lbl, val) => {
+    const cp = h('button', { class: 'vc-copy', onclick: () => copyTextBtn(val, cp) }, ic('copy', 16), 'Copier');
+    return h('div', { class: 'val-card' }, h('div', { class: 'vc-txt' }, h('div', { class: 'vc-lbl' }, lbl), h('div', { class: 'vc-val' }, val)), cp);
+  };
+  let step = b.status === 'done'
+    ? 'done'
+    : (b.draftAttempt && (!sol || !sol.solved) && (b.draftAttempt.name || (Array.isArray(b.draftAttempt.values) && b.draftAttempt.values[0])) ? 2 : 1);
   const initVals = sc.fields.map((_, i) => {
-    if (b.draftAttempt && Array.isArray(b.draftAttempt.values)) return b.draftAttempt.values[i] || '';
-    if (i === 0) return (b.draftAttempt && b.draftAttempt.name) || '';
-    if (i === 1) return (b.draftAttempt && b.draftAttempt.idVal) || '';
+    if (step === 2 && b.draftAttempt && Array.isArray(b.draftAttempt.values)) return b.draftAttempt.values[i] || '';
+    if (step === 2 && i === 0) return (b.draftAttempt && b.draftAttempt.name) || '';
+    if (step === 2 && i === 1) return (b.draftAttempt && b.draftAttempt.idVal) || '';
     return '';
   });
-  let step = b.draftAttempt && (b.draftAttempt.name || (Array.isArray(b.draftAttempt.values) && b.draftAttempt.values[0])) ? 2 : 1;
   let draft = { values: initVals, name: initVals[0] || '', idVal: initVals.slice(1).filter(Boolean).join(' · ') };
   let lastVerifyErr = null;
+  let errHelpCheck = null;
+  let errReduceMsg = '';
+  let isCheckingGuess = false;
   const body = h('div', {}); const mf = [];
   let m = null;
+
+  const getDynAidHelpers = () => {
+    if (b.kind !== 'dynamic' || !S.dyn || !sol || !sol.solved) return null;
+    const list = (S.dyn.suspects || []).map((s, k) => ({
+      s,
+      k,
+      sid: String(s.id != null ? s.id : `${s.page_num || 1}_${k + 1}`)
+    }));
+    let culpritSid = String(sol.sid || '');
+    if (!culpritSid || !list.some(x => x.sid === culpritSid)) {
+      const nom = (sol.name || (sol.culprit && sol.culprit.nom)) ? foldMatch(sol.name || sol.culprit.nom) : '';
+      if (nom) {
+        const hit = list.find(x => foldMatch(x.s.nom) === nom);
+        if (hit) culpritSid = hit.sid;
+      }
+    }
+    const buildMarkedSet = () => {
+      const set = new Set();
+      for (const a of (b.ann || [])) {
+        if (a.sid != null && (a.t === 'x' || a.t === 'h')) set.add(String(a.sid));
+      }
+      return set;
+    };
+    const markedSet = buildMarkedSet();
+    const unmarkedInnocents = list.filter(x => x.sid !== culpritSid && !markedSet.has(x.sid));
+    const meta = (V.getDynAidMeta && V.getDynAidMeta()) || { cardMap: [] };
+    const pIdxBySid = new Map(meta.cardMap.map(c => [String(c.sid), c.pIdx]));
+    const eliminatePct = frac => {
+      if (!unmarkedInnocents.length) return 0;
+      const count = Math.max(1, Math.min(unmarkedInnocents.length, Math.round(unmarkedInnocents.length * frac)));
+      const pool = [...unmarkedInnocents];
+      for (let i = pool.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [pool[i], pool[j]] = [pool[j], pool[i]];
+      }
+      const picked = pool.slice(0, count);
+      const before = snap();
+      for (const item of picked) {
+        const pIdx = pIdxBySid.has(item.sid) ? pIdxBySid.get(item.sid) : 0;
+        b.ann.push({ id: uid(), t: 'x', sid: item.sid, page: pIdx, clue: null, color: '#ef4444' });
+      }
+      pushUndo(before);
+      if (b.status === 'new') b.status = 'doing';
+      V.redrawDynAll();
+      if (V.repackDyn) V.repackDyn();
+      updateSuspectBadge();
+      updatePageStrip();
+      changed();
+      return picked.length;
+    };
+    const clearCulpritMark = () => {
+      const before = snap();
+      b.ann = (b.ann || []).filter(a => String(a.sid || '') !== culpritSid);
+      pushUndo(before);
+      V.redrawDynAll();
+      if (V.repackDyn) V.repackDyn();
+      updateSuspectBadge();
+      updatePageStrip();
+      changed();
+    };
+    return {
+      culpritSid,
+      isMarked: () => buildMarkedSet().has(culpritSid),
+      unmarkedCount: unmarkedInnocents.length,
+      eliminatePct,
+      clearCulpritMark
+    };
+  };
+
   function renderStep() {
     body.innerHTML = '';
     const ftr = m && m.el.querySelector('.mf'); if (ftr) ftr.innerHTML = '';
     const setBtns = btns => {
       if (!ftr) { mf.length = 0; mf.push(...btns); return; }
-      btns.forEach(bt => ftr.append(h('button', { class: 'btn ' + (bt.cls || ''), onclick: async () => { if (bt.fn) { const r = await bt.fn(m); if (r === false) return; } if (bt.close !== false) m.close(bt.value); } }, bt.label)));
+      btns.forEach(bt => ftr.append(h('button', { class: 'btn ' + (bt.cls || ''), disabled: !!bt.disabled, onclick: async () => { if (bt.fn) { const r = await bt.fn(m); if (r === false) return; } if (bt.close !== false) m.close(bt.value); } }, bt.label)));
     };
-    if (step === 1) {
-      lastVerifyErr = null;
-      const inputs = sc.fields.map((lbl, i) =>
-        h('input', { type: 'text', placeholder: lbl + '…', value: draft.values[i] || '', style: 'font-size:17px' }));
+    const makeSiteBox = showManualButtons => {
+      const url = h('input', { type: 'url', placeholder: 'https://… (lien du site officiel)', value: b.officialUrl || '' });
+      return h('div', { style: 'margin-top:8px' },
+        h('div', { style: 'margin:0 0 6px;font-size:13px;color:var(--mut)' }, 'Lien du site officiel :'),
+        url,
+        h('div', { style: 'margin:8px 0 6px' }, h('button', {
+          class: 'btn' + (step === 'done' || (!sol || !sol.solved) ? ' pri' : ''),
+          style: 'width:100%',
+          onclick: () => {
+            let u = url.value.trim();
+            if (/^(?!https?:)[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}(\/|$)/i.test(u)) { u = 'https://' + u; url.value = u; }
+            if (!/^https?:\/\//i.test(u)) return toast('Collez un lien valide');
+            b.officialUrl = u; changed(true); window.open(u, '_blank', 'noopener');
+          }
+        }, 'Ouvrir le site officiel')),
+        showManualButtons ? h('div', { class: 'aid-btns', style: 'margin-top:8px' },
+          h('button', {
+            class: 'btn bad sm',
+            onclick: () => {
+              (b.attempts = b.attempts || []).push({ name: draft.name, idVal: draft.idVal, values: draft.values, ok: false, at: Date.now() });
+              b.draftAttempt = null; changed();
+              lastVerifyErr = { vals: [...draft.values], reason: `Ce n’est pas ${draft.name || 'ce suspect'} — continuez vos recherches !` };
+              errHelpCheck = null; errReduceMsg = '';
+              draft = { values: sc.fields.map(() => ''), name: '', idVal: '' };
+              step = 1;
+              renderStep();
+            }
+          }, '✕ Pas le bon'),
+          h('button', {
+            class: 'btn ok sm',
+            onclick: async () => {
+              b.culprit = draft.name; b.culpritId = draft.idVal || ''; b.culpritValues = draft.values; b.status = 'done';
+              (b.attempts = b.attempts || []).push({ name: b.culprit, idVal: b.culpritId, values: draft.values, ok: true, at: Date.now() });
+              b.draftAttempt = null; V.redrawAll(); updateSuspectBadge(); await doSave();
+              step = 'done';
+              renderStep();
+              if (S.settings.backupDays) setTimeout(() => backupPrompt('end'), 900);
+            }
+          }, '✓ C’était le bon !')) : null);
+    };
+
+    if (step === 'done') {
+      const vals = Array.isArray(b.culpritValues) && b.culpritValues.length
+        ? b.culpritValues
+        : [b.culprit || '—', ...(b.culpritId ? [b.culpritId] : [])];
+      const combinedCopy = vals.filter(Boolean).join(' · ');
       put(body,
-        h('p', { style: 'margin:0 0 10px' }, (sol && sol.solved)
-          ? 'Indiquez les informations du suspect que vous pensez être le coupable pour le vérifier dans l’application :'
-          : 'Indiquez les informations du suspect que vous pensez être le coupable avant de vérifier :'),
+        h('div', { class: 'aid-res ok', style: 'margin:0 0 12px;padding:12px 14px' },
+          h('div', { style: 'font-size:17px;font-weight:800;margin-bottom:4px' }, '🎉 Félicitations ! Enquête réussie !'),
+          h('div', { style: 'font-size:13px;font-weight:500' }, 'Bravo, vous avez identifié le véritable coupable !')),
+        sc.fields.map((lbl, i) => mkCard(lbl, vals[i] || '—')),
+        vals.filter(Boolean).length > 1 ? h('div', { style: 'display:flex;justify-content:flex-end;margin:-2px 0 8px' }, (() => {
+          const allBtn = h('button', { class: 'btn sm', onclick: () => copyTextBtn(combinedCopy, allBtn) }, ic('copy', 15), 'Tout copier');
+          return allBtn;
+        })()) : null,
+        h('div', { style: 'border-top:1px solid var(--bd);padding-top:8px;margin-top:4px' },
+          h('div', { style: 'font-size:13px;font-weight:600;margin-bottom:2px' }, 'Enregistrer votre réponse sur le site officiel :'),
+          makeSiteBox(false)),
+        (b.attempts && b.attempts.length) ? h('div', { style: 'margin-top:10px' }, h('div', { class: 'hint' }, 'Historique des essais :'),
+          h('div', { class: 'att-list' }, b.attempts.map(a => h('span', { class: 'att-pill' + (a.ok ? ' ok' : '') }, (a.ok ? '✓ ' : '✕ ') + (Array.isArray(a.values) ? a.values.filter(Boolean).join(' · ') : (a.name + (a.idVal ? ' · ' + a.idVal : ''))))))) : null);
+      setBtns([
+        {
+          label: 'Recommencer l’enquête',
+          cls: 'bad',
+          close: false,
+          fn: async () => {
+            if (!await confirmBox('Recommencer ?', 'Surlignages, croix et avancement seront effacés (indices conservés).', 'Recommencer', 'bad')) return false;
+            resetBook(b); S.undo = []; S.redo = []; setClue(0, true); V.redrawAll(); updateSuspectBadge(); await doSave();
+            toast('Enquête remise à zéro');
+            m.close(1);
+          }
+        },
+        { label: 'Fermer', cls: 'pri', value: 0 }
+      ]);
+      return;
+    }
+
+    const runDirectVerify = async vals => {
+      if (!sol || !sol.solved || isCheckingGuess) return;
+      const gName = vals[0] || '';
+      const gId = vals.slice(1).filter(Boolean).join(' · ');
+      const ok = doesGuessMatchSolution(vals, sol, S.dyn, sc);
+      if (ok) {
+        b.culprit = gName; b.culpritId = gId; b.culpritValues = [...vals]; b.status = 'done';
+        (b.attempts = b.attempts || []).push({ name: b.culprit, idVal: b.culpritId, values: [...vals], ok: true, at: Date.now() });
+        b.draftAttempt = null; V.redrawAll(); updateSuspectBadge(); await doSave();
+        step = 'done';
+        lastVerifyErr = null;
+        renderStep();
+        if (S.settings.backupDays) setTimeout(() => backupPrompt('end'), 900);
+        return;
+      }
+      isCheckingGuess = true;
+      renderStep();
+      let reasonTxt = '';
+      try {
+        reasonTxt = await explainGuessRejection(b, S.dyn, sol, vals, sc);
+      } catch (_) {
+        reasonTxt = `Ce n’est pas ${gName || 'ce suspect'} car il ne respecte pas tous les indices de l’enquête.`;
+      } finally {
+        isCheckingGuess = false;
+      }
+      (b.attempts = b.attempts || []).push({ name: gName, idVal: gId, values: [...vals], ok: false, at: Date.now() });
+      b.draftAttempt = null;
+      changed();
+      lastVerifyErr = { vals: [...vals], reason: reasonTxt };
+      errHelpCheck = null;
+      errReduceMsg = '';
+      draft = { values: sc.fields.map(() => ''), name: '', idVal: '' };
+      step = 1;
+      renderStep();
+    };
+
+    if (step === 1) {
+      const aidHelper = getDynAidHelpers();
+      const inputs = sc.fields.map((lbl, i) =>
+        h('input', { type: 'text', placeholder: lbl + '…', value: draft.values[i] || '', disabled: isCheckingGuess, style: 'font-size:17px' }));
+      put(body,
+        lastVerifyErr ? h('div', { class: 'aid-res warn', style: 'margin:0 0 12px;padding:10px 12px' },
+          h('div', { style: 'font-weight:700;font-size:14px' }, lastVerifyErr.reason),
+          h('div', { style: 'font-size:12px;font-weight:500;margin-top:5px;color:#ffe3e3' }, 'Ne lâchez rien, vous allez trouver — essayez un autre suspect ou aidez-vous ci-dessous !')) : null,
+        (lastVerifyErr && aidHelper) ? h('div', { class: 'aid-card', style: 'margin:0 0 12px' },
+          h('strong', {}, 'Coup de pouce rapide'),
+          h('small', {}, aidHelper.unmarkedCount
+            ? `${aidHelper.unmarkedCount} suspect${aidHelper.unmarkedCount > 1 ? 's' : ''} encore non marqué${aidHelper.unmarkedCount > 1 ? 's' : ''}.`
+            : 'Tous les suspects innocents ont déjà été marqués.'),
+          h('div', { class: 'aid-btns', style: 'margin-bottom:6px' },
+            h('button', {
+              class: 'btn sm',
+              onclick: () => {
+                errHelpCheck = aidHelper.isMarked() ? 'hit' : 'safe';
+                renderStep();
+              }
+            }, 'Le suspect a-t-il été surligné / barré ?')),
+          errHelpCheck === 'safe' ? h('div', { class: 'aid-res ok', style: 'margin:6px 0' }, 'Rassurez-vous : le vrai coupable n’est ni barré ni surligné (toujours en jeu).') : null,
+          errHelpCheck === 'hit' ? h('div', { class: 'aid-res warn', style: 'margin:6px 0' },
+            h('div', {}, 'Attention : le vrai coupable a été barré ou surligné par erreur !'),
+            h('div', { class: 'aid-btns', style: 'margin-top:6px' },
+              h('button', {
+                class: 'btn sm',
+                onclick: () => {
+                  aidHelper.clearCulpritMark();
+                  errHelpCheck = 'cleared';
+                  toast('Marquage du coupable retiré ✓', 2200);
+                  renderStep();
+                }
+              }, 'Retirer son marquage discrètement'))) : null,
+          errHelpCheck === 'cleared' ? h('div', { class: 'aid-res ok', style: 'margin:6px 0' }, 'Marquage du coupable retiré sans le révéler ✓') : null,
+          h('div', { style: 'font-size:12px;color:var(--mut);margin:8px 0 6px' }, 'Réduire la liste des suspects :'),
+          h('div', { class: 'aid-btns' },
+            [0.8, 0.6, 0.5].map(frac => h('button', {
+              class: 'btn sm',
+              disabled: !aidHelper.unmarkedCount,
+              onclick: () => {
+                const n = aidHelper.eliminatePct(frac);
+                if (n > 0) errReduceMsg = `${n} suspect${n > 1 ? 's' : ''} retiré${n > 1 ? 's' : ''} (-${Math.round(frac * 100)} %) ✓`;
+                renderStep();
+              }
+            }, `-${Math.round(frac * 100)} %`))),
+          errReduceMsg ? h('div', { class: 'aid-res ok', style: 'margin:6px 0 0' }, errReduceMsg) : null) : null,
+        h('p', { style: 'margin:0 0 10px' }, lastVerifyErr
+          ? 'Proposer un autre suspect :'
+          : ((sol && sol.solved)
+            ? 'Indiquez les informations du suspect que vous pensez être le coupable :'
+            : 'Indiquez les informations du suspect que vous pensez être le coupable avant de vérifier :')),
         inputs.map((inp, i) => h('div', { style: 'margin-bottom:10px' }, h('div', { style: 'font-size:13px;color:var(--mut);margin-bottom:4px' }, sc.fields[i]), inp)),
         h('div', { style: 'display:flex;justify-content:flex-end;margin-bottom:6px' },
           h('button', { class: 'btn sm', onclick: () => { m.close(); setTimeout(() => openSuspectSetup({ onDone: () => openValidate() }), 50); } }, 'Modifier les infos demandées')),
+        (sol && sol.solved) ? h('details', { class: 'dg', style: 'margin-top:8px;border-top:1px solid var(--bd);padding-top:6px' },
+          h('summary', { style: 'font-size:13px;color:var(--mut)' }, h('span', {}, 'Ou ouvrir le site officiel')),
+          makeSiteBox(false)) : null,
         (b.attempts && b.attempts.length) ? h('div', { style: 'margin-top:8px' }, h('div', { class: 'hint' }, 'Déjà testés (incorrects) :'),
           h('div', { class: 'att-list' }, b.attempts.filter(a => !a.ok).map(a => h('span', { class: 'att-pill' }, '✕ ' + (Array.isArray(a.values) ? a.values.filter(Boolean).join(' · ') : (a.name + (a.idVal ? ' · ' + a.idVal : ''))))))) : null);
       setBtns([
-        { label: 'Annuler', value: 0 },
-        { label: 'Continuer →', cls: 'pri', close: false, fn: () => {
-          const vals = inputs.map(inp => inp.value.trim());
-          for (let i = 0; i < vals.length; i++) {
-            if (!vals[i]) { toast('Indiquez : ' + sc.fields[i]); inputs[i].focus(); return false; }
+        { label: lastVerifyErr ? 'Fermer' : 'Annuler', value: 0 },
+        {
+          label: isCheckingGuess ? 'Vérification…' : ((sol && sol.solved) ? '✓ Vérifier ce suspect' : 'Continuer →'),
+          cls: 'pri',
+          disabled: isCheckingGuess,
+          close: false,
+          fn: async () => {
+            const vals = inputs.map(inp => inp.value.trim());
+            for (let i = 0; i < vals.length; i++) {
+              if (!vals[i]) { toast('Indiquez : ' + sc.fields[i]); inputs[i].focus(); return false; }
+            }
+            draft = { values: vals, name: vals[0] || '', idVal: vals.slice(1).join(' · ') };
+            if (sol && sol.solved) {
+              await runDirectVerify(vals);
+              return false;
+            }
+            b.draftAttempt = draft; changed(true); step = 2; lastVerifyErr = null; renderStep();
           }
-          draft = { values: vals, name: vals[0] || '', idVal: vals.slice(1).join(' · ') };
-          b.draftAttempt = draft; changed(true); step = 2; lastVerifyErr = null; renderStep();
-        } }
-      ]);
-      setTimeout(() => inputs[0] && inputs[0].focus(), 80);
-    } else {
-      const mkCard = (lbl, val) => {
-        const cp = h('button', { class: 'vc-copy', onclick: () => copyTextBtn(val, cp) }, ic('copy', 16), 'Copier');
-        return h('div', { class: 'val-card' }, h('div', { class: 'vc-txt' }, h('div', { class: 'vc-lbl' }, lbl), h('div', { class: 'vc-val' }, val)), cp);
-      };
-      const url = h('input', { type: 'url', placeholder: 'https://… (lien du site officiel)', value: b.officialUrl || '' });
-      const verifyInApp = async () => {
-        if (!sol || !sol.solved) return;
-        const ok = doesGuessMatchSolution(draft.values, sol, S.dyn, sc);
-        if (ok) {
-          b.culprit = draft.name; b.culpritId = draft.idVal || ''; b.culpritValues = draft.values; b.status = 'done';
-          (b.attempts = b.attempts || []).push({ name: b.culprit, idVal: b.culpritId, values: draft.values, ok: true, at: Date.now() });
-          b.draftAttempt = null; V.redrawAll(); updateSuspectBadge(); await doSave();
-          toast('Bravo ! C’est bien le coupable 🎉', 3400);
-          m.close(1);
-          if (S.settings.backupDays) setTimeout(() => backupPrompt('end'), 900);
-        } else {
-          (b.attempts = b.attempts || []).push({ name: draft.name, idVal: draft.idVal, values: draft.values, ok: false, at: Date.now() });
-          changed();
-          lastVerifyErr = { vals: [...draft.values] };
-          toast('Ce n’est pas la réponse retenue par l’IA ❌', 3200);
-          renderStep();
         }
-      };
-
-      const siteBox = h('div', { style: 'margin-top:8px' },
-        h('div', { style: 'margin:0 0 6px;font-size:13px;color:var(--mut)' }, 'Lien du site officiel :'),
-        url,
-        h('div', { style: 'margin:8px 0 10px' }, h('button', { class: 'btn' + ((sol && sol.solved) ? '' : ' pri'), style: 'width:100%', onclick: () => { let u = url.value.trim(); if (/^(?!https?:)[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}(\/|$)/i.test(u)) { u = 'https://' + u; url.value = u; } if (!/^https?:\/\//i.test(u)) return toast('Collez un lien valide'); b.officialUrl = u; changed(true); window.open(u, '_blank', 'noopener'); } }, 'Ouvrir le site officiel')),
-        (sol && sol.solved) ? h('div', { class: 'aid-btns' },
-          h('button', { class: 'btn bad sm', onclick: () => { (b.attempts = b.attempts || []).push({ name: draft.name, idVal: draft.idVal, values: draft.values, ok: false, at: Date.now() }); b.draftAttempt = null; changed(); toast('Essai noté. Bonne continuation !', 2500); m.close(0); } }, '✕ Pas le bon'),
-          h('button', { class: 'btn ok sm', onclick: () => { b.culprit = draft.name; b.culpritId = draft.idVal || ''; b.culpritValues = draft.values; b.status = 'done'; (b.attempts = b.attempts || []).push({ name: b.culprit, idVal: b.culpritId, values: draft.values, ok: true, at: Date.now() }); b.draftAttempt = null; V.redrawAll(); updateSuspectBadge(); doSave(); toast('Enquête terminée 🎉'); m.close(1); if (S.settings.backupDays) setTimeout(() => backupPrompt('end'), 900); } }, '✓ C’était le bon !')) : null);
-
+      ]);
+      setTimeout(() => !isCheckingGuess && inputs[0] && inputs[0].focus(), 80);
+    } else {
       const isSolvingNow = SOLVING_BOOKS.has(b.id);
       const progNow = SOLVE_PROGRESS.get(b.id);
       const elapsedSec = progNow ? Math.max(0, Math.floor((Date.now() - progNow.startedAt) / 1000)) : 0;
       const analyzeBtn = (!sol || !sol.solved) && b.kind === 'dynamic'
         ? h('div', { style: 'margin:10px 0 6px' },
-          b._solError && !isSolvingNow ? h('div', { class: 'aid-res warn', style: 'margin:0 0 8px' },
-            h('div', {}, b._solError),
-            isRateLimitMsg(b._solError) ? h('div', { class: 'aid-btns', style: 'margin-top:6px' },
-              h('button', {
-                class: 'btn sm pri',
-                onclick: async ev => {
-                  const btn = ev.currentTarget;
-                  btn.disabled = true; btn.textContent = 'Analyse en cours…';
-                  S.settings.solverModel = 'gemini-3.5-flash-lite'; saveSettings();
-                  sol = await solveDynBook(b.id, { silent: false, model: 'gemini-3.5-flash-lite' });
-                  if (m && document.body.contains(m.el)) renderStep();
-                }
-              }, 'Essayer avec Gemini 3.5 Flash-Lite')) : null) : null,
+          b._solError && !isSolvingNow ? h('div', { class: 'aid-res warn', style: 'margin:0 0 8px' }, b._solError) : null,
           h('button', {
             class: 'btn pri',
             style: 'width:100%',
@@ -3581,16 +4016,13 @@ async function openValidate() {
             onclick: async ev => {
               const btn = ev.currentTarget;
               btn.disabled = true;
-              btn.textContent = 'Analyse en cours…';
+              btn.textContent = 'Préparation en cours…';
               sol = await solveDynBook(b.id, { silent: false });
               if (m && document.body.contains(m.el)) renderStep();
             }
           }, isSolvingNow
-            ? `${(progNow && progNow.phase) || 'Analyse en cours…'}${elapsedSec ? ` (${elapsedSec} s)` : ''}`
-            : 'Analyser pour vérifier directement dans l’app'),
-          isSolvingNow && progNow && progNow.model
-            ? h('div', { class: 'hint', style: 'margin-top:4px;text-align:center' }, `Modèle : ${solverModelLabel(progNow.model)}`)
-            : null)
+            ? `${(progNow && progNow.phase) || 'Préparation en cours…'}${elapsedSec ? ` (${elapsedSec} s)` : ''}`
+            : 'Activer la vérification directe dans l’app'))
         : null;
 
       put(body,
@@ -3599,31 +4031,16 @@ async function openValidate() {
         (sol && sol.solved)
           ? [
             h('div', { style: 'margin:12px 0 8px' },
-              h('button', { class: 'btn pri', style: 'width:100%;padding:12px 14px;font-size:15px', disabled: isSolvingNow, onclick: verifyInApp },
-                isSolvingNow ? `${(progNow && progNow.phase) || 'Ré-analyse en cours…'}${elapsedSec ? ` (${elapsedSec} s)` : ''}` : '✓ Vérifier directement dans l’app')),
-            lastVerifyErr ? h('div', { class: 'aid-res warn', style: 'margin:6px 0 8px' },
-              h('div', {}, `« ${lastVerifyErr.vals.filter(Boolean).join(' · ')} » ne correspond pas au coupable retenu par l’analyse (${formatAiStatsLine(sol)}).`),
-              h('div', { style: 'font-size:12px;font-weight:400;margin-top:4px;color:#ffd6d6' }, 'Vérifiez vos indices ou relancez une analyse complète ci-dessous si besoin :'),
-              h('div', { class: 'aid-btns', style: 'margin-top:8px' },
-                h('button', {
-                  class: 'btn sm',
-                  disabled: isSolvingNow,
-                  onclick: async ev => {
-                    const btn = ev.currentTarget;
-                    btn.disabled = true; btn.textContent = 'Ré-analyse…';
-                    sol = await solveDynBook(b.id, { silent: false });
-                    lastVerifyErr = null;
-                    if (m && document.body.contains(m.el)) renderStep();
-                  }
-                }, 'Ré-analyser avec l’IA'))) : null,
+              h('button', { class: 'btn pri', style: 'width:100%;padding:12px 14px;font-size:15px', disabled: isSolvingNow || isCheckingGuess, onclick: () => runDirectVerify(draft.values) },
+                isCheckingGuess ? 'Vérification…' : (isSolvingNow ? `${(progNow && progNow.phase) || 'Préparation…'}${elapsedSec ? ` (${elapsedSec} s)` : ''}` : '✓ Vérifier directement dans l’app'))),
             h('details', { class: 'dg', style: 'margin-top:10px;border-top:1px solid var(--bd);padding-top:6px' },
               h('summary', { style: 'font-size:13px;color:var(--mut)' }, h('span', {}, 'Ou vérifier sur le site officiel')),
-              siteBox)
+              makeSiteBox(true))
           ]
           : [
             analyzeBtn,
             h('div', { style: 'margin:10px 0 4px;font-size:13px;color:var(--mut)' }, '1. Vérifiez sur le site officiel :'),
-            siteBox,
+            makeSiteBox(false),
             h('div', { style: 'font-size:13px;color:var(--mut);margin-top:6px' }, '2. De retour ici, quel est le verdict du site ?')
           ]);
 
@@ -3635,17 +4052,33 @@ async function openValidate() {
       } else {
         setBtns([
           { label: '← Modifier', close: false, fn: () => { step = 1; renderStep(); } },
-          { label: '✕ Pas le bon', cls: 'bad', fn: () => {
-            (b.attempts = b.attempts || []).push({ name: draft.name, idVal: draft.idVal, values: draft.values, ok: false, at: Date.now() });
-            b.draftAttempt = null; changed();
-            toast('Essai noté. Bonne continuation !', 2500);
-          } },
-          { label: '✓ C’était le bon !', cls: 'ok', fn: () => {
-            b.culprit = draft.name; b.culpritId = draft.idVal || ''; b.culpritValues = draft.values; b.status = 'done';
-            (b.attempts = b.attempts || []).push({ name: b.culprit, idVal: b.culpritId, values: draft.values, ok: true, at: Date.now() });
-            b.draftAttempt = null; V.redrawAll(); updateSuspectBadge(); doSave(); toast('Enquête terminée 🎉');
-            if (S.settings.backupDays) setTimeout(() => backupPrompt('end'), 900);
-          } }
+          {
+            label: '✕ Pas le bon',
+            cls: 'bad',
+            close: false,
+            fn: () => {
+              (b.attempts = b.attempts || []).push({ name: draft.name, idVal: draft.idVal, values: draft.values, ok: false, at: Date.now() });
+              b.draftAttempt = null; changed();
+              lastVerifyErr = { vals: [...draft.values], reason: `Ce n’est pas ${draft.name || 'ce suspect'} — continuez vos recherches !` };
+              errHelpCheck = null; errReduceMsg = '';
+              draft = { values: sc.fields.map(() => ''), name: '', idVal: '' };
+              step = 1;
+              renderStep();
+            }
+          },
+          {
+            label: '✓ C’était le bon !',
+            cls: 'ok',
+            close: false,
+            fn: async () => {
+              b.culprit = draft.name; b.culpritId = draft.idVal || ''; b.culpritValues = draft.values; b.status = 'done';
+              (b.attempts = b.attempts || []).push({ name: b.culprit, idVal: b.culpritId, values: draft.values, ok: true, at: Date.now() });
+              b.draftAttempt = null; V.redrawAll(); updateSuspectBadge(); await doSave();
+              step = 'done';
+              renderStep();
+              if (S.settings.backupDays) setTimeout(() => backupPrompt('end'), 900);
+            }
+          }
         ]);
       }
     }
@@ -3654,11 +4087,11 @@ async function openValidate() {
   m = openModal('Valider le suspect', body, mf.map(bt => ({ ...bt, fn: bt.close === false ? async () => { await bt.fn(m); return false; } : bt.fn })));
   const onSolveValidate = id => {
     if (id !== b.id || !m || !document.body.contains(m.el)) return;
-    resolveBookSolution(b).then(nextSol => { sol = nextSol; if (step === 2) renderStep(); });
+    resolveBookSolution(b).then(nextSol => { sol = nextSol; renderStep(); });
   };
   const tickValidate = setInterval(() => {
     if (!m || !document.body.contains(m.el)) { clearInterval(tickValidate); return; }
-    if (step === 2 && SOLVING_BOOKS.has(b.id)) renderStep();
+    if (SOLVING_BOOKS.has(b.id)) renderStep();
   }, 1000);
   SOLVE_LISTENERS.add(onSolveValidate);
   m.promise.finally(() => { SOLVE_LISTENERS.delete(onSolveValidate); clearInterval(tickValidate); });
@@ -3698,14 +4131,6 @@ async function openAidsModal() {
     return String(sol.sid || '');
   };
 
-  const mkModelSelect = () => {
-    const curModel = (S.settings && S.settings.solverModel) || 'auto';
-    return h('select', {
-      style: 'width:100%;margin-top:4px',
-      onchange: e => { S.settings.solverModel = e.target.value; saveSettings(); }
-    }, SOLVER_MODEL_OPTIONS.map(([val, lbl]) => h('option', { value: val, selected: curModel === val }, lbl)));
-  };
-
   const renderBody = () => {
     body.innerHTML = '';
     const isSolving = SOLVING_BOOKS.has(b.id);
@@ -3714,76 +4139,30 @@ async function openAidsModal() {
       const elapsedSec = prog ? Math.max(0, Math.floor((Date.now() - prog.startedAt) / 1000)) : 0;
       put(body,
         h('div', { class: 'aid-card' },
-          h('strong', {}, `Analyse automatique en cours…${elapsedSec ? ` (${elapsedSec} s)` : ''}`),
-          h('small', {}, `${(prog && prog.phase) || 'L’application déduit la solution en arrière-plan.'}${prog && prog.model ? ` — Modèle : ${solverModelLabel(prog.model)}` : ''}`),
-          h('small', {}, 'Selon le nombre de suspects et d’indices, cela peut prendre de quelques secondes (Flash-Lite) à 1-2 minutes (Hydrogen).'),
+          h('strong', {}, `Préparation des aides en cours…${elapsedSec ? ` (${elapsedSec} s)` : ''}`),
+          h('small', {}, `${(prog && prog.phase) || 'Vérification des indices en cours…'}`),
           h('div', { class: 'aid-btns' },
-            h('button', { class: 'btn pri', disabled: true }, 'Analyse en cours…'))));
+            h('button', { class: 'btn pri', disabled: true }, 'Préparation en cours…'))));
       return;
     }
     if (!sol || !sol.solved) {
       const errText = b._solError || '';
-      const statsStr = formatAiStatsLine(sol);
-      const showTry38 = sol && !sol.solved && sol.modelUsed === 'gemini-3.5-flash-lite' && !isModelRateLimited('gemini-3.8-flash');
-      const showTry4 = sol && !sol.solved && sol.modelUsed === 'gemini-3.8-flash' && !isModelRateLimited('gemini-4-hydrogen');
-      const showTryLite = isRateLimitMsg(errText) && !isModelRateLimited('gemini-3.5-flash-lite');
       put(body,
         h('div', { class: 'aid-card' },
-          h('strong', {}, 'Solution cachée non disponible'),
-          h('small', {}, sol
-            ? `La dernière analyse${statsStr ? ` (${statsStr})` : ''} n’a pas permis d’identifier un coupable validant tous les indices.`
-            : 'Cette enquête n’a pas encore été analysée en arrière-plan (ou a été importée avant cette mise à jour).'),
+          h('strong', {}, 'Aides d’enquête indisponibles'),
+          h('small', {}, 'Les indices de cette enquête n’ont pas encore pu être indexés pour les aides.'),
           errText ? h('div', { class: 'aid-res warn', style: 'margin:6px 0 8px' }, errText) : null,
-          (isModelRateLimited('gemini-3.8-flash') || isModelRateLimited('gemini-4-hydrogen'))
-            ? h('div', { class: 'hint', style: 'margin:6px 0' }, 'Sur clé Google AI Studio gratuite (sans carte bancaire), seul « Gemini 3.5 Flash-Lite » est disponible librement lorsque les autres modèles atteignent leur quota gratuit.')
-            : null,
-          h('div', { style: 'margin:8px 0 10px' },
-            h('div', { style: 'font-size:12px;color:var(--mut)' }, 'Modèle d’analyse :'),
-            mkModelSelect()),
           h('div', { class: 'aid-btns' },
-            showTry38 ? h('button', {
-              class: 'btn pri',
-              onclick: async ev => {
-                const btn = ev.currentTarget;
-                btn.disabled = true; btn.textContent = 'Analyse en cours…';
-                S.settings.solverModel = 'gemini-3.8-flash'; saveSettings();
-                await solveDynBook(b.id, { silent: false, model: 'gemini-3.8-flash' });
-                sol = await resolveBookSolution(b);
-                renderBody();
-              }
-            }, 'Réessayer avec Gemini 3.8 Flash') : null,
-            showTry4 ? h('button', {
-              class: 'btn pri',
-              onclick: async ev => {
-                const btn = ev.currentTarget;
-                btn.disabled = true; btn.textContent = 'Analyse en cours…';
-                S.settings.solverModel = 'gemini-4-hydrogen'; saveSettings();
-                await solveDynBook(b.id, { silent: false, model: 'gemini-4-hydrogen' });
-                sol = await resolveBookSolution(b);
-                renderBody();
-              }
-            }, 'Réessayer avec Gemini 4 Hydrogen') : null,
-            showTryLite ? h('button', {
-              class: 'btn pri',
-              onclick: async ev => {
-                const btn = ev.currentTarget;
-                btn.disabled = true; btn.textContent = 'Analyse en cours…';
-                S.settings.solverModel = 'gemini-3.5-flash-lite'; saveSettings();
-                await solveDynBook(b.id, { silent: false, model: 'gemini-3.5-flash-lite' });
-                sol = await resolveBookSolution(b);
-                renderBody();
-              }
-            }, 'Utiliser Gemini 3.5 Flash-Lite (gratuit)') : null,
             h('button', {
-              class: (showTryLite || showTry38 || showTry4) ? 'btn' : 'btn pri',
+              class: 'btn pri',
               onclick: async ev => {
                 const btn = ev.currentTarget;
-                btn.disabled = true; btn.textContent = 'Analyse en cours…';
+                btn.disabled = true; btn.textContent = 'Préparation en cours…';
                 await solveDynBook(b.id, { silent: false });
                 sol = await resolveBookSolution(b);
                 renderBody();
               }
-            }, 'Analyser l’enquête maintenant'))));
+            }, 'Activer les aides maintenant'))));
       return;
     }
 
@@ -3855,11 +4234,9 @@ async function openAidsModal() {
         ? 'Le coupable se trouve dans la première moitié des suspects.'
         : 'Le coupable se trouve dans la seconde moitié des suspects.')
       : 'Position exacte indisponible.';
-    const statsLine = formatAiStatsLine(sol);
 
     put(body,
-      h('div', { class: 'hint', style: 'margin-bottom:4px' }, 'Ces aides utilisent la solution enregistrée en arrière-plan sans révéler le coupable par défaut.'),
-      statsLine ? h('div', { class: 'hint', style: 'margin-bottom:10px;color:var(--accent)' }, `Analyse active : ${statsLine}`) : null,
+      h('div', { class: 'hint', style: 'margin-bottom:8px' }, 'Ces aides vérifient votre avancée par rapport aux indices sans jamais révéler le coupable.'),
       h('div', { class: 'aid-card' },
         h('strong', {}, 'Vérifier votre avancée'),
         h('small', {}, 'Contrôle si vous avez déjà barré ou surligné le coupable par erreur.'),
@@ -3900,8 +4277,9 @@ async function openAidsModal() {
           ? `${unmarkedInnocents.length} suspect${unmarkedInnocents.length > 1 ? 's' : ''} innocent${unmarkedInnocents.length > 1 ? 's' : ''} restant${unmarkedInnocents.length > 1 ? 's' : ''} non marqué${unmarkedInnocents.length > 1 ? 's' : ''}.`
           : 'Tous les suspects innocents ont déjà été marqués !'),
         h('div', { class: 'aid-btns' },
-          h('button', { class: 'btn sm', disabled: !unmarkedInnocents.length, onclick: () => eliminateInnocents(0.25) }, 'Retirer 25 %'),
-          h('button', { class: 'btn sm', disabled: !unmarkedInnocents.length, onclick: () => eliminateInnocents(0.5) }, 'Retirer 50 %'))),
+          h('button', { class: 'btn sm', disabled: !unmarkedInnocents.length, onclick: () => eliminateInnocents(0.5) }, 'Retirer 50 %'),
+          h('button', { class: 'btn sm', disabled: !unmarkedInnocents.length, onclick: () => eliminateInnocents(0.6) }, 'Retirer 60 %'),
+          h('button', { class: 'btn sm', disabled: !unmarkedInnocents.length, onclick: () => eliminateInnocents(0.8) }, 'Retirer 80 %'))),
 
       innocentPages.length ? h('div', { class: 'aid-card' },
         h('strong', {}, 'Masquer des pages innocentes'),
@@ -3915,26 +4293,7 @@ async function openAidsModal() {
         h('small', {}, 'Indique dans quelle moitié de l’enquête chercher.'),
         h('div', { class: 'aid-btns' },
           h('button', { class: 'btn sm', onclick: () => { zoneFeedback = halfText; renderBody(); } }, 'Afficher la moitié')),
-        zoneFeedback ? h('div', { class: 'aid-res ok' }, zoneFeedback) : null),
-
-      h('div', { class: 'aid-card' },
-        h('strong', {}, 'Modèle d’analyse IA'),
-        h('small', {}, statsLine ? `Dernière analyse : ${statsLine}` : 'Choisissez le modèle utilisé si vous relancez l’analyse.'),
-        mkModelSelect(),
-        b._solError ? h('div', { class: 'aid-res warn', style: 'margin:8px 0 4px' }, b._solError) : null,
-        h('div', { class: 'aid-btns', style: 'margin-top:8px' },
-          h('button', {
-            class: 'btn sm',
-            onclick: async ev => {
-              const btn = ev.currentTarget;
-              btn.disabled = true; btn.textContent = 'Analyse en cours…';
-              await solveDynBook(b.id, { silent: false });
-              sol = await resolveBookSolution(b);
-              checkFeedback = null;
-              zoneFeedback = '';
-              renderBody();
-            }
-          }, 'Ré-analyser l’enquête'))));
+        zoneFeedback ? h('div', { class: 'aid-res ok' }, zoneFeedback) : null));
   };
 
   renderBody();
