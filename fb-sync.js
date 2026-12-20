@@ -59,6 +59,7 @@ let drivePollTimer = null;
 let firestoreOk = true;
 
 let busy = false;
+let cancelRequested = false;
 let syncStatus = 'off'; // 'off' | 'idle' | 'syncing' | 'offline' | 'error'
 let syncLabel = '';
 let lastError = '';
@@ -769,7 +770,8 @@ async function uploadDriveResumable({ folderId, existingId, name, mimeType, blob
   });
 }
 
-async function downloadDriveBlob(fileId, label, onProgress, retry401 = true) {
+async function downloadDriveBlob(fileId, label, onProgress, retry401 = true, trackingId = null) {
+  if (cancelRequested) throw new Error('Téléchargement annulé.');
   const token = await ensureDriveToken();
   if (!token) {
     const e = new Error('Google Drive non connecté.');
@@ -779,6 +781,9 @@ async function downloadDriveBlob(fileId, label, onProgress, retry401 = true) {
   return await new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     let stallTimer = null;
+    const tKey = trackingId ? String(trackingId) : null;
+    const taskEntry = { xhr, cancelled: false };
+    if (tKey) activeTasks.set(tKey, taskEntry);
     const resetStall = () => {
       if (stallTimer) clearTimeout(stallTimer);
       stallTimer = setTimeout(() => {
@@ -786,7 +791,10 @@ async function downloadDriveBlob(fileId, label, onProgress, retry401 = true) {
         reject(new Error(`Téléchargement interrompu : ${label}`));
       }, STALL_TIMEOUT_MS);
     };
-    const cleanup = () => { if (stallTimer) clearTimeout(stallTimer); };
+    const cleanup = () => {
+      if (stallTimer) clearTimeout(stallTimer);
+      if (tKey && activeTasks.get(tKey) === taskEntry) activeTasks.delete(tKey);
+    };
 
     xhr.open('GET', `${DRIVE_API}/files/${encodeURIComponent(fileId)}?alt=media`, true);
     xhr.responseType = 'blob';
@@ -799,10 +807,10 @@ async function downloadDriveBlob(fileId, label, onProgress, retry401 = true) {
     };
     xhr.onload = async () => {
       cleanup();
-      if (xhr.status === 401 && retry401) {
+      if (xhr.status === 401 && retry401 && !cancelRequested && !taskEntry.cancelled) {
         try {
           await ensureDriveToken({ forceRefresh: true });
-          resolve(await downloadDriveBlob(fileId, label, onProgress, false));
+          resolve(await downloadDriveBlob(fileId, label, onProgress, false, trackingId));
         } catch (err) {
           reject(err);
         }
@@ -817,7 +825,7 @@ async function downloadDriveBlob(fileId, label, onProgress, retry401 = true) {
       reject(err);
     };
     xhr.onerror = () => { cleanup(); reject(new Error(`Erreur réseau : ${label}`)); };
-    xhr.onabort = () => { cleanup(); reject(new Error('Téléchargement annulé.')); };
+    xhr.onabort = () => { cleanup(); reject(new Error(taskEntry.cancelled || cancelRequested ? 'Téléchargement annulé.' : `Téléchargement interrompu : ${label}`)); };
     resetStall();
     xhr.send();
   });
@@ -872,6 +880,20 @@ function cancelTransfer(bookId) {
     return true;
   }
   return false;
+}
+
+function cancelAll() {
+  if (!busy && !activeTasks.size && !pullingIds.size) return false;
+  cancelRequested = true;
+  for (const [key, entry] of [...activeTasks.entries()]) {
+    entry.cancelled = true;
+    try { entry.xhr?.abort(); } catch (_) { }
+    activeTasks.delete(key);
+    setBookStatus(key, { status: 'pending', error: 'Synchronisation interrompue', canCancel: false, canRetry: true });
+  }
+  setStatus('syncing', 'Interruption…');
+  notify();
+  return true;
 }
 
 /* ---------------------------------------------------------------- hashing & image compression */
@@ -1241,6 +1263,7 @@ async function pushBook(book, { includeHeavy = false, quiet = false } = {}) {
   const bookId = String(book.id);
   const enqueteId = sanitizeId(bookId);
   const uid = currentUser.uid;
+  if (cancelRequested) return false;
   if (pendingQueue.get(bookId)?.reason === 'delete') return false;
 
   if (!navigator.onLine) {
@@ -1304,6 +1327,7 @@ async function pushBook(book, { includeHeavy = false, quiet = false } = {}) {
 
           const uploadedMap = new Map();
           for (const p of toUpload) {
+            if (cancelRequested) throw new Error('Transfert annulé.');
             const targetFolderId = /^(img_|bundle_)/.test(p.driveName) ? enqFolders.imagesFolderId : enqFolders.folderId;
             const res = await uploadDriveResumable({
               folderId: targetFolderId,
@@ -1455,6 +1479,11 @@ async function pushBook(book, { includeHeavy = false, quiet = false } = {}) {
     if (!quiet) setStatus('idle', IDLE_LABEL);
     return true;
   } catch (err) {
+    if (cancelRequested || /annul/i.test(String(err?.message || ''))) {
+      setBookStatus(bookId, { status: 'pending', error: 'Synchronisation interrompue', canCancel: false, canRetry: true });
+      if (!quiet) setStatus('idle', 'Interrompue');
+      return false;
+    }
     console.error('pushBook failed:', err);
     const msg = formatCloudError(err);
     const offline = !navigator.onLine;
@@ -1554,10 +1583,10 @@ async function pullRemoteEnqueteDetailed(meta, { forceHeavy = false, verifyDrive
   pullingIds.add(enqueteId);
   const wasMissing = !localBook;
   try {
-    setBookStatus(bookId, { status: 'downloading', progress: 5, error: '', canCancel: false, canRetry: false });
+    setBookStatus(bookId, { status: 'downloading', progress: 5, error: '', canCancel: true, canRetry: false });
     let remoteState = null;
     if (!localBook || !localCache || localCache.stateHash !== meta.stateHash || forceHeavy) {
-      const sBlob = await downloadDriveBlob(meta.stateDriveId, meta.nom || enqueteId);
+      const sBlob = await downloadDriveBlob(meta.stateDriveId, meta.nom || enqueteId, null, true, bookId);
       remoteState = JSON.parse(await sBlob.text());
     } else {
       remoteState = buildLightState(localBook);
@@ -1587,16 +1616,17 @@ async function pullRemoteEnqueteDetailed(meta, { forceHeavy = false, verifyDrive
     if (pieces.length && (forceHeavy || !localFileExists || !samePieces)) {
       let done = 0;
       const getPieceCached = async piece => {
+        if (cancelRequested) throw new Error('Téléchargement annulé.');
         const cached = await cacheGet('assets', piece.hash);
         if (cached?.blob) {
           done++;
-          setBookStatus(bookId, { status: 'downloading', progress: Math.min(95, Math.round((done / pieces.length) * 95)) });
+          setBookStatus(bookId, { status: 'downloading', progress: Math.min(95, Math.round((done / pieces.length) * 95)), canCancel: true });
           return cached.blob;
         }
-        const blob = await downloadDriveBlob(piece.driveId, piece.nom || piece.hash);
+        const blob = await downloadDriveBlob(piece.driveId, piece.nom || piece.hash, null, true, bookId);
         await cachePut('assets', { hash: piece.hash, blob, mime: piece.mime || blob.type, size: blob.size, cachedAt: Date.now() });
         done++;
-        setBookStatus(bookId, { status: 'downloading', progress: Math.min(95, Math.round((done / pieces.length) * 95)) });
+        setBookStatus(bookId, { status: 'downloading', progress: Math.min(95, Math.round((done / pieces.length) * 95)), canCancel: true });
         return blob;
       };
 
@@ -1623,6 +1653,7 @@ async function pullRemoteEnqueteDetailed(meta, { forceHeavy = false, verifyDrive
       }
     }
 
+    if (cancelRequested) throw new Error('Téléchargement annulé.');
     const mergedBook = { ...remoteState, id: bookId, updatedMs: effectiveRemoteMs || Date.now(), updatedAt: effectiveRemoteMs || Date.now() };
     if (reconstructedFile) {
       if (mergedBook.kind === 'dynamic') hydrateDynClues(mergedBook, reconstructedFile);
@@ -1658,6 +1689,10 @@ async function pullRemoteEnqueteDetailed(meta, { forceHeavy = false, verifyDrive
       detail: wasMissing ? 'Récupérée ✓' : `Mise à jour v${remoteVersion || 1}`
     };
   } catch (err) {
+    if (cancelRequested || /annul/i.test(String(err?.message || ''))) {
+      setBookStatus(bookId, { status: localBook ? 'pending' : 'error', error: 'Synchronisation interrompue', canCancel: false, canRetry: true });
+      return { outcome: 'cancelled', detail: 'Interrompue' };
+    }
     if (err?.status === 404 || err?.status === 410) {
       await purgeOrphanedEnquete(enqueteId, bookId, H, { removeLocalIfClean: true });
       return { outcome: 'purged', detail: 'Supprimée dans Drive (nettoyée)' };
@@ -1851,6 +1886,7 @@ async function exportToCloud() {
   const H = await waitForAppHelpers();
   if (!H) return false;
   busy = true;
+  cancelRequested = false;
   lastError = '';
   const items = [];
   let okCount = 0;
@@ -1859,6 +1895,7 @@ async function exportToCloud() {
     const localBooks = await collectLocalBooks(H);
     if (!localBooks.length) { H.toast?.('Aucune enquête à synchroniser.', 3000); return true; }
     for (let i = 0; i < localBooks.length; i++) {
+      if (cancelRequested) break;
       const b = localBooks[i];
       setStatus('syncing', `Synchro (${i + 1}/${localBooks.length})…`);
       const ok = await pushBook(b, { includeHeavy: true, quiet: true });
@@ -1868,15 +1905,22 @@ async function exportToCloud() {
         items.push({ title: b.title || b.id, sizeBytes: st.sizeBytes || 0, status: 'uploaded', detail: `À jour v${st.version || 1} (${fmtBytes(st.sizeBytes || 0)})` });
       } else {
         skippedCount++;
-        items.push({ title: b.title || b.id, sizeBytes: 0, status: 'skipped', detail: st.error || 'En attente' });
+        items.push({ title: b.title || b.id, sizeBytes: 0, status: 'skipped', detail: cancelRequested ? 'Interrompue' : (st.error || 'En attente') });
+        if (cancelRequested) break;
       }
     }
     lastReport = { op: 'export', at: Date.now(), total: localBooks.length, okCount, skippedCount, items };
+    if (cancelRequested) {
+      setStatus('idle', `Interrompue (${okCount}/${localBooks.length})`);
+      H.toast?.(`Synchronisation interrompue (${okCount}/${localBooks.length})`, 3500);
+      return false;
+    }
     setStatus(skippedCount ? 'error' : 'idle', skippedCount ? `${okCount}/${localBooks.length} envoyées` : IDLE_LABEL);
     H.toast?.(`Synchronisation terminée : ${okCount}/${localBooks.length} enquête(s) ✓`, 3500);
     return skippedCount === 0;
   } finally {
     busy = false;
+    cancelRequested = false;
     notify();
   }
 }
@@ -1887,6 +1931,7 @@ async function importFromCloud({ silent = false } = {}) {
   const H = await waitForAppHelpers();
   if (!H) return false;
   busy = true;
+  cancelRequested = false;
   lastError = '';
   const items = [];
   let okCount = 0;
@@ -1907,15 +1952,24 @@ async function importFromCloud({ silent = false } = {}) {
       firestoreOk = false;
       console.warn('Firestore list fallback to Drive scan:', fsErr);
     }
+    if (cancelRequested) {
+      if (!silent) { setStatus('idle', 'Interrompue'); H.toast?.('Récupération interrompue.', 3000); }
+      return false;
+    }
     if (!metas.length) {
       if (!silent) setStatus('syncing', 'Recherche dans Google Drive…');
       metas = await scanDriveMetasFallback();
+    }
+    if (cancelRequested) {
+      if (!silent) { setStatus('idle', 'Interrompue'); H.toast?.('Récupération interrompue.', 3000); }
+      return false;
     }
     if (!metas.length) {
       if (!silent) { H.toast?.('Aucune enquête trouvée dans votre cloud.', 3500); setStatus('idle', IDLE_LABEL); }
       return false;
     }
     for (let i = 0; i < metas.length; i++) {
+      if (cancelRequested) break;
       const m = metas[i];
       remoteMetaById.set(sanitizeId(m.id), m);
       if (!silent) setStatus('syncing', `Vérification (${i + 1}/${metas.length})…`);
@@ -1925,7 +1979,11 @@ async function importFromCloud({ silent = false } = {}) {
       else if (res.outcome === 'local_newer') { okCount++; keptLocalCount++; }
       else if (res.outcome === 'unchanged') { okCount++; }
       else if (res.outcome === 'purged') { purgedCount++; continue; }
-      else { skippedCount++; }
+      else if (res.outcome === 'cancelled') {
+        skippedCount++;
+        items.push({ title: m.nom || m.id, sizeBytes: Number(m.tailleOctets) || 0, status: 'skipped', detail: 'Interrompue' });
+        break;
+      } else { skippedCount++; }
       items.push({
         title: m.nom || m.id,
         sizeBytes: Number(m.tailleOctets) || 0,
@@ -1936,6 +1994,11 @@ async function importFromCloud({ silent = false } = {}) {
     const activeTotal = metas.length - purgedCount;
     if (!silent) {
       lastReport = { op: 'import', at: Date.now(), total: activeTotal, okCount, skippedCount, items };
+      if (cancelRequested) {
+        setStatus('idle', `Interrompue (${okCount}/${activeTotal})`);
+        H.toast?.(`Récupération interrompue (${okCount}/${activeTotal})`, 3500);
+        return false;
+      }
       setStatus(skippedCount ? 'error' : 'idle', skippedCount ? `${okCount}/${activeTotal} vérifiées` : IDLE_LABEL);
       const parts = [];
       if (addedCount) parts.push(`${addedCount} ajoutée(s)`);
@@ -1949,6 +2012,10 @@ async function importFromCloud({ silent = false } = {}) {
     }
     return skippedCount === 0;
   } catch (err) {
+    if (cancelRequested || /annul/i.test(String(err?.message || ''))) {
+      if (!silent) { setStatus('idle', 'Interrompue'); H.toast?.('Récupération interrompue.', 3000); }
+      return false;
+    }
     lastError = formatCloudError(err);
     if (!silent) {
       setStatus(navigator.onLine ? 'error' : 'offline', navigator.onLine ? 'Erreur' : 'Hors-ligne');
@@ -1957,6 +2024,7 @@ async function importFromCloud({ silent = false } = {}) {
     return false;
   } finally {
     busy = false;
+    cancelRequested = false;
     notify();
   }
 }
@@ -2191,6 +2259,7 @@ window.FB_SYNC = {
   downloadBookFile,
   getBookStatus,
   cancelTransfer,
+  cancelAll,
   pauseTransfer: () => false,
   resumeTransfer: () => false,
   retryTransfer,
