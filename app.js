@@ -1676,11 +1676,11 @@ function cloneMutateRuleOp(rules, mutateFn) {
 }
 function applyDeclarativeRules(records, rawRules) {
   const baseRules = (Array.isArray(rawRules) ? rawRules : []).filter(r => r && typeof r === 'object' && r.match);
-  if (!baseRules.length) return { mode: 'none', survivors: [], logs: [] };
+  if (!baseRules.length) return { mode: 'none', survivors: [], logs: [], effectiveRules: [] };
 
   const strict = evaluateSingleRuleSet(records, baseRules);
   if (strict.survivors.length >= 1 && strict.survivors.length <= 160) {
-    return { mode: 'strict', survivors: strict.survivors, logs: strict.logs };
+    return { mode: 'strict', survivors: strict.survivors, logs: strict.logs, effectiveRules: baseRules };
   }
 
   // Si strict donne 0 ou trop large : tester des variantes sémantiques fréquentes (lettre double vs répétée, g/j/p/q/y minuscules vs toutes casses, voisin même page vs page suivante)
@@ -1740,7 +1740,7 @@ function applyDeclarativeRules(records, rawRules) {
     const res = evaluateSingleRuleSet(records, v.rules);
     if (res.survivors.length >= 1 && res.survivors.length <= 160) {
       if (!bestVar || res.survivors.length < bestVar.survivors.length) {
-        bestVar = { mode: 'variant', tag: v.tag, survivors: res.survivors, logs: [`(${v.tag})`, ...res.logs] };
+        bestVar = { mode: 'variant', tag: v.tag, survivors: res.survivors, logs: [`(${v.tag})`, ...res.logs], effectiveRules: v.rules };
       }
     }
   }
@@ -1768,11 +1768,46 @@ function applyDeclarativeRules(records, rawRules) {
       return {
         mode: 'near_match',
         survivors: pool,
-        logs: [...strict.logs, `Aucun suspect ne valide 100 % des règles ; sélection des ${pool.length} meilleur(s) candidat(s) (${thresh}/${strict.rulePassSets.length} règles validées).`]
+        logs: [...strict.logs, `Aucun suspect ne valide 100 % des règles ; sélection des ${pool.length} meilleur(s) candidat(s) (${thresh}/${strict.rulePassSets.length} règles validées).`],
+        effectiveRules: baseRules
       };
     }
   }
-  return { mode: strict.survivors.length > 160 ? 'too_many' : 'none', survivors: strict.survivors, logs: strict.logs };
+  return { mode: strict.survivors.length > 160 ? 'too_many' : 'none', survivors: strict.survivors, logs: strict.logs, effectiveRules: baseRules };
+}
+function findViolatedRulesForRecord(rec, records, rules) {
+  const validRules = (Array.isArray(rules) ? rules : []).filter(r => r && typeof r === 'object' && r.match);
+  if (!rec || !validRules.length) return [];
+  const violations = [];
+  for (let ri = 0; ri < validRules.length; ri++) {
+    const rule = validRules[ri];
+    const scope = normRuleOp(rule.scope || 'suspect');
+    const lbl = String(rule.label || `Règle ${ri + 1}${rule.clueIndex ? ` (Indice ${rule.clueIndex})` : ''}`);
+    if (scope === 'exclude_page_if_any_suspect' || scope === 'require_page_if_any_suspect') {
+      const hasHitOnPage = records.some(x => x.page_num === rec.page_num && evalRuleMatch(rule.match, x, records));
+      const keepHit = scope === 'require_page_if_any_suspect';
+      if (keepHit ? !hasHitOnPage : hasHitOnPage) {
+        violations.push(keepHit
+          ? `${lbl} (page ${rec.page_num} sans suspect requis)`
+          : `${lbl} (page ${rec.page_num} éliminée par un suspect de la page)`);
+      }
+    } else if (scope === 'exclude_line_if_any_suspect' || scope === 'require_line_if_any_suspect') {
+      const hasHitOnLine = records.some(x => x.page_num === rec.page_num && x.line_num === rec.line_num && evalRuleMatch(rule.match, x, records));
+      const keepHit = scope === 'require_line_if_any_suspect';
+      if (keepHit ? !hasHitOnLine : hasHitOnLine) {
+        violations.push(keepHit
+          ? `${lbl} (ligne ${rec.line_num} p${rec.page_num} sans suspect requis)`
+          : `${lbl} (ligne ${rec.line_num} p${rec.page_num} éliminée)`);
+      }
+    } else {
+      const exclude = scope === 'exclude_suspect' || scope === 'exclude';
+      const hit = evalRuleMatch(rule.match, rec, records);
+      if (exclude ? hit : !hit) {
+        violations.push(`${lbl} (non respecté par ${rec.nom})`);
+      }
+    }
+  }
+  return violations;
 }
 function extractFrenchClueRulesFallback(clueItems) {
   const numWords = { un: 1, une: 1, deux: 2, trois: 3, quatre: 4, cinq: 5, six: 6, sept: 7, huit: 8, neuf: 9, dix: 10, onze: 11, douze: 12, treize: 13, quatorze: 14, quinze: 15, seize: 16 };
@@ -2175,10 +2210,11 @@ function solveDynBook(bookId, opts = {}) {
           let filterLogs = [];
           let pass1Analyse = '';
           let hybridUsed = false;
+          let effectiveRules = [];
 
           let p1Diag = '';
           if (records.length > 60) {
-            setProgress({ phase: `Étape 1/2 : extraction des règles (${solverModelLabel(modelId)})…`, model: modelId });
+            setProgress({ phase: `Étape 1/3 : extraction des règles (${solverModelLabel(modelId)})…`, model: modelId });
             const sampleLines = records.slice(0, 5).map(r => formatSuspectDetailedLine(r, records, hasLineBreaks, hasRawPages));
             const richFieldsList = [...richKeysSet].slice(0, 12);
             const rulesSys =
@@ -2233,6 +2269,9 @@ function solveDynBook(bookId, opts = {}) {
               const evalRes = applyDeclarativeRules(records, rulesObj.rules);
               filterLogs = evalRes.logs || [];
               p1Diag = `${rulesSource}(${rulesObj.rules.length} règles, mode=${evalRes.mode}, surv=${evalRes.survivors.length})`;
+              if (evalRes.mode === 'strict' || evalRes.mode === 'variant' || evalRes.mode === 'too_many') {
+                effectiveRules = evalRes.effectiveRules || [];
+              }
               if (evalRes.survivors.length >= 1 && evalRes.survivors.length <= 160) {
                 candidateRecords = evalRes.survivors;
                 hybridUsed = true;
@@ -2247,45 +2286,81 @@ function solveDynBook(bookId, opts = {}) {
             }
           }
 
-          setProgress({
-            phase: hybridUsed
-              ? `Étape 2/2 : vérification sur ${candidateRecords.length} candidat(s) (${solverModelLabel(modelId)})…`
-              : `Analyse IA (${solverModelLabel(modelId)})…`,
-            model: modelId
-          });
-
-          const isFocusedList = candidateRecords.length <= 200;
-          const sendRecords = candidateRecords;
-          const suspectLines = sendRecords.map(r => {
-            if (isFocusedList) return formatSuspectDetailedLine(r, records, hasLineBreaks, hasRawPages);
-            const posParts = [];
-            if (hasRawPages || r.page_num > 1) posParts.push(`p${r.page_num}`);
-            if (hasLineBreaks) posParts.push(`L${r.line_num} col${r.col_line}`);
-            posParts.push(`#${r.ordre_page}`);
-            const nxt = r.nextOnPageIdx >= 0 ? records[r.nextOnPageIdx] : (r.nextIdx >= 0 ? records[r.nextIdx] : null);
-            const letterInfo = r.len ? ` [len=${r.len},V=${r.vowelsCount},C=${r.consCount}${r.hasRepLetter ? ',rep' : ''}${r.hasConsecDouble ? ',consec' : ''}${r.lowerDesc.length ? ',desc' : ''}${nxt ? `,nxtV=${nxt.vowelsCount}` : ''}]` : '';
-            const fieldStr = Object.entries(r.fields).map(([fk, fv]) => `${fk}=${fv}`).join(' ');
-            return `[${r.sid}] ${r.nom} (${posParts.join(' ')})${letterInfo}${fieldStr ? ' ' + fieldStr : ''}`;
-          });
-
-          const finalPromptLines = [
-            ...clueHeaderLines,
-            ...clueBodyLines,
-            ''
-          ];
-          if (hybridUsed && filterLogs.length) {
-            finalPromptLines.push(`=== PRÉ-FILTRAGE EXACT JAVASCRIPT (${records.length} → ${candidateRecords.length}) ===`);
-            finalPromptLines.push(...filterLogs);
-            if (pass1Analyse) finalPromptLines.push(`Analyse des règles : ${pass1Analyse}`);
-            finalPromptLines.push('');
+          // Filet de sécurité déterministe même sur petites enquêtes (<=60 suspects) ou si Pass 1 n'a pas fourni de règles strictes
+          if (!effectiveRules.length) {
+            const fbRulesAll = extractFrenchClueRulesFallback(clueItems);
+            if (fbRulesAll.length) {
+              const fbCheck = evaluateSingleRuleSet(records, fbRulesAll);
+              if (fbCheck.survivors.length >= 1) {
+                effectiveRules = fbRulesAll;
+              }
+            }
           }
-          finalPromptLines.push(`=== ${hybridUsed ? `CANDIDATS SURVIVANTS (${sendRecords.length} sur ${records.length})` : `LISTE DES SUSPECTS (${sendRecords.length}${sendRecords.length < records.length ? ` affichés sur ${records.length}` : ''})`} ===`);
-          finalPromptLines.push('IMPORTANT : Les valeurs len, V (voyelles exactes), C, rep (lettres répétées), consec (doubles consécutives), desc_min (minuscules g/j/p/q/y) et suivant (V exact du suivant) sont calculées EXACTEMENT caractère par caractère : utilise-les sans les recalculer de tête.');
-          finalPromptLines.push(...suspectLines);
-          finalPromptLines.push('');
-          finalPromptLines.push('CONSIGNE DE FORMAT FINAL : Écris d’abord ton raisonnement en français clair (sans astérisques ** ni $), puis termine par le bloc ```json { "analyse": "...", "solved": true, "confidence": "high", "culpritSid": "...", "culpritName": "...", "culpritValues": ["...", "..."], "reason": "1 phrase courte" } ```.');
 
-          const fullPrompt = finalPromptLines.join('\n');
+          const verifyCandidateWithAi = async rec => {
+            const jsViolations = findViolatedRulesForRecord(rec, records, effectiveRules);
+            if (jsViolations.length) {
+              return { valid: false, source: 'js', reason: jsViolations.join(' ; '), jsOk: false, aiOk: false };
+            }
+            const jsOk = effectiveRules.length > 0;
+            setProgress({ phase: `Étape finale : vérification du suspect contre les ${totalCluesCount} indices…`, model: modelId });
+
+            const pageMates = records.filter(x => x.page_num === rec.page_num);
+            const lineMates = hasLineBreaks ? pageMates.filter(x => x.line_num === rec.line_num) : [];
+            const cardLine = formatSuspectDetailedLine(rec, records, hasLineBreaks, hasRawPages);
+            const auditSys =
+              `Tu es un contrôleur logique strict. Vérifie si le suspect candidat ci-dessous est ÉLIMINÉ par AU MOINS UN des ${totalCluesCount} indices.\n` +
+              `NE CHERCHE PAS un autre coupable. Teste uniquement CE candidat contre chaque indice n°1 à n°${totalCluesCount} (textes, images jointes, coups de pouce, prénoms de sa page, voisin, position, champs, badges).\n` +
+              `Fais 100 % confiance aux valeurs exactes pré-calculées sur sa fiche (len, V, C, rep, consec, desc_min, suivant).\n` +
+              `Termine OBLIGATOIREMENT ta réponse par :\n` +
+              `- VERDICT_AUDIT : VALIDE (si AUCUN indice n’élimine ce candidat)\n` +
+              `- VERDICT_AUDIT : ELIMINE | Indice X : <raison précise> (si AU MOINS UN indice l’élimine)\n` +
+              `Et termine avec un bloc JSON : \`\`\`json {"eliminated": false, "violatedClues": [], "reason": "..."} \`\`\`.`;
+
+            const auditPromptLines = [
+              '=== CONTRÔLE D’ÉLIMINATION SUR UN SEUL CANDIDAT (NE PAS PROPOSER UN AUTRE SUSPECT) ===',
+              auditSys,
+              '',
+              ...clueHeaderLines,
+              ...clueBodyLines,
+              '',
+              '=== FICHE EXACTE DU CANDIDAT À CONTRÔLER ===',
+              cardLine,
+              pageMates.length
+                ? `Prénoms présents sur la page ${rec.page_num} (${pageMates.length} suspect(s)) : ${pageMates.slice(0, 140).map(x => x.nom).join(', ')}${pageMates.length > 140 ? '…' : ''}`
+                : '',
+              (lineMates.length > 1)
+                ? `Prénoms sur sa ligne (p${rec.page_num} L${rec.line_num}) : ${lineMates.map(x => x.nom).join(', ')}`
+                : '',
+              '',
+              'Contrôle chaque indice 1 à ' + totalCluesCount + ' un par un, puis conclus obligatoirement avec VERDICT_AUDIT : VALIDE ou VERDICT_AUDIT : ELIMINE | <motif>.'
+            ].filter(Boolean);
+
+            const pa = await callWorkerTextOrJson(modelId, auditSys, auditPromptLines.join('\n'), images, false);
+            if (pa.workerError) {
+              if (pa.rateLimited) {
+                return { valid: true, jsOk, aiOk: false, skippedReason: pa.workerError };
+              }
+              return { valid: true, jsOk, aiOk: false, skippedReason: pa.workerError };
+            }
+            const auditTxt = cleanAiPlainText(pa.textStr || '');
+            if (pa.parsed && typeof pa.parsed.eliminated === 'boolean') {
+              if (pa.parsed.eliminated) {
+                const rsn = String(pa.parsed.reason || (Array.isArray(pa.parsed.violatedClues) ? pa.parsed.violatedClues.join(', ') : '') || 'Éliminé par un indice lors du contrôle IA.');
+                return { valid: false, source: 'ai', reason: rsn, jsOk, aiOk: true };
+              }
+              return { valid: true, jsOk, aiOk: true };
+            }
+            const mVerdict = auditTxt.match(/VERDICT_AUDIT\s*:\s*(VALIDE|ELIMINE|ÉLIMIN[ÉE])(?:\s*[|:\-]\s*([^\n]+))?/i);
+            if (mVerdict) {
+              if (/ELIM|ÉLIM/i.test(mVerdict[1])) {
+                return { valid: false, source: 'ai', reason: (mVerdict[2] || 'Éliminé par un indice lors du contrôle IA.').trim(), jsOk, aiOk: true };
+              }
+              return { valid: true, jsOk, aiOk: true };
+            }
+            return { valid: true, jsOk, aiOk: false };
+          };
+
           const sysInstruction =
             `Tu es un détective logicien expert chargé de résoudre une enquête du Club des Enquêteurs.\n` +
             `Analyse TOUS les ${totalCluesCount} indices (textes, images jointes, coups de pouce, énigmes, chiffres, positions, lettres, badges) pour identifier l’UNIQUE suspect coupable.\n` +
@@ -2303,120 +2378,224 @@ function solveDynBook(bookId, opts = {}) {
             "```\n" +
             `Si tu ne peux vraiment pas conclure sans deviner, mets "solved":false et explique pourquoi dans "analyse" et "reason".`;
 
-          const p2 = await callWorkerTextOrJson(modelId, sysInstruction, fullPrompt, images, false);
-          if (p2.workerError) return p2;
+          const rejected = [];
+          const MAX_RETRIES = 2;
+          let lastAttemptMeta = { modelUsed: modelId, debugMeta: null };
 
-          const { res, modelUsed, textStr, prose } = p2;
-          let parsed = p2.parsed;
-          const rawPreview = textStr || (parsed ? JSON.stringify(parsed) : (res ? JSON.stringify(res) : ''));
-
-          // Si le Worker a forcé une réponse texte du type "RÉSULTAT DE L'ENQUÊTE : Nom | p20" sans bloc JSON :
-          if ((!parsed || !parsed.solved) && textStr) {
-            const plainRec = parsePlainTextCulprit(textStr, hybridUsed ? candidateRecords : records, records);
-            if (plainRec) {
-              parsed = {
-                solved: true,
-                confidence: hybridUsed ? 'high' : 'medium',
-                culpritSid: plainRec.sid,
-                culpritName: plainRec.nom,
-                reason: `${plainRec.nom}${plainRec.page_num != null ? ` (Page ${plainRec.page_num})` : ''} correspond aux critères analysés.`
+          for (let passIdx = 0; passIdx <= MAX_RETRIES; passIdx++) {
+            const rejectedIds = new Set(rejected.map(x => x.rec.sid));
+            const activePool = candidateRecords.filter(r => !rejectedIds.has(r.sid));
+            if (!activePool.length) {
+              return {
+                solution: {
+                  solved: false,
+                  confidence: 'low',
+                  reason: 'Aucun suspect restant ne valide l’ensemble des indices.',
+                  analyse: '',
+                  modelUsed: lastAttemptMeta.modelUsed || modelId,
+                  debugMeta: lastAttemptMeta.debugMeta
+                }
               };
             }
-          }
 
-          const cleanedProse = (prose || '').replace(/\n*-{3,}\s*\n*RÉSULTAT\s+DE\s+L['’]ENQUÊTE\s*:[\s\S]*$/i, '').trim();
-          const prelimNorm = normalizeReasonAndAnalyse(
-            [cleanedProse, String(parsed?.analyse || parsed?.analysis || parsed?.raisonnement || parsed?.steps || '')].filter(Boolean).join('\n\n'),
-            String(parsed?.reason || parsed?.explication || parsed?.summary || ''),
-            parsed?.culpritName || '',
-            null
-          );
-
-          const filterHeader = (hybridUsed && filterLogs.length)
-            ? `Filtrage exact (${records.length} → ${candidateRecords.length} candidats) :\n• ${filterLogs.join('\n• ')}`
-            : '';
-          const fullAnalyseTxt = [filterHeader, prelimNorm.analyse].filter(Boolean).join('\n\n').trim();
-
-          const debugMeta = {
-            indicesCount: totalCluesCount,
-            textCluesCount,
-            imagesCount: images.length,
-            suspectsCount: records.length,
-            filteredCandidatesCount: hybridUsed ? candidateRecords.length : records.length,
-            hybridUsed,
-            p1Diag,
-            promptChars: fullPrompt.length,
-            resKeys: res && typeof res === 'object' ? Object.keys(res) : [typeof res],
-            rawTextLen: rawPreview.length,
-            hadAnalyseProse: !!cleanedProse,
-            hadAnalyseJson: !!(parsed?.analyse || parsed?.analysis),
-            indicesPreview,
-            rawPreview: (p1Diag ? `[Pass1: ${p1Diag}]\n` : '') + rawPreview.slice(0, 1100)
-          };
-
-          if (!parsed || !parsed.solved) {
-            const fallbackAnalyse = fullAnalyseTxt || (!parsed && rawPreview ? cleanAiPlainText(rawPreview.slice(0, 1500)) : '');
-            const reasonTxt = prelimNorm.reason || (fallbackAnalyse ? fallbackAnalyse.split('\n').filter(Boolean).slice(-1)[0].slice(0, 220) : '') || 'Impossible de conclure avec certitude.';
-            return {
-              solution: {
-                solved: false,
-                confidence: parsed?.confidence || 'low',
-                reason: reasonTxt,
-                analyse: fallbackAnalyse,
-                modelUsed,
-                debugMeta
-              }
-            };
-          }
-          const searchPool = (hybridUsed && candidateRecords.length) ? candidateRecords : records;
-          const matchBySid = records.find(r => r.sid === String(parsed.culpritSid || '').trim());
-          const matchByName = !matchBySid && parsed.culpritName
-            ? (searchPool.find(r => r.nomNorm === foldMatch(parsed.culpritName)) || records.find(r => r.nomNorm === foldMatch(parsed.culpritName)))
-            : null;
-          const rec = matchBySid || matchByName || null;
-          if (!rec) {
-            return {
-              solution: {
-                solved: false,
-                confidence: 'low',
-                reason: prelimNorm.reason ? `Suspect « ${parsed.culpritName || parsed.culpritSid || '?'} » introuvable dans la liste (${prelimNorm.reason}).` : 'Le suspect trouvé ne correspond pas exactement à la liste.',
-                analyse: fullAnalyseTxt,
-                modelUsed,
-                debugMeta
-              }
-            };
-          }
-          const finalNorm = normalizeReasonAndAnalyse(fullAnalyseTxt, prelimNorm.reason, rec.nom, rec.page_num);
-          const buildExpectedValues = () => {
-            if (!reponseChamps.length) {
-              if (Array.isArray(parsed.culpritValues) && parsed.culpritValues.length) return parsed.culpritValues.map(String);
-              return [rec.nom, rec.fields.code || (rec.page_num > 1 ? String(rec.page_num) : '')].filter(Boolean);
-            }
-            return reponseChamps.map((ch, idx) => {
-              const fc = foldMatch(ch);
-              if (idx === 0 || /prenom|nom/.test(fc)) return rec.nom;
-              if (/page/.test(fc)) return String(rec.page_num);
-              for (const [fk, fv] of Object.entries(rec.fields || {})) {
-                if (foldMatch(fk) === fc || foldMatch(fk).includes(fc) || fc.includes(foldMatch(fk))) return String(fv);
-              }
-              if (Array.isArray(parsed.culpritValues) && parsed.culpritValues[idx]) return String(parsed.culpritValues[idx]);
-              return '';
+            setProgress({
+              phase: passIdx > 0
+                ? `Nouvelle piste (${activePool.length} candidat(s), essai ${passIdx + 1})…`
+                : (hybridUsed
+                  ? `Étape 2/3 : sélection parmi ${activePool.length} candidat(s) (${solverModelLabel(modelId)})…`
+                  : `Analyse IA (${solverModelLabel(modelId)})…`),
+              model: modelId
             });
-          };
+
+            const isFocusedList = activePool.length <= 200;
+            const suspectLines = activePool.map(r => {
+              if (isFocusedList) return formatSuspectDetailedLine(r, records, hasLineBreaks, hasRawPages);
+              const posParts = [];
+              if (hasRawPages || r.page_num > 1) posParts.push(`p${r.page_num}`);
+              if (hasLineBreaks) posParts.push(`L${r.line_num} col${r.col_line}`);
+              posParts.push(`#${r.ordre_page}`);
+              const nxt = r.nextOnPageIdx >= 0 ? records[r.nextOnPageIdx] : (r.nextIdx >= 0 ? records[r.nextIdx] : null);
+              const letterInfo = r.len ? ` [len=${r.len},V=${r.vowelsCount},C=${r.consCount}${r.hasRepLetter ? ',rep' : ''}${r.hasConsecDouble ? ',consec' : ''}${r.lowerDesc.length ? ',desc' : ''}${nxt ? `,nxtV=${nxt.vowelsCount}` : ''}]` : '';
+              const fieldStr = Object.entries(r.fields).map(([fk, fv]) => `${fk}=${fv}`).join(' ');
+              return `[${r.sid}] ${r.nom} (${posParts.join(' ')})${letterInfo}${fieldStr ? ' ' + fieldStr : ''}`;
+            });
+
+            const finalPromptLines = [
+              ...clueHeaderLines,
+              ...clueBodyLines,
+              ''
+            ];
+            if (hybridUsed && filterLogs.length) {
+              finalPromptLines.push(`=== PRÉ-FILTRAGE EXACT JAVASCRIPT (${records.length} → ${candidateRecords.length}) ===`);
+              finalPromptLines.push(...filterLogs);
+              if (pass1Analyse) finalPromptLines.push(`Analyse des règles : ${pass1Analyse}`);
+              finalPromptLines.push('');
+            }
+            if (rejected.length) {
+              finalPromptLines.push('=== PISTES DÉJÀ CONTRÔLÉES ET ÉLIMINÉES (INTERDICTION DE LES CHOISIR) ===');
+              for (const rj of rejected) {
+                finalPromptLines.push(`- [${rj.rec.sid}] ${rj.rec.nom} (p${rj.rec.page_num}) : ÉLIMINÉ (${rj.reason})`);
+              }
+              finalPromptLines.push('');
+            }
+            finalPromptLines.push(`=== ${hybridUsed ? `CANDIDATS SURVIVANTS (${activePool.length} sur ${records.length})` : `LISTE DES SUSPECTS (${activePool.length}${activePool.length < records.length ? ` sur ${records.length}` : ''})`} ===`);
+            finalPromptLines.push('IMPORTANT : Les valeurs len, V (voyelles exactes), C, rep (lettres répétées), consec (doubles consécutives), desc_min (minuscules g/j/p/q/y) et suivant (V exact du suivant) sont calculées EXACTEMENT caractère par caractère : utilise-les sans les recalculer de tête.');
+            finalPromptLines.push(...suspectLines);
+            finalPromptLines.push('');
+            finalPromptLines.push('CONSIGNE DE FORMAT FINAL : Écris d’abord ton raisonnement en français clair (sans astérisques ** ni $), puis termine par le bloc ```json { "analyse": "...", "solved": true, "confidence": "high", "culpritSid": "...", "culpritName": "...", "culpritValues": ["...", "..."], "reason": "1 phrase courte" } ```.');
+
+            const fullPrompt = finalPromptLines.join('\n');
+            const p2 = await callWorkerTextOrJson(modelId, sysInstruction, fullPrompt, images, false);
+            if (p2.workerError) return p2;
+
+            const { res, modelUsed, textStr, prose } = p2;
+            let parsed = p2.parsed;
+            const rawPreview = textStr || (parsed ? JSON.stringify(parsed) : (res ? JSON.stringify(res) : ''));
+
+            if ((!parsed || !parsed.solved) && textStr) {
+              const plainRec = parsePlainTextCulprit(textStr, activePool, records);
+              if (plainRec) {
+                parsed = {
+                  solved: true,
+                  confidence: hybridUsed ? 'high' : 'medium',
+                  culpritSid: plainRec.sid,
+                  culpritName: plainRec.nom,
+                  reason: `${plainRec.nom}${plainRec.page_num != null ? ` (Page ${plainRec.page_num})` : ''} correspond aux critères analysés.`
+                };
+              }
+            }
+
+            const cleanedProse = (prose || '').replace(/\n*-{3,}\s*\n*RÉSULTAT\s+DE\s+L['’]ENQUÊTE\s*:[\s\S]*$/i, '').trim();
+            const prelimNorm = normalizeReasonAndAnalyse(
+              [cleanedProse, String(parsed?.analyse || parsed?.analysis || parsed?.raisonnement || parsed?.steps || '')].filter(Boolean).join('\n\n'),
+              String(parsed?.reason || parsed?.explication || parsed?.summary || ''),
+              parsed?.culpritName || '',
+              null
+            );
+
+            const filterHeader = (hybridUsed && filterLogs.length)
+              ? `Filtrage exact (${records.length} → ${candidateRecords.length} candidats) :\n• ${filterLogs.join('\n• ')}`
+              : '';
+            const fullAnalyseTxt = [filterHeader, prelimNorm.analyse].filter(Boolean).join('\n\n').trim();
+
+            const debugMeta = {
+              indicesCount: totalCluesCount,
+              textCluesCount,
+              imagesCount: images.length,
+              suspectsCount: records.length,
+              filteredCandidatesCount: hybridUsed ? candidateRecords.length : records.length,
+              hybridUsed,
+              p1Diag,
+              promptChars: fullPrompt.length,
+              resKeys: res && typeof res === 'object' ? Object.keys(res) : [typeof res],
+              rawTextLen: rawPreview.length,
+              hadAnalyseProse: !!cleanedProse,
+              hadAnalyseJson: !!(parsed?.analyse || parsed?.analysis),
+              indicesPreview,
+              retriesCount: passIdx,
+              rawPreview: (p1Diag ? `[Pass1: ${p1Diag}]\n` : '') + rawPreview.slice(0, 1100)
+            };
+            lastAttemptMeta = { modelUsed, debugMeta };
+
+            if (!parsed || !parsed.solved) {
+              return {
+                solution: {
+                  solved: false,
+                  confidence: parsed?.confidence || 'low',
+                  reason: 'Impossible de conclure avec certitude sur cette enquête.',
+                  analyse: '',
+                  modelUsed,
+                  debugMeta
+                }
+              };
+            }
+
+            const matchBySid = records.find(r => r.sid === String(parsed.culpritSid || '').trim());
+            const matchByName = !matchBySid && parsed.culpritName
+              ? (activePool.find(r => r.nomNorm === foldMatch(parsed.culpritName)) || records.find(r => r.nomNorm === foldMatch(parsed.culpritName)))
+              : null;
+            const rec = matchBySid || matchByName || null;
+            if (!rec) {
+              return {
+                solution: {
+                  solved: false,
+                  confidence: 'low',
+                  reason: 'Aucun suspect valide de la liste n’a pu être confirmé.',
+                  analyse: '',
+                  modelUsed,
+                  debugMeta
+                }
+              };
+            }
+
+            if (rejectedIds.has(rec.sid)) {
+              rejected.push({ rec, reason: 'Candidat déjà rejeté précédemment.' });
+              continue;
+            }
+
+            const audit = await verifyCandidateWithAi(rec);
+            if (!audit.valid) {
+              rejected.push({ rec, reason: audit.reason });
+              if (passIdx < MAX_RETRIES && activePool.some(r => r.sid !== rec.sid)) {
+                continue;
+              }
+              return {
+                solution: {
+                  solved: false,
+                  confidence: 'low',
+                  reason: 'Les pistes testées ont été éliminées par au moins un indice lors du contrôle final.',
+                  analyse: '',
+                  modelUsed,
+                  debugMeta: { ...debugMeta, rejectedCount: rejected.length }
+                }
+              };
+            }
+
+            const finalNorm = normalizeReasonAndAnalyse(fullAnalyseTxt, prelimNorm.reason, rec.nom, rec.page_num);
+            const buildExpectedValues = () => {
+              if (!reponseChamps.length) {
+                if (Array.isArray(parsed.culpritValues) && parsed.culpritValues.length) return parsed.culpritValues.map(String);
+                return [rec.nom, rec.fields.code || (rec.page_num > 1 ? String(rec.page_num) : '')].filter(Boolean);
+              }
+              return reponseChamps.map((ch, idx) => {
+                const fc = foldMatch(ch);
+                if (idx === 0 || /prenom|nom/.test(fc)) return rec.nom;
+                if (/page/.test(fc)) return String(rec.page_num);
+                for (const [fk, fv] of Object.entries(rec.fields || {})) {
+                  if (foldMatch(fk) === fc || foldMatch(fk).includes(fc) || fc.includes(foldMatch(fk))) return String(fv);
+                }
+                if (Array.isArray(parsed.culpritValues) && parsed.culpritValues[idx]) return String(parsed.culpritValues[idx]);
+                return '';
+              });
+            };
+            return {
+              solution: {
+                solved: true,
+                confidence: parsed.confidence || 'medium',
+                sid: rec.sid,
+                name: rec.nom,
+                pageNum: rec.page_num,
+                ordrePage: rec.ordre_page,
+                values: buildExpectedValues(),
+                fields: rec.fields,
+                reason: finalNorm.reason,
+                analyse: '',
+                verifiedJs: !!audit.jsOk,
+                verifiedAi: !!audit.aiOk,
+                modelUsed,
+                debugMeta: { ...debugMeta, rejectedCount: rejected.length }
+              }
+            };
+          }
+
           return {
             solution: {
-              solved: true,
-              confidence: parsed.confidence || 'medium',
-              sid: rec.sid,
-              name: rec.nom,
-              pageNum: rec.page_num,
-              ordrePage: rec.ordre_page,
-              values: buildExpectedValues(),
-              fields: rec.fields,
-              reason: finalNorm.reason,
-              analyse: finalNorm.analyse,
-              modelUsed,
-              debugMeta
+              solved: false,
+              confidence: 'low',
+              reason: 'Impossible de confirmer un coupable sans contradiction avec les indices.',
+              analyse: '',
+              modelUsed: lastAttemptMeta.modelUsed || modelId,
+              debugMeta: lastAttemptMeta.debugMeta
             }
           };
         } catch (mErr) {
@@ -2468,7 +2647,7 @@ function solveDynBook(bookId, opts = {}) {
       await dbPut('books', JSON.parse(JSON.stringify(b)));
       window.FB_SYNC && window.FB_SYNC.pushBookAndFile(b, true);
       if (!silent) {
-        toast(solution.solved ? 'Analyse terminée ✓ Aides prêtes' : (solution.reason || 'Solution incertaine pour le moment'), 3200);
+        toast(solution.solved ? 'Analyse terminée ✓ Aides prêtes' : 'Analyse terminée : aucune piste fiable confirmée pour le moment.', 3200);
       }
       return solution;
     } catch (err) {
@@ -3277,43 +3456,8 @@ function formatAiStatsLine(sol) {
   if (!sol || !sol.debugMeta) return sol && sol.modelUsed ? `Modèle : ${solverModelLabel(sol.modelUsed)}` : '';
   const dm = sol.debugMeta;
   const filt = dm.hybridUsed && dm.filteredCandidatesCount != null ? ` → ${dm.filteredCandidatesCount} candidat(s)` : '';
-  return `${solverModelLabel(sol.modelUsed)} · ${dm.indicesCount ?? '?'} indice(s) · ${dm.imagesCount ?? 0} image(s) · ${dm.suspectsCount ?? '?'} suspect(s)${filt}`;
-}
-function renderAiDiagDetails(sol, opts = {}) {
-  if (!sol) return null;
-  const dm = sol.debugMeta || {};
-  const showCulprit = !!(opts.includeCulprit !== false && sol.solved);
-  const norm = normalizeReasonAndAnalyse(sol.analyse || '', sol.reason || '', showCulprit ? (sol.name || '') : '', showCulprit ? sol.pageNum : null);
-  const cleanAnalyse = norm.analyse;
-  const cleanReason = norm.reason;
-  const diagText = [
-    `Modèle : ${sol.modelUsed || '?'}`,
-    `Statut : solved=${!!sol.solved} | confiance=${sol.confidence || '?'}`,
-    dm.indicesCount != null ? `Envoyé : ${dm.indicesCount} indices (${dm.textCluesCount ?? '?'} texte), ${dm.imagesCount ?? 0} image(s), ${dm.suspectsCount ?? '?'} suspects${dm.hybridUsed ? ` (pré-filtrés à ${dm.filteredCandidatesCount})` : ''}, ${dm.promptChars ?? '?'} car.` : '',
-    dm.resKeys ? `Réponse Worker (clés) : ${Array.isArray(dm.resKeys) ? dm.resKeys.join(', ') : dm.resKeys} (${dm.rawTextLen ?? 0} car.)` : '',
-    showCulprit ? `Suspect retenu : ${sol.name || '?'}${sol.pageNum != null ? ` (Page ${sol.pageNum})` : ''}` : '',
-    cleanReason ? `Résumé : ${cleanReason}` : '',
-    cleanAnalyse ? `\n=== Raisonnement détaillé ===\n${cleanAnalyse}` : '\n=== Raisonnement détaillé ===\n(aucun)',
-    dm.indicesPreview ? `\n=== Indices envoyés ===\n${dm.indicesPreview}` : '',
-    dm.rawPreview ? `\n=== Réponse brute ===\n${dm.rawPreview}` : ''
-  ].filter(Boolean).join('\n');
-
-  const cpBtn = h('button', { type: 'button', class: 'btn sm', onclick: () => copyTextBtn(diagText, cpBtn) }, ic('copy', 15), 'Copier le diagnostic');
-  return h('details', { class: 'dg', open: !!opts.openByDefault, style: 'margin-top:8px;border-top:1px solid var(--line);padding-top:8px' },
-    h('summary', { style: 'font-size:13px;font-weight:700;cursor:pointer;color:var(--accent)' }, opts.summaryLabel || 'Voir le raisonnement de l’IA et le diagnostic'),
-    h('div', { style: 'margin-top:8px;display:flex;flex-direction:column;gap:6px;font-size:12px' },
-      showCulprit ? h('div', { style: 'font-weight:700;color:#fff' }, `Suspect retenu par l’IA : ${sol.name || '?'}${sol.pageNum != null ? ` (Page ${sol.pageNum})` : ''}`) : null,
-      cleanReason ? h('div', { style: 'color:var(--mut);line-height:1.4' }, `Résumé : ${cleanReason}`) : null,
-      cleanAnalyse
-        ? h('div', { class: 'aid-res', style: 'margin:0;font-size:12px;line-height:1.45;white-space:pre-wrap;max-height:240px;overflow:auto;font-weight:400;background:#161922;border:1px solid var(--line)' }, cleanAnalyse)
-        : h('div', { class: 'aid-res warn', style: 'margin:0;font-size:12px;font-weight:500' }, 'Aucun raisonnement détaillé renvoyé par le serveur IA (voir réponse brute ci-dessous).'),
-      dm.indicesCount != null ? h('div', { class: 'hint', style: 'margin:0' },
-        `Données transmises : ${dm.indicesCount} indice(s) (${dm.textCluesCount ?? '?'} avec texte), ${dm.imagesCount ?? 0} image(s) jointe(s), ${dm.suspectsCount ?? '?'} suspect(s)${dm.hybridUsed ? ` → ${dm.filteredCandidatesCount} survivant(s) JS` : ''} (${dm.promptChars ?? '?'} car.). Clés serveur : ${Array.isArray(dm.resKeys) ? dm.resKeys.join(', ') : (dm.resKeys || '?')}.`) : null,
-      dm.indicesPreview ? h('div', { style: 'white-space:pre-wrap;color:var(--mut);background:#0f1117;border:1px solid var(--line);border-radius:8px;padding:6px 8px;max-height:110px;overflow:auto' }, `Indices envoyés :\n${dm.indicesPreview}`) : null,
-      (!cleanAnalyse || opts.showRaw !== false) && dm.rawPreview
-        ? h('div', { style: 'white-space:pre-wrap;color:var(--mut);background:#0f1117;border:1px solid var(--line);border-radius:8px;padding:6px 8px;max-height:110px;overflow:auto' }, `Réponse brute serveur :\n${dm.rawPreview}`)
-        : null,
-      h('div', { style: 'display:flex;justify-content:flex-end' }, cpBtn)));
+  const verif = sol.solved && (sol.verifiedAi || sol.verifiedJs) ? ' · ✓ contrôlé' : '';
+  return `${solverModelLabel(sol.modelUsed)} · ${dm.indicesCount ?? '?'} indice(s) · ${dm.imagesCount ?? 0} image(s) · ${dm.suspectsCount ?? '?'} suspect(s)${filt}${verif}`;
 }
 
 async function openValidate() {
@@ -3446,12 +3590,7 @@ async function openValidate() {
             : 'Analyser pour vérifier directement dans l’app'),
           isSolvingNow && progNow && progNow.model
             ? h('div', { class: 'hint', style: 'margin-top:4px;text-align:center' }, `Modèle : ${solverModelLabel(progNow.model)}`)
-            : null,
-          sol && !sol.solved && !isSolvingNow ? renderAiDiagDetails(sol, {
-            summaryLabel: 'Voir pourquoi l’IA n’a pas conclu (raisonnement & diagnostic)',
-            openByDefault: false,
-            includeCulprit: false
-          }) : null)
+            : null)
         : null;
 
       put(body,
@@ -3463,13 +3602,8 @@ async function openValidate() {
               h('button', { class: 'btn pri', style: 'width:100%;padding:12px 14px;font-size:15px', disabled: isSolvingNow, onclick: verifyInApp },
                 isSolvingNow ? `${(progNow && progNow.phase) || 'Ré-analyse en cours…'}${elapsedSec ? ` (${elapsedSec} s)` : ''}` : '✓ Vérifier directement dans l’app')),
             lastVerifyErr ? h('div', { class: 'aid-res warn', style: 'margin:6px 0 8px' },
-              h('div', {}, `« ${lastVerifyErr.vals.filter(Boolean).join(' · ')} » ne correspond pas à la conclusion de la dernière analyse IA (${formatAiStatsLine(sol)}).`),
-              h('div', { style: 'font-size:12px;font-weight:400;margin-top:4px;color:#ffd6d6' }, 'Si vous êtes sûr de votre suspect, ouvrez ci-dessous pour contrôler le raisonnement de l’IA ou relancer l’analyse :'),
-              renderAiDiagDetails(sol, {
-                summaryLabel: 'Voir la piste et le raisonnement de l’IA (⚠ révèle son choix)',
-                openByDefault: false,
-                includeCulprit: true
-              }),
+              h('div', {}, `« ${lastVerifyErr.vals.filter(Boolean).join(' · ')} » ne correspond pas au coupable retenu par l’analyse (${formatAiStatsLine(sol)}).`),
+              h('div', { style: 'font-size:12px;font-weight:400;margin-top:4px;color:#ffd6d6' }, 'Vérifiez vos indices ou relancez une analyse complète ci-dessous si besoin :'),
               h('div', { class: 'aid-btns', style: 'margin-top:8px' },
                 h('button', {
                   class: 'btn sm',
@@ -3590,24 +3724,15 @@ async function openAidsModal() {
     if (!sol || !sol.solved) {
       const errText = b._solError || '';
       const statsStr = formatAiStatsLine(sol);
-      const detailAnalyse = sol && sol.analyse ? sol.analyse : '';
       const showTry38 = sol && !sol.solved && sol.modelUsed === 'gemini-3.5-flash-lite' && !isModelRateLimited('gemini-3.8-flash');
       const showTry4 = sol && !sol.solved && sol.modelUsed === 'gemini-3.8-flash' && !isModelRateLimited('gemini-4-hydrogen');
       const showTryLite = isRateLimitMsg(errText) && !isModelRateLimited('gemini-3.5-flash-lite');
       put(body,
         h('div', { class: 'aid-card' },
           h('strong', {}, 'Solution cachée non disponible'),
-          h('small', {}, (sol && sol.reason)
-            ? `Dernière analyse${statsStr ? ` (${statsStr})` : ''} : ${sol.reason}`
+          h('small', {}, sol
+            ? `La dernière analyse${statsStr ? ` (${statsStr})` : ''} n’a pas permis d’identifier un coupable validant tous les indices.`
             : 'Cette enquête n’a pas encore été analysée en arrière-plan (ou a été importée avant cette mise à jour).'),
-          detailAnalyse && detailAnalyse !== (sol && sol.reason)
-            ? h('div', { class: 'aid-res', style: 'margin:8px 0;font-size:12px;line-height:1.45;white-space:pre-wrap;max-height:220px;overflow:auto;font-weight:400;background:#161922;border:1px solid var(--line)' }, detailAnalyse)
-            : null,
-          sol ? renderAiDiagDetails(sol, {
-            summaryLabel: 'Diagnostic technique (indices envoyés & réponse serveur)',
-            openByDefault: !detailAnalyse,
-            includeCulprit: false
-          }) : null,
           errText ? h('div', { class: 'aid-res warn', style: 'margin:6px 0 8px' }, errText) : null,
           (isModelRateLimited('gemini-3.8-flash') || isModelRateLimited('gemini-4-hydrogen'))
             ? h('div', { class: 'hint', style: 'margin:6px 0' }, 'Sur clé Google AI Studio gratuite (sans carte bancaire), seul « Gemini 3.5 Flash-Lite » est disponible librement lorsque les autres modèles atteignent leur quota gratuit.')
@@ -3793,15 +3918,10 @@ async function openAidsModal() {
         zoneFeedback ? h('div', { class: 'aid-res ok' }, zoneFeedback) : null),
 
       h('div', { class: 'aid-card' },
-        h('strong', {}, 'Modèle & raisonnement IA'),
+        h('strong', {}, 'Modèle d’analyse IA'),
         h('small', {}, statsLine ? `Dernière analyse : ${statsLine}` : 'Choisissez le modèle utilisé si vous relancez l’analyse.'),
         mkModelSelect(),
         b._solError ? h('div', { class: 'aid-res warn', style: 'margin:8px 0 4px' }, b._solError) : null,
-        renderAiDiagDetails(sol, {
-          summaryLabel: 'Voir le raisonnement de l’IA et le diagnostic (⚠ révèle le suspect choisi)',
-          openByDefault: false,
-          includeCulprit: true
-        }),
         h('div', { class: 'aid-btns', style: 'margin-top:8px' },
           h('button', {
             class: 'btn sm',
