@@ -8,11 +8,19 @@ async function injectSiteScanner(tabId) {
   await chrome.scripting.executeScript({ target: { tabId }, files: ['scanner.js'] });
 }
 
+async function injectSiteTracer(tabId) {
+  try { await chrome.scripting.insertCSS({ target: { tabId }, files: ['tracer.css'] }); } catch (_) { }
+  await chrome.scripting.executeScript({ target: { tabId }, files: ['tracer.js'] });
+}
+
 async function reinjectOpenTabs() {
   try {
     const siteTabs = await chrome.tabs.query({ url: 'https://leclubdesenqueteurs.com/*' });
     for (const t of siteTabs) {
-      if (t && t.id && !t.discarded) injectSiteScanner(t.id).catch(() => {});
+      if (t && t.id && !t.discarded) {
+        injectSiteScanner(t.id).catch(() => {});
+        injectSiteTracer(t.id).catch(() => {});
+      }
     }
     const allTabs = await chrome.tabs.query({});
     for (const t of allTabs) {
@@ -30,6 +38,19 @@ chrome.runtime.onInstalled.addListener(() => {
 
 chrome.action.onClicked.addListener(async (tab) => {
   if (tab && tab.url && /^https:\/\/([^/]+\.)?leclubdesenqueteurs\.com\//i.test(tab.url)) {
+    const tr = await chrome.storage.local.get(['eqActiveTraceId']).catch(() => ({}));
+    if (tr && tr.eqActiveTraceId) {
+      try {
+        await chrome.tabs.sendMessage(tab.id, { type: 'TOGGLE_TRACER' });
+        return;
+      } catch (_) {
+        try {
+          await injectSiteTracer(tab.id);
+          await chrome.tabs.sendMessage(tab.id, { type: 'START_TRACER', traceId: tr.eqActiveTraceId });
+          return;
+        } catch (_2) { }
+      }
+    }
     try {
       await chrome.tabs.sendMessage(tab.id, { type: 'TOGGLE_SCANNER' });
     } catch (_) {
@@ -228,6 +249,91 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
       sendResponse({ ok: true });
     });
+    return true;
+  }
+
+  if (msg.type === 'START_HIGHLIGHT_TRACE') {
+    const p = msg.payload || {};
+    const traceId = String(p.traceId || '');
+    const items = Array.isArray(p.items) ? p.items : [];
+    if (!traceId || !items.length) {
+      sendResponse({ ok: false, error: 'Aucun suspect surligné à reporter.' });
+      return true;
+    }
+    const patch = {};
+    if (msg.appUrl) patch.appUrl = msg.appUrl;
+    if (sender.tab && sender.tab.id) patch.appTabId = sender.tab.id;
+    if (typeof sender.frameId === 'number') patch.appFrameId = sender.frameId;
+
+    chrome.storage.local.get(['eqTraceSessions']).then(async res => {
+      const sessions = (res && res.eqTraceSessions) || {};
+      const prev = sessions[traceId] || {};
+      const validKeys = new Set(items.map(it => it.key));
+      const keptDone = Array.isArray(prev.doneIds) ? prev.doneIds.filter(k => validKeys.has(k)) : [];
+      const doneSet = new Set(keptDone);
+      let startIdx = 0;
+      if (typeof prev.currentIdx === 'number' && prev.currentIdx >= 0 && prev.currentIdx < items.length && !doneSet.has(items[prev.currentIdx].key)) {
+        startIdx = prev.currentIdx;
+      } else {
+        const firstUndone = items.findIndex(it => !doneSet.has(it.key));
+        startIdx = firstUndone >= 0 ? firstUndone : 0;
+      }
+      const nextSession = {
+        traceId,
+        title: p.title || prev.title || 'Enquête',
+        officialUrl: p.officialUrl || prev.officialUrl || DEFAULT_SITE,
+        cardSel: p.cardSel || prev.cardSel || '.guest',
+        clues: Array.isArray(p.clues) ? p.clues : (prev.clues || []),
+        items,
+        doneIds: keptDone,
+        currentIdx: startIdx,
+        learnedClues: prev.learnedClues || {},
+        learnedColors: prev.learnedColors || {},
+        soundOn: prev.soundOn !== false,
+        active: true,
+        updatedAt: Date.now()
+      };
+      sessions[traceId] = nextSession;
+      patch.eqTraceSessions = sessions;
+      patch.eqActiveTraceId = traceId;
+      await chrome.storage.local.set(patch);
+
+      let targetUrl = DEFAULT_SITE;
+      if (nextSession.officialUrl && /^https?:\/\//i.test(nextSession.officialUrl)) {
+        targetUrl = nextSession.officialUrl;
+      }
+      const isClubUrl = /^https:\/\/([^/]+\.)?leclubdesenqueteurs\.com\//i.test(targetUrl);
+      const queryUrl = isClubUrl ? 'https://leclubdesenqueteurs.com/*' : (new URL(targetUrl).origin + '/*');
+      let tabs = [];
+      try { tabs = await chrome.tabs.query({ url: queryUrl }); } catch (_) { }
+      if (tabs.length) {
+        const t = tabs[0];
+        await chrome.tabs.update(t.id, { active: true });
+        if (t.windowId != null) await chrome.windows.update(t.windowId, { focused: true }).catch(() => {});
+        try {
+          await chrome.tabs.sendMessage(t.id, { type: 'START_TRACER', traceId });
+        } catch (_) {
+          try {
+            await injectSiteTracer(t.id);
+            await chrome.tabs.sendMessage(t.id, { type: 'START_TRACER', traceId });
+          } catch (_2) {
+            await chrome.tabs.reload(t.id);
+          }
+        }
+      } else {
+        const created = await chrome.tabs.create({ url: targetUrl, active: true });
+        if (created && created.id && !isClubUrl) {
+          const onUpd = (tid, info) => {
+            if (tid === created.id && info.status === 'complete') {
+              chrome.tabs.onUpdated.removeListener(onUpd);
+              injectSiteTracer(tid).catch(() => {});
+            }
+          };
+          chrome.tabs.onUpdated.addListener(onUpd);
+        }
+      }
+      sendResponse({ ok: true, resumedCount: keptDone.length });
+    }).catch(err => sendResponse({ ok: false, error: String(err) }));
     return true;
   }
 

@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Scanner Enquêtes — Carnet d'indices",
-  "version": "1.0.8",
-  "description": "Extrait directement les enquêtes depuis leclubdesenqueteurs.com vers Enquêtes – carnet d'indices, sans terminal ni Python.",
+  "version": "1.0.14",
+  "description": "Extrait directement les enquêtes depuis leclubdesenqueteurs.com et guide le report des surlignages en temps réel.",
   "icons": {
     "128": "icon.png"
   },
@@ -33,10 +33,12 @@
         "https://leclubdesenqueteurs.com/*"
       ],
       "js": [
-        "scanner.js"
+        "scanner.js",
+        "tracer.js"
       ],
       "css": [
-        "scanner.css"
+        "scanner.css",
+        "tracer.css"
       ],
       "run_at": "document_idle"
     },

@@ -102,6 +102,15 @@
           appUrl: location.origin + location.pathname
         }).catch(() => {});
       } catch (_) { }
+    } else if (ev.data.type === 'ENQUETE_START_HIGHLIGHT_TRACE' && ev.data.payload) {
+      if (!isCtxOk()) return;
+      try {
+        chrome.runtime.sendMessage({
+          type: 'START_HIGHLIGHT_TRACE',
+          appUrl: location.origin + location.pathname,
+          payload: ev.data.payload
+        }).catch(() => {});
+      } catch (_) { }
     }
   };
   window.addEventListener('message', onWindowMsg);

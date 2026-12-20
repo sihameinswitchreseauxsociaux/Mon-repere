@@ -2634,10 +2634,13 @@
       return;
     }
     if (!state.active) {
-      let dismissed = '';
-      try { dismissed = sessionStorage.getItem('__eq_dismissed_path') || ''; } catch (_) { }
-      if (dismissed !== location.pathname) startScanner(true);
-      else ensureFab();
+      chrome.storage.local.get(['eqActiveTraceId'], tr => {
+        if (tr && tr.eqActiveTraceId) return;
+        let dismissed = '';
+        try { dismissed = sessionStorage.getItem('__eq_dismissed_path') || ''; } catch (_) { }
+        if (dismissed !== location.pathname) startScanner(true);
+        else ensureFab();
+      });
     }
   };
   const onPopNav = () => setTimeout(onSiteNavigation, 220);
@@ -2661,10 +2664,13 @@
     document.querySelectorAll('#__eq_panel, #__eq_fab, #__eq_hover_ring, #__eq_hover_tip').forEach(el => el.remove());
   };
 
-  chrome.storage.local.get(['pendingAutoStart', 'eqScanState'], res => {
+  chrome.storage.local.get(['pendingAutoStart', 'eqScanState', 'eqActiveTraceId'], res => {
     if (res && res.pendingAutoStart) {
       chrome.storage.local.remove(['pendingAutoStart']);
       startScanner(true);
+      return;
+    }
+    if (res && res.eqActiveTraceId) {
       return;
     }
     const saved = res && res.eqScanState;

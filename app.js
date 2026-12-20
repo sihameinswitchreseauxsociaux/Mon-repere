@@ -516,7 +516,7 @@ function openCloudSyncModal() {
   if (window.FB_SYNC) unsub = window.FB_SYNC.subscribe(() => draw());
   openModal('Synchro Google Drive', body, [{ label: 'Fermer', cls: 'pri', value: 1 }], { onclose: () => { unsub && unsub(); } });
 }
-const EXT_VER = '1.0.8';
+const EXT_VER = '1.0.14';
 function hasScannerExt() {
   return document.documentElement.dataset.enqueteScanner === '1';
 }
@@ -1003,6 +1003,63 @@ async function askDynOrderMatters(b, dyn) {
     await doSave(true);
   }
 }
+function ensureSecretClueOrder(b, dyn = null) {
+  if (!b || !Array.isArray(b.clues) || !b.clues.length) return;
+  if (!b._clueOrder || typeof b._clueOrder !== 'object') b._clueOrder = {};
+  const dynInds = (dyn && Array.isArray(dyn.indices)) ? dyn.indices : [];
+  const usedNums = new Set();
+  for (const c of b.clues) {
+    if (!c) continue;
+    let num = null;
+    if (typeof c.origNum === 'number' && Number.isFinite(c.origNum) && c.origNum > 0) num = c.origNum;
+    else if (typeof c.origId === 'number' && Number.isFinite(c.origId) && c.origId > 0) num = c.origId;
+    else if (c.origId != null && /^\d+$/.test(String(c.origId).trim())) num = parseInt(String(c.origId).trim(), 10);
+    else if (b._clueOrder[c.id] > 0) num = b._clueOrder[c.id];
+    if (num == null && c.titre) {
+      const m = String(c.titre).match(/(\d+)/);
+      if (m) num = parseInt(m[1], 10);
+    }
+    if (num == null && dynInds.length && c.text) {
+      const ft = foldMatch(c.text);
+      const hit = dynInds.find(ind => ind && ind.texte && foldMatch(ind.texte) === ft);
+      if (hit) {
+        const hi = hit.id != null && /^\d+$/.test(String(hit.id)) ? parseInt(String(hit.id), 10) : (dynInds.indexOf(hit) + 1);
+        if (hi > 0) num = hi;
+      }
+    }
+    if (num != null && num > 0) {
+      c.origNum = num;
+      if (c.origId == null) c.origId = num;
+      b._clueOrder[c.id] = num;
+      usedNums.add(num);
+    }
+  }
+  b.clues.forEach((c, idx) => {
+    if (!c || (typeof c.origNum === 'number' && c.origNum > 0)) return;
+    let cand = idx + 1;
+    while (usedNums.has(cand)) cand++;
+    c.origNum = cand;
+    if (c.origId == null) c.origId = cand;
+    b._clueOrder[c.id] = cand;
+    usedNums.add(cand);
+  });
+}
+
+function getSecretClueNum(b, cl, dyn = null) {
+  if (!cl) return null;
+  if (b) ensureSecretClueOrder(b, dyn);
+  if (typeof cl.origId === 'number' && Number.isFinite(cl.origId) && cl.origId > 0) return cl.origId;
+  if (cl.origId != null && /^\d+$/.test(String(cl.origId).trim())) return parseInt(String(cl.origId).trim(), 10);
+  if (typeof cl.origNum === 'number' && Number.isFinite(cl.origNum) && cl.origNum > 0) return cl.origNum;
+  if (b && b._clueOrder && b._clueOrder[cl.id] > 0) return b._clueOrder[cl.id];
+  if (cl.titre) {
+    const m = String(cl.titre).match(/(\d+)/);
+    if (m) return parseInt(m[1], 10);
+  }
+  const idx = b && Array.isArray(b.clues) ? b.clues.indexOf(cl) : -1;
+  return idx >= 0 ? (idx + 1) : null;
+}
+
 function dynCluesFromIndices(indices, dyn) {
   return (indices || []).map((ind, i) => {
     const rawVis = ind.visuel || null;
@@ -1025,10 +1082,12 @@ function dynCluesFromIndices(indices, dyn) {
         actif: !!im.actif
       })).filter(im => im.label || im.src || im.fichier)
     } : null;
+    const origNum = ind.id != null && /^\d+$/.test(String(ind.id).trim()) ? parseInt(String(ind.id).trim(), 10) : (i + 1);
     return {
       id: uid(),
-      origId: ind.id != null ? ind.id : (i + 1),
-      titre: ind.titre || `INDICE ${i + 1}`,
+      origId: ind.id != null ? ind.id : origNum,
+      origNum,
+      titre: ind.titre || `INDICE ${origNum}`,
       text: (ind.texte || '').trim(),
       color: PALETTE[i % PALETTE.length],
       hl: [],
@@ -3241,6 +3300,7 @@ async function openBook(id) {
       normNotes(book); S.cur = book; S.dyn = dyn; S.undo = []; S.redo = []; S.sel = null; S.tool = null; S.showAllPages = false; S.optsOpen = false; S.zen = false; S.clueCollapsed = false; S.pageStrip = false;
       book.lastOpened = Date.now(); book.numPages = dynPageCount(dyn);
       $('#home').classList.add('hidden'); $('#reader').classList.remove('hidden');
+      ensureSecretClueOrder(book, dyn);
       buildReader(); await V.loadDynamic(book, dyn); setClue(book.clueIdx || 0, true); setSave('saved'); changed(true);
       $('#toast') && ($('#toast').style.display = 'none');
       if (!S.settings.tutoReader) { await startTuto('reader'); S.settings.tutoReader = true; saveSettings(); }
@@ -3630,6 +3690,7 @@ function openClueList() {
   const b = S.cur; if (!b.clues.length) return b.kind === 'dynamic' ? editClues([], false) : openClueSetup({});
   const list = h('div', { id: 'cllist' });
   const dragRow = (e, row) => sortDrag(e, row, list, ids => {
+    ensureSecretClueOrder(b, S.dyn);
     const cur = b.clues[b.clueIdx];
     if (ids.join() !== b.clues.map(c => c.id).join()) { b.clues.sort((x, y) => ids.indexOf(x.id) - ids.indexOf(y.id)); b.clueIdx = Math.max(0, b.clues.indexOf(cur)); setClue(b.clueIdx, true); changed(); }
     build();
@@ -5308,6 +5369,145 @@ function doesGuessMatchSolution(vals, sol, dyn, sc) {
   return true;
 }
 
+function buildHighlightTracePayload(b, dyn) {
+  if (!b || !dyn || !Array.isArray(dyn.suspects) || !Array.isArray(b.ann)) return null;
+  ensureSecretClueOrder(b, dyn);
+  const clueMap = new Map((b.clues || []).map(c => [c.id, c]));
+  const latestBySid = new Map();
+  for (const a of b.ann) {
+    if (a && a.t === 'h' && a.sid != null) latestBySid.set(String(a.sid), a);
+  }
+  if (!latestBySid.size) return null;
+  const items = [];
+  const skipKeys = new Set(['id', 'index', 'page', 'page_num', 'ordre_page', 'nouvelle_ligne', 'nom', 'img', 'image_locale', 'badges', 'badgeGroups', 'champs', 'photo']);
+  dyn.suspects.forEach((s, k) => {
+    const sid = String(s.id != null ? s.id : `${s.page_num || 1}_${k + 1}`);
+    const a = latestBySid.get(sid);
+    if (!a) return;
+    const cl = a.clue ? clueMap.get(a.clue) : (b.clues || []).find(c => c && c.color && a.color && String(c.color).toLowerCase() === String(a.color).toLowerCase());
+    const clueNum = cl ? getSecretClueNum(b, cl, dyn) : null;
+    const clueAppIdx = cl ? (b.clues.indexOf(cl) + 1) : null;
+    const color = (cl && cl.color) || a.color || '#f2ff1a';
+    const clueTitre = cl ? (cl.titre || (clueNum ? `INDICE ${clueNum}` : 'Indice')) : 'Surlignage libre';
+    const clueText = cl ? String(cl.text || '').replace(/\s+/g, ' ').trim().slice(0, 90) : '';
+    const clueLabel = cl
+      ? (clueText ? `${clueTitre} · ${clueText}` : clueTitre).slice(0, 90)
+      : 'Surlignage libre';
+    const extras = [];
+    for (const [key, val] of Object.entries(s)) {
+      if (skipKeys.has(key) || val == null || typeof val === 'object') continue;
+      const str = String(val).replace(/\s+/g, ' ').trim();
+      if (str) extras.push(str);
+      if (extras.length >= 2) break;
+    }
+    const fields = s.champs && typeof s.champs === 'object' ? Object.values(s.champs) : [];
+    if (!extras.length) {
+      for (const f of fields) {
+        if (f && f.type === 'text' && f.value) {
+          const str = String(f.value).replace(/\s+/g, ' ').trim();
+          if (str && foldMatch(str) !== foldMatch(s.nom || '')) extras.push(str);
+        }
+        if (extras.length >= 2) break;
+      }
+    }
+    const nom = String(s.nom || s.champ_1 || sid).replace(/\s+/g, ' ').trim();
+    items.push({
+      key: sid,
+      sid,
+      nom,
+      page: s.page_num != null ? s.page_num : null,
+      clueNum,
+      clueAppIdx,
+      clueTitre,
+      clueText,
+      color,
+      clueLabel,
+      extra: extras.join(' · ').slice(0, 64)
+    });
+  });
+  if (!items.length) return null;
+  const cluesMeta = (b.clues || []).map((c, idx) => ({
+    clueNum: getSecretClueNum(b, c, dyn),
+    appIdx: idx + 1,
+    titre: c.titre || `INDICE ${getSecretClueNum(b, c, dyn) || (idx + 1)}`,
+    textSnippet: String(c.text || '').replace(/\s+/g, ' ').trim().slice(0, 90),
+    appColor: c.color || ''
+  })).filter(x => x.clueNum != null);
+  return {
+    traceId: String(b.id),
+    bookId: String(b.id),
+    title: b.title || 'Enquête',
+    officialUrl: b.officialUrl || (dyn.meta && dyn.meta.url_reponse) || 'https://leclubdesenqueteurs.com/n',
+    cardSel: (dyn.meta && dyn.meta.selecteur_carte) || '.guest',
+    totalSuspects: dyn.suspects.length,
+    clues: cluesMeta,
+    items
+  };
+}
+
+async function maybeApplyTestSeedSuspectsSeuls(force = false) {
+  try {
+    if (!force) {
+      const flag = await dbGet('kv', 'testSeedSuspectsSeuls_v90');
+      if (flag) return false;
+    }
+    const target = S.books.find(b => {
+      if (!b || b.kind !== 'dynamic') return false;
+      const t = foldMatch(b.title || '');
+      return t.includes('suspects seuls') || t.includes('suspect seul');
+    });
+    if (!target) return false;
+    const dyn = await dbGet('files', target.id);
+    if (!dyn || !Array.isArray(dyn.suspects) || !dyn.suspects.length) return false;
+    const palettePool = (Array.isArray(target.clues) && target.clues.length)
+      ? target.clues.map((c, i) => ({ id: c.id || null, color: c.color || PALETTE[i % PALETTE.length] }))
+      : PALETTE.slice(0, 6).map(color => ({ id: null, color }));
+    const pageOrder = [];
+    const pageIdxMap = new Map();
+    for (const s of dyn.suspects) {
+      const pn = s.page_num != null ? s.page_num : 1;
+      if (!pageIdxMap.has(pn)) { pageIdxMap.set(pn, pageOrder.length); pageOrder.push(pn); }
+    }
+    const keepPages = target.keepPages !== false && pageOrder.length > 1;
+    const count = Math.min(30, dyn.suspects.length);
+    const ann = [];
+    for (let k = 0; k < count; k++) {
+      const s = dyn.suspects[k];
+      const sid = String(s.id != null ? s.id : `${s.page_num || 1}_${k + 1}`);
+      const pn = s.page_num != null ? s.page_num : 1;
+      const pIdx = keepPages ? (pageIdxMap.get(pn) || 0) : 0;
+      const pick = palettePool[Math.floor(Math.random() * palettePool.length)];
+      ann.push({ id: uid(), t: 'h', sid, page: pIdx, clue: pick.id, color: pick.color });
+    }
+    const sol = dyn._solution || null;
+    const sc = suspectSchemaOf(target);
+    const s0 = dyn.suspects[0] || {};
+    const fallbackName = String((sol && (sol.name || (sol.culprit && sol.culprit.nom))) || s0.nom || 'Test').trim();
+    const vals = sc.fields.map((lbl, idx) => {
+      if (sol && Array.isArray(sol.values) && sol.values[idx]) return String(sol.values[idx]);
+      if (idx === 0) return fallbackName;
+      if (sol && sol.culprit && sol.culprit.code != null && /code/i.test(lbl)) return String(sol.culprit.code);
+      if (sol && sol.culprit && sol.culprit.page_num != null && /page/i.test(lbl)) return String(sol.culprit.page_num);
+      return String(s0.code != null ? s0.code : (s0.page_num != null ? s0.page_num : '1'));
+    });
+    target.ann = ann;
+    target.status = 'done';
+    target.culprit = vals[0] || fallbackName;
+    target.culpritId = vals.slice(1).filter(Boolean).join(' · ');
+    target.culpritValues = vals;
+    target.attempts = [{ name: target.culprit, idVal: target.culpritId, values: vals, ok: true, at: Date.now() }];
+    target.updatedAt = target.updatedMs = Date.now();
+    await dbPut('books', JSON.parse(JSON.stringify(target)));
+    await dbPut('kv', { bookId: target.id, count, at: Date.now() }, 'testSeedSuspectsSeuls_v90');
+    window.FB_SYNC && window.FB_SYNC.pushBookDebounced(target);
+    toast(`Test prêt : « ${target.title} » trouvée (${count} suspects surlignés aléatoirement).`, 5000);
+    return true;
+  } catch (err) {
+    console.warn('testSeedSuspectsSeuls error:', err);
+    return false;
+  }
+}
+
 async function openValidate() {
   const b = S.cur;
   let sol = await resolveBookSolution(b);
@@ -5465,6 +5665,10 @@ async function openValidate() {
         ? b.culpritValues
         : [b.culprit || '—', ...(b.culpritId ? [b.culpritId] : [])];
       const combinedCopy = vals.filter(Boolean).join(' · ');
+      const tracePayload = b.kind === 'dynamic' ? buildHighlightTracePayload(b, S.dyn) : null;
+      const extReady = hasScannerExt() && !isScannerOutdated();
+      const siteBoxEl = makeSiteBox(false);
+      const urlInputEl = siteBoxEl && siteBoxEl.querySelector('input[type="url"]');
       put(body,
         h('div', { class: 'aid-res ok', style: 'margin:0 0 12px;padding:12px 14px' },
           h('div', { style: 'font-size:17px;font-weight:800;margin-bottom:4px' }, '🎉 Félicitations ! Enquête réussie !'),
@@ -5474,9 +5678,35 @@ async function openValidate() {
           const allBtn = h('button', { class: 'btn sm', onclick: () => copyTextBtn(combinedCopy, allBtn) }, ic('copy', 15), 'Tout copier');
           return allBtn;
         })()) : null,
+        tracePayload && tracePayload.items.length ? h('div', { class: 'cloud-box', style: 'margin:10px 0 6px;padding:10px 12px' },
+          h('div', { style: 'font-size:13px;font-weight:700;margin-bottom:4px' }, 'Décalquer les surlignages sur le site'),
+          h('div', { class: 'hint', style: 'margin:0 0 8px' }, `L’extension vous guide dans l’ordre sur les ${tracePayload.items.length} suspect${tracePayload.items.length > 1 ? 's' : ''} surligné${tracePayload.items.length > 1 ? 's' : ''}, avance automatiquement et mémorise votre progression.`),
+          h('button', {
+            class: 'btn pri',
+            style: 'width:100%',
+            onclick: async () => {
+              let rawUrl = (urlInputEl && urlInputEl.value ? urlInputEl.value.trim() : '') || b.officialUrl || '';
+              if (/^(?!https?:)[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}(\/|$)/i.test(rawUrl)) rawUrl = 'https://' + rawUrl;
+              if (/^https?:\/\/\S+\.\S+/i.test(rawUrl) && rawUrl !== b.officialUrl) {
+                b.officialUrl = rawUrl; b.linkDone = true;
+                await doSave(true);
+              }
+              if (!hasScannerExt() || isScannerOutdated()) {
+                openInstallScannerModal();
+                return;
+              }
+              const payload = Object.assign({}, tracePayload, { officialUrl: b.officialUrl || tracePayload.officialUrl || 'https://leclubdesenqueteurs.com/n' });
+              window.postMessage({ type: 'ENQUETE_START_HIGHLIGHT_TRACE', payload }, '*');
+              toast(`Ouverture du site — suivi de ${payload.items.length} surlignage${payload.items.length > 1 ? 's' : ''}…`, 4000);
+            }
+          }, `🖍 Reproduire les surlignages (${tracePayload.items.length})`),
+          !extReady ? h('div', { class: 'hint', style: 'margin:6px 0 0;color:var(--warn, #f5c542)' },
+            hasScannerExt()
+              ? `Mise à jour requise : installez la version v${EXT_VER} de l’extension Chrome.`
+              : `Nécessite l’extension Chrome v${EXT_VER}.`) : null) : null,
         h('div', { style: 'border-top:1px solid var(--bd);padding-top:8px;margin-top:4px' },
           h('div', { style: 'font-size:13px;font-weight:600;margin-bottom:2px' }, 'Enregistrer votre réponse sur le site officiel :'),
-          makeSiteBox(false)),
+          siteBoxEl),
         (b.attempts && b.attempts.length) ? h('div', { style: 'margin-top:10px' }, h('div', { class: 'hint' }, 'Historique des essais :'),
           h('div', { class: 'att-list' }, b.attempts.map(a => h('span', { class: 'att-pill' + (a.ok ? ' ok' : '') }, (a.ok ? '✓ ' : '✕ ') + (Array.isArray(a.values) ? a.values.filter(Boolean).join(' · ') : (a.name + (a.idVal ? ' · ' + a.idVal : ''))))))) : null);
       setBtns([
@@ -7984,7 +8214,7 @@ function editClues(texts, fresh, after) {
     }
     return {
       id: (old[i] && old[i].id) || uid(),
-      origId: p.origId, titre: p.titre, visuel: p.visuel, items: p.items, cdp: cdpCopy,
+      origId: p.origId, origNum: p.origNum, titre: p.titre, visuel: p.visuel, items: p.items, cdp: cdpCopy,
       text: t, color: (old[i] && old[i].color) || PALETTE[i % PALETTE.length],
       hl: old[i] && old[i].text === t ? (old[i].hl || []) : [],
       note: (old[i] && old[i].note) || '',
@@ -8078,6 +8308,7 @@ function editClues(texts, fresh, after) {
         });
         await dbPut('files', JSON.parse(JSON.stringify(S.dyn)), b.id);
       }
+      ensureSecretClueOrder(b, S.dyn);
       if (b.status === 'new') b.status = 'doing';
       b.clueIdx = clamp(b.clueIdx, 0, b.clues.length - 1);
       if (fresh) b.clueIdx = 0;
@@ -8419,7 +8650,7 @@ function drawShape(done) {
 }
 
 /* ---------------------------------------------------------------- export / import */
-function bookState(b) { const { id, title, status, culprit, culpritId, officialUrl, notes, pinNote, disabled, linkDone, clues, clueIdx, cluePage, clueRect, ann, crossSize, crossTh, pos, attempts, cardGrid, cardAsked, suspectTotal, suspectSchema, suspectSetupDone, draftAttempt, hideHl, orderMatters, keepPages, cardLayout } = b; return { id, title, status, culprit, culpritId, officialUrl, notes, pinNote, disabled, linkDone, clues, clueIdx, cluePage, clueRect, ann, crossSize, crossTh, pos, attempts, cardGrid, cardAsked, suspectTotal, suspectSchema, suspectSetupDone, draftAttempt, hideHl: !!hideHl, orderMatters: typeof orderMatters === 'boolean' ? orderMatters : null, keepPages: typeof keepPages === 'boolean' ? keepPages : null, cardLayout: cardLayout || null }; }
+function bookState(b) { const { id, title, status, culprit, culpritId, officialUrl, notes, pinNote, disabled, linkDone, clues, _clueOrder, clueIdx, cluePage, clueRect, ann, crossSize, crossTh, pos, attempts, cardGrid, cardAsked, suspectTotal, suspectSchema, suspectSetupDone, draftAttempt, hideHl, orderMatters, keepPages, cardLayout } = b; return { id, title, status, culprit, culpritId, officialUrl, notes, pinNote, disabled, linkDone, clues, _clueOrder: _clueOrder || null, clueIdx, cluePage, clueRect, ann, crossSize, crossTh, pos, attempts, cardGrid, cardAsked, suspectTotal, suspectSchema, suspectSetupDone, draftAttempt, hideHl: !!hideHl, orderMatters: typeof orderMatters === 'boolean' ? orderMatters : null, keepPages: typeof keepPages === 'boolean' ? keepPages : null, cardLayout: cardLayout || null }; }
 const hasDirPicker = () => 'showDirectoryPicker' in window;
 async function getDirHandle(ask) {
   if (!hasDirPicker()) return null;
@@ -8889,6 +9120,8 @@ function startTuto(kind) {
   pdfjsLib.GlobalWorkerOptions.workerSrc = 'pdf.worker.min.js';
   try { S.db = await openDB(); } catch (e) { document.body.innerHTML = '<p style="padding:30px;color:#fff">Le stockage local est indisponible dans ce navigateur (navigation privée ?).</p>'; return; }
   await loadSettings(); S.books = await dbAll('books'); await boxAuto(); await refreshPend();
+  await maybeApplyTestSeedSuspectsSeuls(false);
+  window.__applyTestSeedSuspectsSeuls = () => maybeApplyTestSeedSuspectsSeuls(true);
   S.bk = (await dbGet('kv', 'backupMeta')) || {}; if (!S.bk.since && S.books.length) { S.bk.since = Date.now(); await dbPut('kv', S.bk, 'backupMeta'); }
   $('#file').addEventListener('change', e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) addBooks(f).then(() => { if (S.wiz && S.wiz.step === 1) { S.wiz.m.close(); S.wiz.step = 2; wizStep2(); } }); });
   $('#importfile').addEventListener('change', e => { const f = e.target.files[0]; e.target.value = ''; if (f) importData(f).then(ok => { if (ok && S.wiz && S.wiz.step === 2) { S.wiz.m.close(); S.wiz = null; } }); });
