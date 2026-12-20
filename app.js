@@ -64,7 +64,9 @@ IC.help = '<circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 014.8.8c0 1.
 const PALETTE_INNER = ['#f2ff1a', '#3dff2e', '#14f1ff', '#2f7bff', '#b22cff', '#ff269e', '#ff243b', '#ff7a00'];
 const PALETTE_OUTER = ['#f8db4b', '#c8f05a', '#7ee08f', '#3dbb78', '#62e5d2', '#3aaecb', '#7cc6ff', '#5f8fff', '#b89dff', '#f368ff', '#ff9ad5', '#f5547c', '#ff6e63', '#dd7a4e', '#c4916a', '#ffae5c'];
 const PALETTE = ['#ff243b', '#2f7bff', '#3dff2e', '#ff7a00', '#b22cff', '#14f1ff', '#f2ff1a', '#ff269e', '#c4916a', '#3dbb78', '#f8db4b', '#5f8fff', '#f5547c', '#62e5d2', '#ffae5c', '#b89dff', '#c8f05a', '#dd7a4e', '#7cc6ff', '#f368ff', '#7ee08f', '#ff6e63', '#3aaecb', '#ff9ad5'];
-const DEF = { autosave: true, autoDriveSync: true, keepOriginalImages: false, backupDays: 7, exportMode: 'download', sort: { k: 'import', dir: 'asc' }, filter: 'all', eraseMode: 'el', eraseR: 16, shape: 'cross', custom: null, hlOp: 0.5, sens: 1, scroll: 'v', thick: 0.012, brushW: 0.006, solverModel: 'auto', hide: { hl: false, col: false, cross: false, brush: false, erase: false, undo: false, save: false, page: false, notes: false, pgoff: false }, seenVer: '', showPend: true, hidePend: [], remind: true, wizAsked: false, ui: { order: ['clue', 'vp', 'tools', 'nav'], scale: 1, cmh: 112, ctlLeft: false, sideRight: false, compact: false, dynCols: 0 }, welcome: { name: 'enquêteur', sub: 'Sauras-tu trouver qui est le coupable ?' } };
+const CARD_FIELDS_DEF = ['media', 'nom', 'atelier', 'poste', 'anciennete', 'code', 'extras', 'badges'];
+const CARD_FIELD_LABELS = { media: 'Photo / Portrait', nom: 'Prénom', atelier: 'Atelier / Groupe', poste: 'Poste', anciennete: 'Ancienneté', code: 'Code', extras: 'Autres infos', badges: 'Badges / Icônes' };
+const DEF = { autosave: true, autoDriveSync: true, keepOriginalImages: false, backupDays: 7, exportMode: 'download', sort: { k: 'import', dir: 'asc' }, filter: 'all', eraseMode: 'el', eraseR: 16, shape: 'cross', custom: null, hlOp: 0.5, sens: 1, scroll: 'v', thick: 0.012, brushW: 0.006, solverModel: 'auto', hide: { hl: false, col: false, cross: false, brush: false, erase: false, undo: false, save: false, page: false, notes: false, pgoff: false }, seenVer: '', showPend: true, hidePend: [], remind: true, wizAsked: false, ui: { order: ['clue', 'vp', 'tools', 'nav'], scale: 1, cmh: 112, ctlLeft: false, sideRight: false, compact: false, dynCols: 0, dynColsHz: 0, cardOrder: [...CARD_FIELDS_DEF], cardAlign: 'center' }, themeStage: { mode: 'default', color: '#3b2718', img: '' }, themePage: { mode: 'default', color: '#ead5a9', img: '', lightText: false }, welcome: { name: 'enquêteur', sub: 'Sauras-tu trouver qui est le coupable ?' } };
 
 const S = { db: null, books: [], cur: null, doc: null, dyn: null, settings: null, tool: null, undo: [], redo: [], sel: null, optsOpen: false, lastCol: PALETTE[0], zen: false, clueCollapsed: false, pageStrip: false };
 const EQ_SCAN_QUEUE = [];
@@ -173,6 +175,8 @@ async function loadSettings() {
   const s = await dbGet('kv', 'settings');
   S.settings = Object.assign(structuredClone(DEF), s || {});
   S.settings.hide = Object.assign({}, DEF.hide, (s && s.hide) || {});
+  S.settings.themeStage = Object.assign({}, DEF.themeStage, (s && s.themeStage) || {});
+  S.settings.themePage = Object.assign({}, DEF.themePage, (s && s.themePage) || {});
   applyHide();
 }
 const saveSettings = () => {
@@ -192,9 +196,45 @@ const UI_KEYS = ['clue', 'vp', 'tools', 'nav'];
 function normUI() {
   const u = Object.assign({}, DEF.ui, S.settings.ui || {});
   if (!Array.isArray(u.order) || u.order.length !== 4 || UI_KEYS.some(k => !u.order.includes(k))) u.order = [...DEF.ui.order];
-  u.scale = clamp(+u.scale || 1, 0.8, 1.6); u.cmh = clamp(+u.cmh || 112, 70, 320); u.dynCols = clamp(parseInt(u.dynCols) || 0, 0, 6); S.settings.ui = u; return u;
+  const rawCo = Array.isArray(u.cardOrder) ? u.cardOrder.filter(k => CARD_FIELDS_DEF.includes(k)) : [];
+  const co = [...new Set(rawCo)];
+  for (const k of CARD_FIELDS_DEF) if (!co.includes(k)) co.push(k);
+  u.cardOrder = co;
+  u.cardAlign = ['left', 'right', 'justify'].includes(u.cardAlign) ? u.cardAlign : 'center';
+  u.scale = clamp(+u.scale || 1, 0.8, 1.6); u.cmh = clamp(+u.cmh || 112, 70, 320); u.dynCols = clamp(parseInt(u.dynCols) || 0, 0, 6); u.dynColsHz = clamp(parseInt(u.dynColsHz) || 0, 0, 6); S.settings.ui = u; return u;
+}
+function applyCustomThemes() {
+  const st = S.settings || DEF, root = document.documentElement.style;
+  const ts = Object.assign({}, DEF.themeStage, st.themeStage || {});
+  const tp = Object.assign({}, DEF.themePage, st.themePage || {});
+  st.themeStage = ts; st.themePage = tp;
+  if (ts.mode === 'image' && ts.img) {
+    root.setProperty('--dyn-wood-bg', `url("${ts.img.replace(/"/g, '\\"')}") center / cover no-repeat`);
+    root.setProperty('--dyn-wood-bd', 'rgba(255,255,255,.18)');
+  } else if (ts.mode === 'color' && ts.color) {
+    root.setProperty('--dyn-wood-bg', ts.color);
+    root.setProperty('--dyn-wood-bd', lum(ts.color) > 0.5 ? 'rgba(0,0,0,.25)' : 'rgba(255,255,255,.16)');
+  } else {
+    root.removeProperty('--dyn-wood-bg');
+    root.removeProperty('--dyn-wood-bd');
+  }
+  if (tp.mode === 'image' && tp.img) {
+    root.setProperty('--dyn-parch-bg', `url("${tp.img.replace(/"/g, '\\"')}") center / cover no-repeat`);
+    root.setProperty('--dyn-parch-bd', 'rgba(255,255,255,.22)');
+    root.setProperty('--dyn-parch-ink', tp.lightText ? '#f5efe6' : '#1c140b');
+  } else if (tp.mode === 'color' && tp.color) {
+    root.setProperty('--dyn-parch-bg', tp.color);
+    const dk = lum(tp.color) < 0.44;
+    root.setProperty('--dyn-parch-bd', dk ? 'rgba(255,255,255,.22)' : 'rgba(0,0,0,.22)');
+    root.setProperty('--dyn-parch-ink', dk ? '#f5efe6' : '#1c140b');
+  } else {
+    root.removeProperty('--dyn-parch-bg');
+    root.removeProperty('--dyn-parch-bd');
+    root.removeProperty('--dyn-parch-ink');
+  }
 }
 function applyUI() {
+  applyCustomThemes();
   const u = normUI(), root = document.documentElement.style; document.body.classList.toggle('compact', !!u.compact);
   root.setProperty('--ctxs', u.scale); root.setProperty('--cmh', u.cmh + 'px');
   const r = document.querySelector('#reader'); if (!r || !r.querySelector('#bar')) return;
@@ -609,21 +649,183 @@ function renderHome() {
       : !list.length ? h('div', { class: 'empty' }, 'Aucune enquête dans ce filtre. ', h('button', { class: 'btn sm', style: 'margin-left:6px', onclick: () => { S.settings.filter = 'all'; saveSettings(); renderHome(); } }, 'Tout afficher')) : null);
   const cbtn = h('button', { id: 'cloudbtn', onclick: openCloudSyncModal });
   applyCloudBtnUi(cbtn);
-  home.append(...[h('div', { class: 'top' },
-    h('div', { class: 'top-txt' }, h('h1', {}, S.firstRun ? `Bienvenue ${welcomeName()} 🔎` : `Bon retour ${welcomeName()} 🕵️`), (S.settings.welcome.sub || '').trim() ? h('p', { class: 'sub' }, S.settings.welcome.sub.trim()) : null),
-    cbtn),
+  const hdr = h('div', { class: 'home-hdr', id: 'homehdr' },
+    h('div', { class: 'top' },
+      h('div', { class: 'top-txt' }, h('h1', {}, S.firstRun ? `Bienvenue ${welcomeName()} 🔎` : `Bon retour ${welcomeName()} 🕵️`), (S.settings.welcome.sub || '').trim() ? h('p', { class: 'sub' }, S.settings.welcome.sub.trim()) : null),
+      cbtn),
     ...homeBanners(),
     S.books.length > 1 ? h('div', { class: 'sortbar' }, h('span', {}, 'Trier :'), chip('name', 'Nom'), chip('import', 'Import'), chip('state', 'État')) : null,
-    S.books.length > 0 ? h('div', { class: 'filterbar' }, fchip('all', 'Toutes'), fchip('new', 'À faire'), fchip('doing', 'En cours'), fchip('done', 'Terminées')) : null,
+    S.books.length > 0 ? h('div', { class: 'filterbar' }, fchip('all', 'Toutes'), fchip('new', 'À faire'), fchip('doing', 'En cours'), fchip('done', 'Terminées')) : null);
+
+  home.append(
+    hdr,
     grid,
     h('div', { class: 'bbar' },
       h('button', { class: 'nb on' }, ic('home'), h('span', {}, 'Accueil')),
       h('button', { class: 'nb', onclick: () => last ? openBook(last.id) : toast('Aucune enquête à reprendre') }, ic('play'), h('span', {}, last ? 'Reprendre : ' + last.title : 'Reprendre')),
-      h('button', { class: 'nb', onclick: openSettings }, ic('gear'), h('span', {}, 'Paramètres')))].filter(Boolean));
+      h('button', { class: 'nb', onclick: openSettings }, ic('gear'), h('span', {}, 'Paramètres'))));
+
+  let hdrH = 0, hdrOffset = 0, floating = false;
+  const applyHdr = (anim = false) => {
+    hdr.classList.toggle('is-anim', !!anim);
+    hdr.style.transform = `translateY(${-hdrOffset.toFixed(1)}px)`;
+    const hidden = hdrH > 0 && hdrOffset >= hdrH - 0.5;
+    hdr.classList.toggle('is-hidden', hidden);
+    hdr.classList.toggle('is-floating', floating && !hidden && hdrOffset < hdrH - 0.5 && grid.scrollTop > 14);
+  };
+  const syncHdrPad = () => {
+    if (!hdr.isConnected) return;
+    const hPx = hdr.offsetHeight || 0;
+    if (hPx > 0) {
+      hdrH = hPx;
+      grid.style.paddingTop = (hPx + 8) + 'px';
+      hdrOffset = clamp(hdrOffset, 0, hdrH);
+      applyHdr(false);
+    }
+  };
+  requestAnimationFrame(syncHdrPad);
+  if (typeof ResizeObserver === 'function') new ResizeObserver(syncHdrPad).observe(hdr);
+
+  let lastSt = 0, lastT = performance.now(), upBurst = 0, lastUpAt = 0;
+  let touchYPrev = null, touchTPrev = 0, touchVy = 0;
+  const revealFloating = () => {
+    hdrOffset = 0;
+    floating = true;
+    applyHdr(true);
+  };
+  grid.addEventListener('touchstart', e => {
+    if (e.touches && e.touches[0]) { touchYPrev = e.touches[0].clientY; touchTPrev = performance.now(); touchVy = 0; }
+  }, { passive: true });
+  grid.addEventListener('touchmove', e => {
+    if (!e.touches || !e.touches[0] || touchYPrev == null) return;
+    const y = e.touches[0].clientY, now = performance.now(), dt = Math.max(8, now - touchTPrev);
+    const instVy = (y - touchYPrev) / dt;
+    touchVy = instVy * 0.7 + touchVy * 0.3;
+    touchYPrev = y; touchTPrev = now;
+    if (hdrOffset >= hdrH - 1 && grid.scrollTop > hdrH && touchVy > 0.72) {
+      revealFloating();
+    }
+  }, { passive: true });
+  grid.addEventListener('touchend', () => { touchYPrev = null; touchVy = 0; }, { passive: true });
+  grid.addEventListener('scroll', () => {
+    const st = Math.max(0, grid.scrollTop), now = performance.now(), dt = Math.max(8, now - lastT);
+    const dy = st - lastSt;
+    if (hdrH <= 0) hdrH = hdr.offsetHeight || 0;
+    if (st <= 1 || grid.scrollHeight <= grid.clientHeight + 24) {
+      hdrOffset = 0;
+      floating = false;
+      upBurst = 0;
+      applyHdr(false);
+    } else if (dy > 0) {
+      // Scrolling down (content moving up): header moves up 1:1 with the investigation tiles
+      upBurst = 0;
+      hdrOffset = clamp(hdrOffset + dy, 0, hdrH);
+      if (hdrOffset >= hdrH - 0.5) floating = false;
+      applyHdr(false);
+    } else if (dy < 0) {
+      // Scrolling back up (content moving down)
+      if (st <= hdrH) {
+        // Near the top of the list: stay strictly locked to the top investigations
+        upBurst = 0;
+        if (hdrOffset > st || floating) {
+          hdrOffset = Math.min(hdrOffset, st);
+        }
+        floating = false;
+        applyHdr(false);
+      } else if (floating || (hdrOffset > 0 && hdrOffset < hdrH - 0.5)) {
+        // Partially visible or already floating: glide back smoothly in sync with the scroll
+        hdrOffset = clamp(hdrOffset + dy, 0, hdrH);
+        if (hdrOffset <= 0.5) floating = true;
+        applyHdr(false);
+      } else {
+        // Fully hidden deep in the list: reveal smoothly only on a sharp downward flick
+        upBurst = (now - lastUpAt < 180) ? (upBurst + (-dy)) : (-dy);
+        lastUpAt = now;
+        const speed = (-dy) / dt;
+        if (speed > 0.72 || -dy >= 26 || upBurst >= 50 || touchVy > 0.68) {
+          revealFloating();
+        }
+      }
+    }
+    lastSt = st; lastT = now;
+  }, { passive: true });
+}
+async function cropCoverFile(file) {
+  const raw = await readAsDataUrl(file);
+  const im = await loadImgEl(raw);
+  if (!im || !im.width || !im.height) return raw;
+  const W = 420, H = 560;
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const ctx = c.getContext('2d');
+  const scale = Math.max(W / im.width, H / im.height);
+  const dw = im.width * scale, dh = im.height * scale;
+  ctx.drawImage(im, (W - dw) / 2, (H - dh) / 2, dw, dh);
+  return c.toDataURL('image/jpeg', 0.85);
+}
+async function openChangeCoverModal(b) {
+  const prevBox = h('div', { style: 'display:flex;justify-content:center;margin:4px 0 12px' });
+  const drawPrev = () => {
+    prevBox.innerHTML = '';
+    if (b.cover) prevBox.append(h('img', { src: b.cover, alt: b.title, style: 'width:150px;aspect-ratio:3/4;object-fit:cover;border-radius:12px;border:2px solid var(--line);box-shadow:0 4px 16px rgba(0,0,0,.45)' }));
+    else prevBox.append(h('div', { style: 'width:150px;aspect-ratio:3/4;border-radius:12px;border:2px dashed var(--line);display:flex;align-items:center;justify-content:center;color:var(--mut);font-size:13px' }, 'Aucune miniature'));
+  };
+  drawPrev();
+  const saveCover = async dataUrl => {
+    b.cover = dataUrl || '';
+    b.updatedAt = b.updatedMs = Date.now();
+    await dbPut('books', JSON.parse(JSON.stringify(b)));
+    window.FB_SYNC && window.FB_SYNC.pushBookDebounced(b);
+    drawPrev();
+    renderHome();
+    toast('Miniature mise à jour ✓');
+  };
+  const body = h('div', {},
+    prevBox,
+    h('div', { class: 'aid-btns', style: 'flex-direction:column' },
+      h('button', {
+        class: 'btn pri',
+        onclick: () => {
+          const inp = h('input', {
+            type: 'file', accept: 'image/*', style: 'display:none',
+            onchange: async () => {
+              const f = inp.files && inp.files[0]; inp.remove();
+              if (!f) return;
+              try {
+                toast('Préparation de la miniature…', 2000);
+                await saveCover(await cropCoverFile(f));
+              } catch (e) { console.error(e); toast('Impossible de charger cette image'); }
+            }
+          });
+          document.body.append(inp); inp.click();
+        }
+      }, ic('img', 16), ' Choisir une image sur cet appareil'),
+      b.kind === 'dynamic'
+        ? h('button', {
+          class: 'btn',
+          onclick: async () => {
+            const stored = await dbGet('files', b.id);
+            const dyn = typeof stored === 'string' ? JSON.parse(stored) : stored;
+            if (!dyn) return toast('Données introuvables');
+            await saveCover(await makeDynCover(b.title, dyn));
+          }
+        }, 'Remettre la miniature automatique')
+        : h('button', {
+          class: 'btn',
+          onclick: async () => {
+            const stored = await dbGet('files', b.id);
+            if (!stored) return toast('PDF introuvable sur cet appareil');
+            const doc = await pdfjsLib.getDocument({ data: await stored.arrayBuffer() }).promise;
+            const cov = (await renderThumb(doc, 1, 420)).toDataURL('image/jpeg', 0.8);
+            try { doc.destroy(); } catch (_) { }
+            await saveCover(cov);
+          }
+        }, 'Utiliser la page 1 du PDF')));
+  openModal('Changer la miniature', body, [{ label: 'Fermer', cls: 'pri', value: 1 }]);
 }
 function bookMenu(b) {
-  const m = openModal(b.title, h('div', {}), [
+  openModal(b.title, h('div', {}), [
     { label: 'Renommer', fn: async () => { const i = h('input', { type: 'text', value: b.title }); const r = await openModal('Renommer', i, [{ label: 'Annuler', value: false }, { label: 'OK', value: true, cls: 'pri' }]).promise; if (r && i.value.trim()) { b.title = i.value.trim(); b.updatedAt = b.updatedMs = Date.now(); await dbPut('books', JSON.parse(JSON.stringify(b))); window.FB_SYNC && window.FB_SYNC.pushBookDebounced(b); renderHome(); } } },
+    { label: 'Changer la miniature', fn: () => { setTimeout(() => openChangeCoverModal(b), 40); } },
     { label: 'Recommencer', fn: async () => { if (await confirmBox('Recommencer ?', 'Surlignages, croix et avancement de cette enquête seront effacés (les indices détectés sont conservés).', 'Recommencer', 'bad')) { resetBook(b); b.updatedAt = b.updatedMs = Date.now(); await dbPut('books', JSON.parse(JSON.stringify(b))); window.FB_SYNC && window.FB_SYNC.pushBookDebounced(b); renderHome(); } } },
     { label: 'Supprimer', cls: 'bad', fn: async () => {
       const signedIn = window.FB_SYNC && cloudState().signedIn;
@@ -3530,6 +3732,1390 @@ function addAnn(a) {
 function removeAnn(id) { const before = snap(); const a = S.cur.ann.find(x => x.id === id); S.cur.ann = S.cur.ann.filter(x => x.id !== id); pushUndo(before); if (S.sel === id) S.sel = null; if (a) V.drawPage(a.page); updateToolUI(); updateSuspectBadge(); updatePageStrip(); changed(); }
 
 /* tiroir */
+function applyFieldStrip(val, strip) {
+  let out = String(val == null ? '' : val).trim();
+  if (!out || !strip) return out;
+  const terms = String(strip).split('|').map(t => t.trim()).filter(Boolean);
+  for (const term of terms) {
+    const esc = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    out = out.replace(new RegExp(esc, 'gi'), ' ');
+  }
+  out = out.replace(/\s+/g, ' ').trim();
+  out = out.replace(/^[\s·\-–:,;|/]+|[\s·\-–:,;|/]+$/g, '').trim();
+  return out;
+}
+function getDynRawFieldVal(s, key, splitsById = null, seen = null) {
+  if (!s || !key) return '';
+  if (key.startsWith('split:') && splitsById) {
+    const partsMeta = key.split(':');
+    const spId = partsMeta[1];
+    const pIdx = parseInt(partsMeta[2], 10);
+    if (!spId || isNaN(pIdx)) return '';
+    const guard = seen || new Set();
+    if (guard.has(spId)) return '';
+    const sp = splitsById.get(spId);
+    if (!sp || !sp.source || !sp.sep) return '';
+    guard.add(spId);
+    const parentVal = getDynRawFieldVal(s, sp.source, splitsById, guard);
+    guard.delete(spId);
+    if (!parentVal) return '';
+    const ps = splitStringValue(parentVal, sp.sep, sp.maxParts || 0);
+    return ps[pIdx] != null ? ps[pIdx] : '';
+  }
+  if (key === 'nom') return s.nom != null ? String(s.nom).trim() : '';
+  if (key === 'atelier') return s.atelier != null ? String(s.atelier).trim() : '';
+  if (key === 'poste') return s.poste != null ? String(s.poste).trim() : '';
+  if (key === 'anciennete') return s.anciennete != null ? (typeof s.anciennete === 'number' ? `${s.anciennete} ans` : String(s.anciennete).trim()) : '';
+  if (key === 'code') return s.code != null ? String(s.code).trim() : '';
+  if (key.startsWith('extra:')) {
+    const rk = key.slice(6);
+    const v = s[rk];
+    return (v != null && !Array.isArray(v)) ? String(v).trim() : '';
+  }
+  return '';
+}
+function splitStringValue(val, sep, maxParts = 0) {
+  const str = String(val || '').trim();
+  if (!str || sep === '') return str ? [str] : [];
+  let parts;
+  if (sep === ' ') {
+    parts = str.split(/\s+/).filter(Boolean);
+    if (maxParts > 1 && parts.length > maxParts) {
+      parts = [...parts.slice(0, maxParts - 1), parts.slice(maxParts - 1).join(' ')];
+    }
+  } else {
+    parts = str.split(sep).map(x => x.trim()).filter(Boolean);
+    if (maxParts > 1 && parts.length > maxParts) {
+      const joiner = sep.trim() ? ` ${sep.trim()} ` : ' ';
+      parts = [...parts.slice(0, maxParts - 1), parts.slice(maxParts - 1).join(joiner)];
+    }
+  }
+  return parts;
+}
+function suggestSplitSep(samples) {
+  const cands = ['·', '|', '/', ' - ', '-', ',', ';', ':', ' '];
+  let best = ' ', bestScore = 0;
+  const list = (samples || []).filter(Boolean).slice(0, 40);
+  if (!list.length) return ' ';
+  for (const sep of cands) {
+    let ok = 0;
+    for (const v of list) {
+      if (splitStringValue(v, sep, 0).length >= 2) ok++;
+    }
+    const score = ok / list.length;
+    if (score > bestScore && score >= 0.35) {
+      bestScore = score;
+      best = sep;
+      if (sep !== ' ' && score >= 0.75) return sep;
+    }
+  }
+  return best;
+}
+function guessPartLabel(sourceKey, partVal, idx, total) {
+  if (sourceKey === 'nom' && total === 2) return idx === 0 ? 'Prénom' : 'Nom';
+  const v = String(partVal || '').trim();
+  if (/^\d{1,2}\s*[h:]\s*\d{2}$/i.test(v)) return 'Heure';
+  if (/^n°\s*\d+/i.test(v)) return 'Numéro';
+  if (/vestiaire|casier|num[eé]ro|n°/i.test(v)) return 'Vestiaire';
+  if (/salle|pi[eè]ce|chambre|salon|bureau|atelier/i.test(v)) return 'Lieu';
+  return `Partie ${idx + 1}`;
+}
+function defaultStyleForKey(key) {
+  if (key === 'nom') return 'title';
+  if (key === 'atelier') return 'band';
+  if (key === 'code') return 'code';
+  return 'normal';
+}
+const cardAlignClass = a => a === 'left' ? ' dcard-left' : a === 'right' ? ' dcard-right' : a === 'justify' ? ' dcard-justify' : '';
+const ALIGN_ICONS = {
+  l: '<svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M2.5 4.5h13M2.5 8h8.5M2.5 11.5h11.5M2.5 15h6.5"/></svg>',
+  c: '<svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M2.5 4.5h13M5 8h8M3.5 11.5h11M6 15h6"/></svg>',
+  r: '<svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M2.5 4.5h13M7 8h8.5M4 11.5h11.5M9 15h6.5"/></svg>',
+  j: '<svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M2.5 4.5h13M2.5 8h13M2.5 11.5h13M2.5 15h13"/></svg>'
+};
+function getSplitsById(book) {
+  const arr = (book && book.cardLayout && Array.isArray(book.cardLayout.splits)) ? book.cardLayout.splits : [];
+  const map = new Map();
+  for (const sp of arr) {
+    if (sp && sp.id && sp.source && sp.sep) map.set(sp.id, sp);
+  }
+  return map;
+}
+function getCardFieldValue(s, item, sid) {
+  if (!s || !item) return '';
+  let raw = '';
+  if (item.sourceKey && item.partIdx != null) {
+    const splitsById = item._splitsById || getSplitsById(S.cur);
+    const parentVal = getDynRawFieldVal(s, item.sourceKey, splitsById);
+    const parts = splitStringValue(parentVal, item.sep || ' ', item.maxParts || 0);
+    raw = parts[item.partIdx] != null ? parts[item.partIdx] : '';
+  } else if (item.key === 'nom') {
+    raw = s.nom || `Suspect ${sid || ''}`.trim();
+  } else {
+    raw = getDynRawFieldVal(s, item.key, item._splitsById || null);
+  }
+  return item.strip ? applyFieldStrip(raw, item.strip) : raw;
+}
+const _dynBaseFieldsCache = new WeakMap();
+const _dynCardFieldsCache = new WeakMap();
+function dynBaseFieldsInfo(dyn) {
+  if (!dyn || typeof dyn !== 'object') return [];
+  const sups = Array.isArray(dyn.suspects) ? dyn.suspects : [];
+  const hasImgsMeta = !!(dyn.meta && dyn.meta.avec_images);
+  const cached = _dynBaseFieldsCache.get(dyn);
+  if (cached && cached.len === sups.length && cached.hasImgs === hasImgsMeta) return cached.fields;
+  const skip = new Set(['id', 'page_num', 'ordre_page', 'nouvelle_ligne', 'nom', 'atelier', 'poste', 'anciennete', 'code', 'img', 'badges', 'badgeGroups']);
+  let hasImg = hasImgsMeta, hasAtelier = false, hasPoste = false, hasAnc = false, hasCode = false, hasBadges = false;
+  let sampNom = '', sampAtelier = '', sampPoste = '', sampAnc = '', sampCode = '';
+  const extraKeys = [];
+  const extraSet = new Set();
+  const extraSamples = new Map();
+  const scanLimit = Math.min(sups.length, 400);
+  for (let i = 0; i < sups.length; i++) {
+    const s = sups[i];
+    if (!s) continue;
+    if (!hasImg && s.img) hasImg = true;
+    if (!sampNom && s.nom != null && String(s.nom).trim() !== '') sampNom = String(s.nom).trim();
+    if (s.atelier) { hasAtelier = true; if (!sampAtelier) sampAtelier = String(s.atelier).trim(); }
+    if (s.poste) { hasPoste = true; if (!sampPoste) sampPoste = String(s.poste).trim(); }
+    if (s.anciennete != null) { hasAnc = true; if (!sampAnc) sampAnc = typeof s.anciennete === 'number' ? `${s.anciennete} ans` : String(s.anciennete).trim(); }
+    if (s.code) { hasCode = true; if (!sampCode) sampCode = String(s.code).trim(); }
+    if (!hasBadges && ((s.badges && s.badges.length) || (s.badgeGroups && s.badgeGroups.length))) hasBadges = true;
+    if (i < scanLimit) {
+      for (const k in s) {
+        if (skip.has(k) || !Object.prototype.hasOwnProperty.call(s, k)) continue;
+        const v = s[k];
+        if (v == null || v === '' || Array.isArray(v)) continue;
+        if (!extraSet.has(k)) { extraSet.add(k); extraKeys.push(k); }
+        if (!extraSamples.has(k)) {
+          const sv = String(v).trim();
+          if (sv) extraSamples.set(k, sv);
+        }
+      }
+    }
+    if (i >= scanLimit && hasImg && hasAtelier && hasPoste && hasAnc && hasCode && hasBadges && sampNom && sampAtelier && sampPoste && sampAnc && sampCode) break;
+  }
+  const out = [];
+  if (hasImg) out.push({ key: 'media', defaultLabel: 'Photo / Portrait', defaultShowLabel: false, defaultStyle: 'media', sample: 'Image du suspect' });
+  out.push({ key: 'nom', defaultLabel: 'Prénom', defaultShowLabel: false, defaultStyle: 'title', sample: sampNom || 'Camille' });
+  if (hasAtelier) out.push({ key: 'atelier', defaultLabel: 'Atelier / Groupe', defaultShowLabel: false, defaultStyle: 'band', sample: sampAtelier });
+  if (hasPoste) out.push({ key: 'poste', defaultLabel: 'Poste', defaultShowLabel: false, defaultStyle: 'normal', sample: sampPoste });
+  if (hasAnc) out.push({ key: 'anciennete', defaultLabel: 'Ancienneté', defaultShowLabel: true, defaultStyle: 'normal', sample: sampAnc });
+  if (hasCode) out.push({ key: 'code', defaultLabel: 'Code', defaultShowLabel: true, defaultStyle: 'code', sample: sampCode });
+  for (const k of extraKeys) {
+    const clean = k.replace(/_/g, ' ').trim();
+    const defLbl = clean ? clean.charAt(0).toUpperCase() + clean.slice(1) : k;
+    out.push({ key: 'extra:' + k, rawKey: k, defaultLabel: defLbl, defaultShowLabel: false, defaultStyle: 'normal', sample: extraSamples.get(k) || '' });
+  }
+  if (hasBadges) out.push({ key: 'badges', defaultLabel: 'Badges / Icônes', defaultShowLabel: false, defaultStyle: 'badges', sample: 'Icônes ou accès' });
+  _dynBaseFieldsCache.set(dyn, { len: sups.length, hasImgs: hasImgsMeta, fields: out });
+  return out;
+}
+function dynCardFieldsInfo(dyn, book) {
+  const base = dynBaseFieldsInfo(dyn);
+  const splits = (book && book.cardLayout && Array.isArray(book.cardLayout.splits)) ? book.cardLayout.splits : [];
+  if (!splits.length) return base;
+  const sig = base.length + '|' + splits.map(sp => `${sp.id || ''}:${sp.source || ''}:${sp.sep || ''}:${sp.maxParts || 0}:${Array.isArray(sp.labels) ? sp.labels.join('\x1f') : ''}`).join('\x1e');
+  const cached = (dyn && typeof dyn === 'object') ? _dynCardFieldsCache.get(dyn) : null;
+  if (cached && cached.sig === sig) return cached.fields;
+  const splitBySource = new Map();
+  const splitsById = new Map();
+  for (const sp of splits) {
+    if (sp && sp.id && sp.source && sp.sep) {
+      splitBySource.set(sp.source, sp);
+      splitsById.set(sp.id, sp);
+    }
+  }
+  const sups = (dyn && Array.isArray(dyn.suspects)) ? dyn.suspects : [];
+  const lim = Math.min(sups.length, 60);
+  const expand = (list, depth) => {
+    if (depth > 5) return list;
+    let changed = false;
+    const next = [];
+    for (const f of list) {
+      const sp = splitBySource.get(f.key);
+      if (!sp) { next.push(f); continue; }
+      changed = true;
+      let maxFound = 0;
+      const samples = [];
+      for (let j = 0; j < lim; j++) {
+        const rv = getDynRawFieldVal(sups[j], f.key, splitsById);
+        if (!rv) continue;
+        const ps = splitStringValue(rv, sp.sep, sp.maxParts || 0);
+        if (ps.length > maxFound) maxFound = ps.length;
+        for (let i = 0; i < ps.length; i++) { if (!samples[i] && ps[i]) samples[i] = ps[i]; }
+      }
+      const count = Math.max(2, sp.maxParts || 0, maxFound, (Array.isArray(sp.labels) ? sp.labels.length : 0));
+      for (let i = 0; i < count; i++) {
+        const defLbl = (Array.isArray(sp.labels) && sp.labels[i] && sp.labels[i].trim())
+          ? sp.labels[i].trim()
+          : guessPartLabel(f.key, samples[i] || '', i, count);
+        next.push({
+          key: `split:${sp.id}:${i}`,
+          splitId: sp.id,
+          sourceKey: f.key,
+          sep: sp.sep,
+          maxParts: sp.maxParts || 0,
+          partIdx: i,
+          defaultLabel: defLbl,
+          defaultShowLabel: false,
+          defaultStyle: f.defaultStyle || defaultStyleForKey(f.key),
+          sample: samples[i] || '',
+          _splitsById: splitsById
+        });
+      }
+    }
+    return changed ? expand(next, depth + 1) : next;
+  };
+  const out = expand(base, 0);
+  if (dyn && typeof dyn === 'object') _dynCardFieldsCache.set(dyn, { sig, fields: out });
+  return out;
+}
+function autoFreePositions(items) {
+  const vis = items.filter(it => it.show !== false);
+  const hasMedia = vis.some(it => it.key === 'media');
+  const hasBadges = vis.some(it => it.key === 'badges');
+  const texts = vis.filter(it => it.key !== 'media' && it.key !== 'badges');
+  let curY = hasMedia ? 55 : 18;
+  const textEnd = hasBadges ? 84 : 93;
+  const step = texts.length > 1 ? Math.min(10.5, (textEnd - curY) / Math.max(1, texts.length - 1)) : 0;
+  const posMap = new Map();
+  if (hasMedia) {
+    posMap.set('media', { x: 50, y: 29, ax: 'c', fw: 44, size: 1 });
+  }
+  texts.forEach((it, idx) => {
+    const y = texts.length === 1 ? (hasMedia ? 64 : 46) : (curY + idx * step);
+    posMap.set(it.key, { x: 50, y: +clamp(y, 8, 92).toFixed(1), ax: 'c', size: it.style === 'title' ? 1.05 : 1 });
+  });
+  if (hasBadges) {
+    posMap.set('badges', { x: 50, y: 92, ax: 'c', size: 1 });
+  }
+  return items.map(it => {
+    const p = posMap.get(it.key);
+    if (!p) return { ...it, x: 50, y: 50, ax: 'c', size: it.size || 1, fw: it.fw || 44 };
+    return { ...it, ...p, fw: p.fw || it.fw || 44 };
+  });
+}
+function getDynCardLayout(book, dynData) {
+  const ui = normUI();
+  const fields = dynCardFieldsInfo(dynData, book);
+  const byKey = new Map(fields.map(f => [f.key, f]));
+  const saved = (book && book.cardLayout && typeof book.cardLayout === 'object') ? book.cardLayout : null;
+  const mode = saved && saved.mode === 'free' ? 'free' : 'classic';
+  const align = saved && ['left', 'center', 'right', 'justify'].includes(saved.align) ? saved.align : ui.cardAlign;
+  const ratio = saved && +saved.ratio > 0.4 && +saved.ratio < 2.2 ? +saved.ratio : 0.82;
+  const splits = saved && Array.isArray(saved.splits) ? saved.splits.map(sp => ({ ...sp, labels: Array.isArray(sp.labels) ? [...sp.labels] : [] })) : [];
+  const items = [];
+  const used = new Set();
+  if (saved && Array.isArray(saved.items)) {
+    for (const it of saved.items) {
+      if (!it || !it.key || used.has(it.key)) continue;
+      const meta = byKey.get(it.key);
+      if (!meta) continue;
+      used.add(it.key);
+      items.push({
+        ...meta,
+        show: it.show !== false,
+        label: String(it.label != null && it.label.trim() ? it.label : meta.defaultLabel).trim(),
+        showLabel: typeof it.showLabel === 'boolean' ? it.showLabel : meta.defaultShowLabel,
+        strip: typeof it.strip === 'string' ? it.strip.trim() : '',
+        style: ['title', 'normal', 'band', 'code', 'media', 'badges'].includes(it.style) ? it.style : meta.defaultStyle,
+        x: typeof it.x === 'number' && !isNaN(it.x) ? clamp(it.x, 2, 98) : null,
+        y: typeof it.y === 'number' && !isNaN(it.y) ? clamp(it.y, 3, 97) : null,
+        ax: it.ax === 'l' || it.ax === 'r' ? it.ax : 'c',
+        ta: ['l', 'c', 'r', 'j'].includes(it.ta) ? it.ta : '',
+        wrap: !!it.wrap,
+        rowId: typeof it.rowId === 'string' ? it.rowId : '',
+        rowGap: typeof it.rowGap === 'number' && !isNaN(it.rowGap) ? clamp(it.rowGap, 0, 2.5) : 0.35,
+        rowOrd: typeof it.rowOrd === 'number' && !isNaN(it.rowOrd) ? it.rowOrd : 0,
+        size: typeof it.size === 'number' && it.size > 0 ? clamp(it.size, 0.5, 2.2) : 1,
+        fw: typeof it.fw === 'number' && it.fw > 0 ? clamp(it.fw, 18, 86) : 44
+      });
+    }
+  } else {
+    for (const ok of ui.cardOrder) {
+      if (ok === 'extras') {
+        for (const f of fields) {
+          if ((f.key.startsWith('extra:') || f.key.startsWith('split:')) && !used.has(f.key)) {
+            used.add(f.key);
+            items.push({ ...f, show: true, label: f.defaultLabel, showLabel: f.defaultShowLabel, strip: '', style: f.defaultStyle, x: null, y: null, ax: 'c', ta: '', wrap: false, rowId: '', rowGap: 0.35, rowOrd: 0, size: 1, fw: 44 });
+          }
+        }
+      } else {
+        const meta = byKey.get(ok);
+        if (meta && !used.has(meta.key)) {
+          used.add(meta.key);
+          items.push({ ...meta, show: true, label: meta.defaultLabel, showLabel: meta.defaultShowLabel, strip: '', style: meta.defaultStyle, x: null, y: null, ax: 'c', ta: '', wrap: false, rowId: '', rowGap: 0.35, rowOrd: 0, size: 1, fw: 44 });
+        }
+      }
+    }
+  }
+  for (const f of fields) {
+    if (!used.has(f.key)) {
+      used.add(f.key);
+      items.push({ ...f, show: true, label: f.defaultLabel, showLabel: f.defaultShowLabel, strip: '', style: f.defaultStyle, x: null, y: null, ax: 'c', ta: '', wrap: false, rowId: '', rowGap: 0.35, rowOrd: 0, size: 1, fw: 44 });
+    }
+  }
+  let finalItems = items;
+  if (mode === 'free' && items.some(it => it.x == null || it.y == null)) {
+    const auto = autoFreePositions(items);
+    finalItems = items.map((it, idx) => (it.x == null || it.y == null) ? auto[idx] : it);
+  }
+  if (mode === 'free' && splits.length) {
+    for (const sp of splits) {
+      if (sp.source !== 'nom' || sp.noAutoRow) continue;
+      const parts = finalItems.filter(it => it.show && it.splitId === sp.id);
+      if (parts.length < 2 || parts.some(it => it.rowId)) continue;
+      const ys = parts.map(it => it.y != null ? it.y : 50);
+      if (Math.max(...ys) - Math.min(...ys) > 8) continue;
+      parts.sort((a, b) => (a.partIdx || 0) - (b.partIdx || 0));
+      const avgY = +(ys.reduce((s, v) => s + v, 0) / ys.length).toFixed(1);
+      const rid = 'r_auto_' + sp.id;
+      parts.forEach((it, idx) => {
+        it.rowId = rid;
+        it.rowGap = 0.28;
+        it.rowOrd = idx;
+        it.x = 50;
+        it.y = avgY;
+        it.ax = 'c';
+        it.ta = 'c';
+      });
+    }
+  }
+  return { mode, align, ratio, splits, items: finalItems };
+}
+function buildFreeRenderGroups(items) {
+  const out = [];
+  const rowMap = new Map();
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    if (!it.show) continue;
+    if (it.rowId) {
+      let g = rowMap.get(it.rowId);
+      if (!g) {
+        g = { rowId: it.rowId, items: [] };
+        rowMap.set(it.rowId, g);
+        out.push(g);
+      }
+      g.items.push(it);
+    } else {
+      out.push({ rowId: '', items: [it] });
+    }
+  }
+  for (const g of out) {
+    if (g.items.length > 1) {
+      g.items.sort((a, b) => (a.rowOrd || 0) - (b.rowOrd || 0));
+    }
+  }
+  return out;
+}
+function dynCardLayoutSig(book, dynData, cachedLayout = null) {
+  const lay = cachedLayout || getDynCardLayout(book, dynData);
+  const spSig = lay.splits.map(sp => `${sp.id}:${sp.source}:${sp.sep}:${sp.maxParts || 0}`).join(';');
+  const itSig = lay.items.map(it => `${it.key}:${it.show ? 1 : 0}:${it.showLabel ? 1 : 0}:${it.strip || ''}:${it.style}:${it.label}:${it.x != null ? Math.round(it.x) : ''}:${it.y != null ? Math.round(it.y) : ''}:${it.ax}:${it.ta || ''}:${it.wrap ? 1 : 0}:${it.rowId || ''}:${it.rowId ? (it.rowGap != null ? it.rowGap.toFixed(2) : '0.35') + ':' + (it.rowOrd || 0) : ''}:${(it.size || 1).toFixed(2)}:${Math.round(it.fw || 44)}`).join(',');
+  return `${lay.mode}|${lay.align}|${lay.ratio.toFixed(2)}|${spSig}|${itSig}`;
+}
+function openSplitFieldModal(b, dyn, sourceItem, onDone, opts = {}) {
+  const sups = (dyn && Array.isArray(dyn.suspects)) ? dyn.suspects : [];
+  const splitsById = getSplitsById(b);
+  const sourceKey = sourceItem.key;
+  const rawSamples = [];
+  for (const s of sups) {
+    const v = getDynRawFieldVal(s, sourceKey, splitsById);
+    if (v) rawSamples.push(v);
+    if (rawSamples.length >= 40) break;
+  }
+  const existingSplit = (b.cardLayout && Array.isArray(b.cardLayout.splits))
+    ? b.cardLayout.splits.find(sp => sp.source === sourceKey)
+    : null;
+  let sep = existingSplit ? existingSplit.sep : suggestSplitSep(rawSamples);
+  let maxParts = existingSplit ? (existingSplit.maxParts || 2) : (sep === ' ' && sourceKey === 'nom' ? 2 : 0);
+  let labels = existingSplit && Array.isArray(existingSplit.labels) ? [...existingSplit.labels] : [];
+  let shows = [];
+  const primarySample = rawSamples[0] || sourceItem.sample || '';
+
+  const sepChipsBox = h('div', { class: 'sp-seps' });
+  const customInp = h('input', {
+    type: 'text',
+    class: 'card-lay-inp',
+    placeholder: 'Séparateur personnalisé…',
+    value: sep === ' ' ? '' : sep,
+    oninput: e => {
+      sep = e.target.value || ' ';
+      refresh();
+    }
+  });
+  const maxBox = h('div', { class: 'ce-seg' });
+  const prevBox = h('div', { class: 'sp-prev' });
+  const SEP_PRESETS = [[' ', 'Espace'], ['·', '·'], ['|', '|'], ['/', '/'], [' - ', ' - '], ['-', '-'], [',', ','], [':', ':'], [';', ';']];
+
+  const getCurrentParts = () => {
+    let maxFound = 0;
+    const sampleParts = [];
+    for (const rv of rawSamples) {
+      const ps = splitStringValue(rv, sep, maxParts);
+      if (ps.length > maxFound) maxFound = ps.length;
+      ps.forEach((pv, i) => { if (!sampleParts[i] && pv) sampleParts[i] = pv; });
+    }
+    const count = Math.max(2, maxParts || 0, maxFound);
+    return { count, sampleParts };
+  };
+  const refresh = () => {
+    sepChipsBox.innerHTML = '';
+    SEP_PRESETS.forEach(([val, lbl]) => {
+      sepChipsBox.append(h('button', {
+        type: 'button',
+        class: sep === val ? 'on' : '',
+        onclick: () => {
+          sep = val;
+          customInp.value = val === ' ' ? '' : val;
+          if (val === ' ' && sourceKey === 'nom' && !maxParts) maxParts = 2;
+          refresh();
+        }
+      }, lbl));
+    });
+    maxBox.innerHTML = '';
+    [[0, 'Auto'], [2, '2 parties'], [3, '3 parties'], [4, '4 parties']].forEach(([n, lbl]) => {
+      maxBox.append(h('button', {
+        type: 'button',
+        class: (maxParts || 0) === n ? 'on' : '',
+        onclick: () => { maxParts = n; refresh(); }
+      }, lbl));
+    });
+    prevBox.innerHTML = '';
+    const { count, sampleParts } = getCurrentParts();
+    const firstParts = splitStringValue(primarySample, sep, maxParts);
+    if (firstParts.length < 2) {
+      prevBox.append(h('div', { style: 'font-size:12.5px;color:#ffb3b6' }, 'Ce séparateur ne découpe pas l’exemple. Choisissez-en un autre ci-dessus.'));
+      return;
+    }
+    for (let i = 0; i < count; i++) {
+      const pv = firstParts[i] || sampleParts[i] || '';
+      const defLbl = labels[i] && labels[i].trim() ? labels[i] : guessPartLabel(sourceKey, pv, i, count);
+      labels[i] = defLbl;
+      if (shows[i] === undefined) shows[i] = true;
+      const chk = h('input', {
+        type: 'checkbox',
+        checked: shows[i] !== false,
+        title: 'Afficher sur la carte',
+        style: 'width:18px;height:18px;flex:none;accent-color:var(--accent);margin:0',
+        onchange: e => { shows[i] = e.target.checked; partRow.classList.toggle('is-off', !shows[i]); }
+      });
+      const inp = h('input', {
+        type: 'text',
+        class: 'card-lay-inp',
+        value: defLbl,
+        placeholder: `Nom de la partie ${i + 1}`,
+        oninput: e => { labels[i] = e.target.value; }
+      });
+      const partRow = h('div', { class: 'sp-part' + (shows[i] === false ? ' is-off' : '') },
+        chk,
+        h('span', { class: 'sp-val', title: pv }, pv || '—'),
+        inp);
+      prevBox.append(partRow);
+    }
+  };
+  refresh();
+  let keepSameLine = sourceKey === 'nom';
+  const sameLineChk = h('input', {
+    type: 'checkbox',
+    checked: keepSameLine,
+    style: 'width:18px;height:18px;accent-color:var(--accent);margin:0;flex:none',
+    onchange: e => { keepSameLine = e.target.checked; }
+  });
+  const body = h('div', {},
+    h('div', { class: 'hint' }, 'Séparez cette information en plusieurs éléments distincts sur toutes les cartes. Décochez un morceau (ex. « Vestiaire ») si vous ne voulez pas l’afficher.'),
+    h('div', { class: 'sp-raw' }, primarySample || '—'),
+    h('div', { class: 'sec', style: 'margin-bottom:10px' },
+      h('h3', {}, 'Séparateur'),
+      sepChipsBox,
+      customInp),
+    h('div', { class: 'sec', style: 'margin-bottom:10px' },
+      h('h3', {}, 'Nombre de parties'),
+      maxBox),
+    h('div', { class: 'sec', style: 'margin-bottom:10px' },
+      h('h3', {}, 'Aperçu, affichage & appellations'),
+      prevBox),
+    h('label', { class: 'line', style: 'gap:8px;padding:6px 4px;cursor:pointer;font-size:13px;color:var(--ink)' },
+      sameLineChk,
+      h('span', {}, 'Garder les parties collées sur la même ligne (ex. Prénom + Nom)')));
+  openModal('Séparer une information', body, [
+    { label: 'Annuler', value: 0 },
+    { label: 'Appliquer à toutes les cartes', cls: 'pri', value: 1, fn: () => {
+      const check = splitStringValue(primarySample, sep, maxParts);
+      if (check.length < 2) { toast('Séparateur invalide pour ce champ'); return false; }
+      const { count, sampleParts } = getCurrentParts();
+      const lay = getDynCardLayout(b, dyn);
+      const oldIdx = lay.items.findIndex(it => it.key === sourceKey);
+      const oldItem = oldIdx >= 0 ? lay.items[oldIdx] : null;
+      const cleanLabels = [];
+      for (let i = 0; i < count; i++) {
+        cleanLabels.push((labels[i] && labels[i].trim()) || guessPartLabel(sourceKey, sampleParts[i] || '', i, count));
+      }
+      const spId = existingSplit ? existingSplit.id : uid();
+      const newRule = { id: spId, source: sourceKey, sep, maxParts: maxParts || 0, labels: cleanLabels };
+      const nextSplits = lay.splits.filter(x => x.source !== sourceKey);
+      nextSplits.push(newRule);
+
+      const visCount = shows.filter((v, idx) => idx < count && v !== false).length;
+      const newRowId = (keepSameLine && visCount >= 2) ? ('r_' + uid()) : '';
+      const newPartItems = cleanLabels.map((lbl, i) => ({
+        key: `split:${spId}:${i}`,
+        show: shows[i] !== false,
+        label: lbl,
+        showLabel: false,
+        strip: '',
+        style: oldItem ? (oldItem.style || defaultStyleForKey(sourceKey)) : defaultStyleForKey(sourceKey),
+        x: oldItem && oldItem.x != null ? (newRowId ? oldItem.x : clamp(oldItem.x + (i - (count - 1) / 2) * 10, 6, 94)) : null,
+        y: oldItem && oldItem.y != null ? (newRowId ? oldItem.y : clamp(oldItem.y + (i * 8), 8, 92)) : null,
+        ax: oldItem ? oldItem.ax : 'c',
+        ta: oldItem ? (oldItem.ta || '') : '',
+        wrap: oldItem ? !!oldItem.wrap : false,
+        rowId: newRowId,
+        rowGap: 0.35,
+        rowOrd: i,
+        size: oldItem ? (oldItem.size || 1) : 1,
+        fw: 44
+      }));
+      const nextItems = [];
+      let inserted = false;
+      for (const it of lay.items) {
+        if (it.key === sourceKey || (existingSplit && it.splitId === existingSplit.id)) {
+          if (!inserted) { nextItems.push(...newPartItems); inserted = true; }
+        } else {
+          nextItems.push({ key: it.key, show: it.show, label: it.label, showLabel: it.showLabel, strip: it.strip || '', style: it.style, x: it.x, y: it.y, ax: it.ax, ta: it.ta || '', wrap: !!it.wrap, rowId: it.rowId || '', rowGap: it.rowGap != null ? it.rowGap : 0.35, rowOrd: it.rowOrd || 0, size: it.size, fw: it.fw });
+        }
+      }
+      if (!inserted) nextItems.push(...newPartItems);
+      b.cardLayout = { mode: lay.mode, align: lay.align, ratio: lay.ratio, splits: nextSplits, items: nextItems };
+      if (!opts.deferRebuild) {
+        changed();
+        saveSettings();
+        V.rebuildDynDom && V.rebuildDynDom(true);
+      }
+      const focusPart = newPartItems.find(x => x.show) || newPartItems[0];
+      onDone && onDone(focusPart.key);
+    } }
+  ]);
+}
+const initialsOf = n => String(n || '?').trim().split(/[\s-]+/).slice(0, 2).map(w => w[0] || '').join('').toUpperCase() || '?';
+function mkBadgeEl(bg, dyn) {
+  const u = dynAssetUrl(dyn, bg);
+  if (u) return h('img', { class: 'dbadge', src: u, alt: '', loading: 'lazy' });
+  const bn = baseName(bg), active = /_1\.[a-z]+$/i.test(bn), idxM = bn.match(/(\d+)/);
+  const kind = idxM ? parseInt(idxM[1], 10) % 4 : 0;
+  const glyph = [
+    '<circle cx="10" cy="9" r="3"/><path d="M10 12v5M10 15h2.5"/>',
+    '<rect x="6" y="8.5" width="8" height="6.5" rx="1"/><path d="M10 8.5V15M6 11h8M8 8.5c0-1.5 2-1.5 2 0s2-1.5 2 0"/>',
+    '<rect x="5.5" y="7.5" width="9" height="6" rx="1"/><path d="M5.5 8l4.5 3.5L14.5 8"/>',
+    '<path d="M10 6.5c2 0 3.5 1.8 3.5 4 0 2-1.5 3.5-3.5 3.5s-3.5-1.5-3.5-3.5c0-2.2 1.5-4 3.5-4z"/><path d="M7.5 7L6 4.5M12.5 7L14 4.5"/>'
+  ][kind];
+  return h('span', { class: 'dbadge-fb' + (active ? ' on' : ''), html: `<svg viewBox="0 0 20 20">${glyph}</svg>` });
+}
+function openCardLayoutModal() {
+  const b = S.cur, dyn = S.dyn;
+  if (!b || b.kind !== 'dynamic' || !dyn) return;
+  const sups = dyn.suspects || [];
+  const hasImgsMeta = !!(dyn.meta && dyn.meta.avec_images);
+  const samplePool = sups.length > 120 ? sups.slice(0, 120) : sups;
+  const sampleSuspect = samplePool.length
+    ? samplePool.reduce((best, cur) => {
+      const score = x => (x.img ? 3 : 0) + (x.atelier ? 1 : 0) + (x.poste ? 1 : 0) + (x.anciennete != null ? 1 : 0) + (x.code ? 1 : 0) + ((x.badges || []).length ? 1 : 0);
+      return score(cur) > score(best) ? cur : best;
+    }, samplePool[0])
+    : { nom: 'Héloïse BLONDEL', atelier: 'Cocktail Salle B', poste: 'Nîmes · Plus-une', anciennete: 4, code: 'A12' };
+  const sampleId = String(sampleSuspect.id || 'p1');
+  const sampleImgUrl = dynAssetUrl(dyn, sampleSuspect.img);
+  const sampleBadgeList = [...(sampleSuspect.badges || []), ...((sampleSuspect.badgeGroups || []).flat())].filter(Boolean);
+
+  let selKey = null;
+  let dirty = false;
+  let saveTimer = null;
+  let lastAlign = normUI().cardAlign;
+  const body = h('div', {});
+  const modeBar = h('div', { class: 'ce-modebar' });
+  const contentBox = h('div', {});
+
+  const scheduleSave = () => {
+    dirty = true;
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      saveTimer = null;
+      changed(true);
+    }, 500);
+  };
+  const persistLayout = (lay, immediateSave = false) => {
+    b.cardLayout = {
+      mode: lay.mode,
+      align: lay.align,
+      ratio: lay.ratio,
+      splits: (lay.splits || []).map(sp => ({ ...sp, labels: [...(sp.labels || [])] })),
+      items: lay.items.map(it => ({
+        key: it.key,
+        show: !!it.show,
+        label: it.label,
+        showLabel: !!it.showLabel,
+        strip: typeof it.strip === 'string' ? it.strip.trim() : '',
+        style: it.style,
+        x: it.x != null ? +it.x.toFixed(1) : null,
+        y: it.y != null ? +it.y.toFixed(1) : null,
+        ax: it.ax || 'c',
+        ta: ['l', 'c', 'r', 'j'].includes(it.ta) ? it.ta : '',
+        wrap: !!it.wrap,
+        rowId: it.rowId || '',
+        rowGap: typeof it.rowGap === 'number' && !isNaN(it.rowGap) ? +it.rowGap.toFixed(2) : 0.35,
+        rowOrd: typeof it.rowOrd === 'number' ? it.rowOrd : 0,
+        size: +(it.size || 1).toFixed(2),
+        fw: Math.round(it.fw || 44)
+      }))
+    };
+    if (lay.align !== lastAlign) {
+      lastAlign = lay.align;
+      normUI().cardAlign = lay.align;
+      saveSettings();
+    }
+    if (immediateSave) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+      dirty = true;
+      changed(true);
+    } else {
+      scheduleSave();
+    }
+  };
+  const unsplitField = (lay, splitId) => {
+    const rule = lay.splits.find(sp => sp.id === splitId);
+    if (!rule) return;
+    const dropIds = new Set([splitId]);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const sp of lay.splits) {
+        if (dropIds.has(sp.id)) continue;
+        if (sp.source && sp.source.startsWith('split:') && dropIds.has(sp.source.split(':')[1])) {
+          dropIds.add(sp.id);
+          grew = true;
+        }
+      }
+    }
+    const firstPart = lay.items.find(it => dropIds.has(it.splitId));
+    const nextSplits = lay.splits.filter(sp => !dropIds.has(sp.id));
+    const nextItems = [];
+    let inserted = false;
+    for (const it of lay.items) {
+      if (dropIds.has(it.splitId)) {
+        if (!inserted) {
+          nextItems.push({
+            key: rule.source,
+            show: true,
+            label: CARD_FIELD_LABELS[rule.source] || (rule.source.startsWith('extra:') ? rule.source.slice(6) : (rule.source.startsWith('split:') ? 'Partie' : rule.source)),
+            showLabel: false,
+            strip: '',
+            style: defaultStyleForKey(rule.source),
+            x: firstPart ? firstPart.x : null,
+            y: firstPart ? firstPart.y : null,
+            ax: firstPart ? firstPart.ax : 'c',
+            size: 1,
+            fw: 44
+          });
+          inserted = true;
+        }
+      } else {
+        nextItems.push(it);
+      }
+    }
+    lay.splits = nextSplits;
+    lay.items = nextItems;
+    selKey = rule.source;
+    persistLayout(lay, true);
+    drawAll();
+  };
+  const canSplitItem = it => it && it.key !== 'media' && it.key !== 'badges';
+
+  const drawFreeEditor = lay => {
+    if (!selKey || !lay.items.some(it => it.key === selKey)) {
+      const firstVis = lay.items.find(it => it.show && it.key !== 'media') || lay.items[0];
+      selKey = firstVis ? firstVis.key : null;
+    }
+    const cardEl = h('div', { class: 'dcard is-free ce-card' });
+    cardEl.style.setProperty('--free-ar', String(lay.ratio));
+    const guideV = h('div', { class: 'ce-guide-v' });
+    const guideH = h('div', { class: 'ce-guide-h' });
+    cardEl.append(h('span', { class: 'dpin', 'aria-hidden': 'true' }), h('div', { class: 'ce-grid' }), guideV, guideH);
+
+    const inspBox = h('div', { class: 'ce-insp' });
+    const chipsBox = h('div', { class: 'ce-chips' });
+    const elByKey = new Map();
+    const chipByKey = new Map();
+
+    const selectEl = key => {
+      if (selKey === key) return;
+      const prevEl = elByKey.get(selKey);
+      const nextEl = elByKey.get(key);
+      if (prevEl) {
+        prevEl.classList.remove('is-sel');
+        if (prevEl.parentElement && prevEl.parentElement.classList.contains('df-row')) prevEl.parentElement.classList.remove('is-row-sel');
+      }
+      if (nextEl) {
+        nextEl.classList.add('is-sel');
+        if (nextEl.parentElement && nextEl.parentElement.classList.contains('df-row')) nextEl.parentElement.classList.add('is-row-sel');
+      }
+      const prevChip = chipByKey.get(selKey);
+      const nextChip = chipByKey.get(key);
+      if (prevChip) prevChip.classList.remove('on');
+      if (nextChip) nextChip.classList.add('on');
+      selKey = key;
+      drawInspector();
+    };
+
+    const childByKey = new Map();
+    const attachDrag = (dragEl, groupItems) => {
+      dragEl.addEventListener('pointerdown', e => {
+        if (e.target && e.target.closest && e.target.closest('[data-fkey]') && groupItems.length > 1) {
+          selectEl(e.target.closest('[data-fkey]').dataset.fkey);
+        } else {
+          selectEl(groupItems[0].key);
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        try { dragEl.setPointerCapture(e.pointerId); } catch (_) { }
+        const cr = cardEl.getBoundingClientRect();
+        const invW = 100 / Math.max(1, cr.width);
+        const invH = 100 / Math.max(1, cr.height);
+        const startX = e.clientX, startY = e.clientY;
+        const lead = groupItems[0];
+        const x0 = lead.x != null ? lead.x : 50, y0 = lead.y != null ? lead.y : 50;
+        const groupSet = new Set(groupItems.map(g => g.key));
+        const snapXs = [5, 6, 50, 94, 95];
+        const snapYs = [10, 50, 90];
+        for (const o of lay.items) {
+          if (o.show && !groupSet.has(o.key)) {
+            if (o.x != null) snapXs.push(o.x);
+            if (o.y != null) snapYs.push(o.y);
+          }
+        }
+        let moved = false, rafId = 0, pendX = x0, pendY = y0, pendSgx = null, pendSgy = null;
+        let lastSgx = undefined, lastSgy = undefined;
+        const flush = () => {
+          rafId = 0;
+          dragEl.style.left = pendX + '%';
+          dragEl.style.top = pendY + '%';
+          if (lead.wrap) dragEl.style.setProperty('--fx', String(pendX));
+          if (pendSgx !== lastSgx) {
+            lastSgx = pendSgx;
+            if (pendSgx != null) { guideV.style.display = 'block'; guideV.style.left = pendSgx + '%'; }
+            else guideV.style.display = 'none';
+          }
+          if (pendSgy !== lastSgy) {
+            lastSgy = pendSgy;
+            if (pendSgy != null) { guideH.style.display = 'block'; guideH.style.top = pendSgy + '%'; }
+            else guideH.style.display = 'none';
+          }
+        };
+        const onMove = ev => {
+          const rx = ev.clientX - startX, ry = ev.clientY - startY;
+          if (!moved) {
+            if (Math.abs(rx) < 2 && Math.abs(ry) < 2) return;
+            moved = true;
+            cardEl.classList.add('is-dragging');
+            dragEl.classList.add('is-moving');
+          }
+          let nx = clamp(x0 + rx * invW, 3, 97);
+          let ny = clamp(y0 + ry * invH, 4, 96);
+          let sgx = null, sgy = null;
+          for (let i = 0; i < snapXs.length; i++) { const sx = snapXs[i]; if (Math.abs(nx - sx) < 2.6) { nx = sx; sgx = sx; break; } }
+          for (let i = 0; i < snapYs.length; i++) { const sy = snapYs[i]; if (Math.abs(ny - sy) < 2.6) { ny = sy; sgy = sy; break; } }
+          pendX = +nx.toFixed(1);
+          pendY = +ny.toFixed(1);
+          pendSgx = sgx;
+          pendSgy = sgy;
+          if (!rafId) rafId = requestAnimationFrame(flush);
+        };
+        const onUp = () => {
+          dragEl.removeEventListener('pointermove', onMove);
+          dragEl.removeEventListener('pointerup', onUp);
+          dragEl.removeEventListener('pointercancel', onUp);
+          if (rafId) { cancelAnimationFrame(rafId); flush(); }
+          guideV.style.display = 'none';
+          guideH.style.display = 'none';
+          cardEl.classList.remove('is-dragging');
+          dragEl.classList.remove('is-moving');
+          if (moved && (pendX !== x0 || pendY !== y0)) {
+            for (const gm of groupItems) { gm.x = pendX; gm.y = pendY; }
+            dragEl.style.setProperty('--fx', String(pendX));
+            persistLayout(lay);
+          }
+        };
+        dragEl.addEventListener('pointermove', onMove);
+        dragEl.addEventListener('pointerup', onUp);
+        dragEl.addEventListener('pointercancel', onUp);
+      });
+    };
+
+    const renderGroups = buildFreeRenderGroups(lay.items);
+    renderGroups.forEach(g => {
+      const lead = g.items[0];
+      const px = lead.x != null ? lead.x : 50;
+      const py = lead.y != null ? lead.y : 50;
+      if (g.items.length > 1) {
+        const hasSel = g.items.some(it => it.key === selKey);
+        const axCls = 'ax-' + (lead.ax || 'c');
+        const rowEl = h('div', { class: `df-item df-row ce-el ${axCls}${hasSel ? ' is-row-sel' : ''}`, 'data-row': g.rowId });
+        rowEl.style.setProperty('--rg', String(lead.rowGap != null ? lead.rowGap : 0.35));
+        rowEl.style.setProperty('--fx', String(px));
+        rowEl.style.left = px + '%';
+        rowEl.style.top = py + '%';
+        for (const item of g.items) {
+          let chNode;
+          if (item.key === 'badges') {
+            chNode = h('span', { class: `df-ritem df-rbadges ce-rel${item.key === selKey ? ' is-sel' : ''}`, 'data-fkey': item.key },
+              (sampleBadgeList.length ? sampleBadgeList : ['★']).map(bg => typeof bg === 'string' && bg !== '★' ? mkBadgeEl(bg, dyn) : h('span', { class: 'dbadge-fb on' }, '★')));
+            chNode.style.setProperty('--fs', String(item.size || 1));
+          } else {
+            const val = getCardFieldValue(sampleSuspect, item, sampleId) || item.sample || item.label;
+            const txt = item.showLabel ? `${item.label} : ${val}` : val;
+            const stCls = item.style === 'title' ? 'st-title' : item.style === 'band' ? 'st-band' : item.style === 'code' ? 'st-code' : 'st-normal';
+            chNode = h('span', { class: `df-ritem ${stCls} ce-rel${item.key === selKey ? ' is-sel' : ''}`, 'data-fkey': item.key }, txt);
+            chNode.style.setProperty('--fs', String(item.size || 1));
+          }
+          childByKey.set(item.key, chNode);
+          elByKey.set(item.key, chNode);
+          rowEl.append(chNode);
+        }
+        attachDrag(rowEl, g.items);
+        cardEl.append(rowEl);
+        return;
+      }
+      const item = lead;
+      let node = null;
+      const taCls = item.ta ? ' ta-' + item.ta : '';
+      const wrapCls = item.wrap ? ' is-wrap' : '';
+      const clsBase = `df-item ce-el ax-${item.ax || 'c'}${taCls}${wrapCls}${item.key === selKey ? ' is-sel' : ''}`;
+      if (item.key === 'media') {
+        node = h('div', { class: `df-item ce-el ax-${item.ax || 'c'}${item.key === selKey ? ' is-sel' : ''} df-media`, 'data-fkey': item.key },
+          sampleImgUrl ? h('img', { class: 'dphoto', src: sampleImgUrl, alt: '', draggable: 'false' })
+            : h('div', { class: 'dnoimg' }, h('span', {}, initialsOf(sampleSuspect.nom))));
+        node.style.setProperty('--fw', String(item.fw || 44));
+      } else if (item.key === 'badges') {
+        node = h('div', { class: `df-item ce-el ax-${item.ax || 'c'}${item.key === selKey ? ' is-sel' : ''} df-badges`, 'data-fkey': item.key },
+          (sampleBadgeList.length ? sampleBadgeList : ['★']).map(bg => typeof bg === 'string' && bg !== '★' ? mkBadgeEl(bg, dyn) : h('span', { class: 'dbadge-fb on' }, '★')));
+        node.style.setProperty('--fs', String(item.size || 1));
+      } else {
+        const val = getCardFieldValue(sampleSuspect, item, sampleId) || item.sample || item.label;
+        const txt = item.showLabel ? `${item.label} : ${val}` : val;
+        const stCls = item.style === 'title' ? 'st-title' : item.style === 'band' ? 'st-band' : item.style === 'code' ? 'st-code' : 'st-normal';
+        node = h('div', { class: clsBase + ' ' + stCls, 'data-fkey': item.key }, txt);
+        node.style.setProperty('--fs', String(item.size || 1));
+      }
+      node.style.setProperty('--fx', String(px));
+      node.style.left = px + '%';
+      node.style.top = py + '%';
+      attachDrag(node, [item]);
+      elByKey.set(item.key, node);
+      cardEl.append(node);
+    });
+
+    const ratioRow = h('div', { class: 'ce-ratio-row' },
+      h('span', {}, 'Format :'),
+      [[0.72, 'Portrait'], [0.88, 'Fiche'], [1.0, 'Carré'], [1.32, 'Large']].map(([r, lbl]) =>
+        h('button', {
+          type: 'button',
+          class: Math.abs(lay.ratio - r) < 0.08 ? 'on' : '',
+          onclick: () => {
+            lay.ratio = r;
+            cardEl.style.setProperty('--free-ar', String(r));
+            ratioRow.querySelectorAll('button').forEach((bt, i) => bt.classList.toggle('on', Math.abs([0.72, 0.88, 1.0, 1.32][i] - r) < 0.08));
+            persistLayout(lay);
+          }
+        }, lbl)));
+
+    const drawInspector = () => {
+      inspBox.innerHTML = '';
+      const item = lay.items.find(it => it.key === selKey);
+      if (!item) return;
+      const node = elByKey.get(item.key);
+      const isText = item.key !== 'media' && item.key !== 'badges';
+      const lblInp = h('input', {
+        type: 'text',
+        class: 'card-lay-inp',
+        value: item.label,
+        placeholder: item.defaultLabel,
+        oninput: e => {
+          item.label = e.target.value.trim() || item.defaultLabel;
+          if (item.splitId) {
+            const sp = lay.splits.find(x => x.id === item.splitId);
+            if (sp) { sp.labels = sp.labels || []; sp.labels[item.partIdx] = item.label; }
+          }
+          if (node && isText && item.showLabel) {
+            const v = getCardFieldValue(sampleSuspect, item, sampleId) || item.sample || item.label;
+            node.textContent = `${item.label} : ${v}`;
+          }
+          const ch = chipByKey.get(item.key);
+          if (ch) ch.textContent = item.label;
+          persistLayout(lay);
+        }
+      });
+      const pfxBtn = isText ? h('button', {
+        type: 'button',
+        class: 'card-lay-pfx' + (item.showLabel ? ' on' : ''),
+        onclick: () => {
+          item.showLabel = !item.showLabel;
+          pfxBtn.classList.toggle('on', item.showLabel);
+          pfxBtn.textContent = item.showLabel ? 'Préfixe ✓' : 'Préfixe';
+          if (node) {
+            const v = getCardFieldValue(sampleSuspect, item, sampleId) || item.sample || item.label;
+            node.textContent = item.showLabel ? `${item.label} : ${v}` : v;
+          }
+          persistLayout(lay);
+        }
+      }, item.showLabel ? 'Préfixe ✓' : 'Préfixe') : null;
+
+      const sizeValEl = h('span', { style: 'font-size:11.5px;color:#fff;min-width:34px;text-align:right;font-weight:700' },
+        item.key === 'media' ? `${Math.round(item.fw || 44)}%` : `${Math.round((item.size || 1) * 100)}%`);
+      const sizeRange = item.key === 'media'
+        ? h('input', {
+          type: 'range', min: '20', max: '82', step: '2', value: String(Math.round(item.fw || 44)),
+          oninput: e => {
+            item.fw = parseFloat(e.target.value);
+            sizeValEl.textContent = `${Math.round(item.fw)}%`;
+            if (node) node.style.setProperty('--fw', String(item.fw));
+          },
+          onchange: () => persistLayout(lay)
+        })
+        : h('input', {
+          type: 'range', min: '0.55', max: '1.9', step: '0.05', value: String(item.size || 1),
+          oninput: e => {
+            item.size = parseFloat(e.target.value);
+            sizeValEl.textContent = `${Math.round(item.size * 100)}%`;
+            if (node) node.style.setProperty('--fs', String(item.size));
+          },
+          onchange: () => persistLayout(lay)
+        });
+
+      const rowMembers = item.rowId ? lay.items.filter(it => it.show && it.rowId === item.rowId).sort((a, b) => (a.rowOrd || 0) - (b.rowOrd || 0)) : [];
+      const inRow = rowMembers.length > 1;
+      const rowWrapEl = inRow ? cardEl.querySelector(`[data-row="${item.rowId}"]`) : null;
+      const alignTargetEl = inRow ? rowWrapEl : node;
+
+      const effAlign = (inRow ? rowMembers[0].ta || rowMembers[0].ax : (item.ta || item.ax)) || 'c';
+      const alignSeg = h('div', { class: 'ce-seg' }, (isText && !inRow ? [['l', 'Gauche'], ['c', 'Centré'], ['r', 'Droite'], ['j', 'Justifié']] : [['l', 'Gauche'], ['c', 'Centré'], ['r', 'Droite']]).map(([ak, albl]) =>
+        h('button', {
+          type: 'button',
+          class: effAlign === ak ? 'on' : '',
+          title: albl,
+          html: ALIGN_ICONS[ak],
+          onclick: () => {
+            const targets = inRow ? rowMembers : [item];
+            const anchorAx = ak === 'j' ? 'c' : ak;
+            if (inRow) {
+              const nx = anchorAx === 'l' ? 5 : anchorAx === 'r' ? 95 : 50;
+              for (const t of targets) {
+                t.ta = ak;
+                t.ax = anchorAx;
+                t.x = nx;
+              }
+              if (alignTargetEl) {
+                alignTargetEl.classList.remove('ax-l', 'ax-c', 'ax-r', 'ta-l', 'ta-c', 'ta-r', 'ta-j');
+                alignTargetEl.classList.add('ax-' + anchorAx, 'ta-' + ak);
+                alignTargetEl.style.left = nx + '%';
+                alignTargetEl.style.setProperty('--fx', String(nx));
+              }
+            } else {
+              const curX = item.x != null ? item.x : 50;
+              const oldAx = item.ax || 'c';
+              let nx = curX;
+              if (alignTargetEl && cardEl.clientWidth > 0 && !item.wrap && oldAx !== anchorAx) {
+                const wPct = (alignTargetEl.offsetWidth / cardEl.clientWidth) * 100;
+                const leftPct = oldAx === 'l' ? curX : oldAx === 'r' ? curX - wPct : curX - wPct / 2;
+                nx = anchorAx === 'l' ? leftPct : anchorAx === 'r' ? leftPct + wPct : leftPct + wPct / 2;
+                nx = +clamp(nx, 3, 97).toFixed(1);
+              }
+              item.ta = ak;
+              item.ax = anchorAx;
+              item.x = nx;
+              if (alignTargetEl) {
+                alignTargetEl.classList.remove('ax-l', 'ax-c', 'ax-r', 'ta-l', 'ta-c', 'ta-r', 'ta-j');
+                alignTargetEl.classList.add('ax-' + anchorAx, 'ta-' + ak);
+                alignTargetEl.style.left = nx + '%';
+                alignTargetEl.style.setProperty('--fx', String(nx));
+              }
+            }
+            const opts = isText && !inRow ? ['l', 'c', 'r', 'j'] : ['l', 'c', 'r'];
+            alignSeg.querySelectorAll('button').forEach((bt, i) => bt.classList.toggle('on', opts[i] === ak));
+            persistLayout(lay);
+          }
+        })));
+      const wrapBtn = (isText && !inRow) ? h('button', {
+        type: 'button',
+        class: 'card-lay-pfx' + (item.wrap ? ' on' : ''),
+        title: 'Permettre au texte de passer sur plusieurs lignes',
+        onclick: () => {
+          item.wrap = !item.wrap;
+          wrapBtn.classList.toggle('on', item.wrap);
+          wrapBtn.textContent = item.wrap ? 'Multi-lignes ✓' : 'Multi-lignes';
+          if (node) {
+            node.classList.toggle('is-wrap', item.wrap);
+            node.style.setProperty('--fx', String(item.x != null ? item.x : 50));
+          }
+          persistLayout(lay);
+        }
+      }, item.wrap ? 'Multi-lignes ✓' : 'Multi-lignes') : null;
+      const alignRow = h('div', { class: 'ce-insp-row' }, h('small', {}, 'Aligner'), alignSeg, wrapBtn);
+
+      let lineRow = null;
+      if (item.key !== 'media') {
+        if (inRow) {
+          const gapVal = h('span', { style: 'font-size:11px;color:#fff;min-width:34px;text-align:right;font-weight:700' }, `${Math.round((rowMembers[0].rowGap != null ? rowMembers[0].rowGap : 0.35) * 100)}%`);
+          const gapRange = h('input', {
+            type: 'range', min: '0', max: '1.8', step: '0.05', value: String(rowMembers[0].rowGap != null ? rowMembers[0].rowGap : 0.35),
+            oninput: e => {
+              const g = parseFloat(e.target.value);
+              rowMembers.forEach(m => { m.rowGap = g; });
+              gapVal.textContent = `${Math.round(g * 100)}%`;
+              if (rowWrapEl) rowWrapEl.style.setProperty('--rg', String(g));
+            },
+            onchange: () => persistLayout(lay)
+          });
+          lineRow = h('div', { class: 'ce-row-box' },
+            h('div', { class: 'ce-insp-row' },
+              h('small', {}, 'Ligne'),
+              h('div', { class: 'ce-row-parts' }, rowMembers.map(m =>
+                h('button', {
+                  type: 'button',
+                  class: 'ce-chip sm' + (m.key === selKey ? ' on' : ''),
+                  onclick: () => selectEl(m.key)
+                }, m.label))),
+              h('button', {
+                type: 'button',
+                class: 'ce-mini-btn',
+                title: 'Inverser l’ordre sur la ligne',
+                onclick: () => {
+                  rowMembers.reverse().forEach((m, i) => { m.rowOrd = i; });
+                  persistLayout(lay);
+                  drawAll();
+                }
+              }, '⇄'),
+              h('button', {
+                type: 'button',
+                class: 'ce-mini-btn',
+                title: 'Détacher cet élément de la ligne',
+                onclick: () => {
+                  const oldY = item.y != null ? item.y : 50;
+                  item.rowId = '';
+                  item.rowOrd = 0;
+                  item.y = +clamp(oldY + 8, 6, 94).toFixed(1);
+                  const rem = rowMembers.filter(m => m.key !== item.key);
+                  if (rem.length === 1) { rem[0].rowId = ''; rem[0].rowOrd = 0; }
+                  for (const m of rowMembers) {
+                    if (m.splitId) {
+                      const sp = lay.splits.find(s => s.id === m.splitId);
+                      if (sp) sp.noAutoRow = true;
+                    }
+                  }
+                  persistLayout(lay);
+                  drawAll();
+                }
+              }, '✕')),
+            h('div', { class: 'ce-insp-row' }, h('small', {}, 'Espace'), gapRange, gapVal));
+        } else {
+          const candidates = lay.items.filter(o => o.show && o.key !== item.key && o.key !== 'media');
+          if (candidates.length) {
+            const selJoin = h('select', {
+              class: 'card-lay-inp',
+              style: 'font-size:12px;padding:4px 6px',
+              onchange: e => {
+                const targetKey = e.target.value;
+                if (!targetKey) return;
+                const other = lay.items.find(o => o.key === targetKey);
+                if (!other) return;
+                const rid = other.rowId || ('r_' + uid());
+                const existing = lay.items.filter(o => o.show && o.rowId === rid);
+                if (existing.length) {
+                  item.rowId = rid;
+                  item.rowGap = existing[0].rowGap != null ? existing[0].rowGap : 0.35;
+                  item.rowOrd = existing.length;
+                  item.x = existing[0].x;
+                  item.y = existing[0].y;
+                  item.ax = existing[0].ax;
+                } else {
+                  const avgY = +clamp(((item.y != null ? item.y : 50) + (other.y != null ? other.y : 50)) / 2, 6, 94).toFixed(1);
+                  item.rowId = rid; other.rowId = rid;
+                  item.rowGap = 0.35; other.rowGap = 0.35;
+                  item.rowOrd = 0; other.rowOrd = 1;
+                  item.x = 50; other.x = 50;
+                  item.y = avgY; other.y = avgY;
+                  item.ax = 'c'; other.ax = 'c';
+                }
+                persistLayout(lay);
+                drawAll();
+              }
+            },
+              h('option', { value: '' }, 'Coller sur la même ligne que…'),
+              candidates.map(c => h('option', { value: c.key }, c.label)));
+            lineRow = h('div', { class: 'ce-insp-row' }, h('small', {}, 'Ligne'), selJoin);
+          }
+        }
+      }
+
+      const styleSeg = isText ? h('div', { class: 'ce-seg' }, [['title', 'Titre'], ['normal', 'Texte'], ['band', 'Bandeau'], ['code', 'Code']].map(([sk, slbl]) =>
+        h('button', {
+          type: 'button',
+          class: item.style === sk ? 'on' : '',
+          onclick: () => {
+            item.style = sk;
+            if (node) { node.classList.remove('st-title', 'st-normal', 'st-band', 'st-code'); node.classList.add('st-' + sk); }
+            styleSeg.querySelectorAll('button').forEach((bt, i) => bt.classList.toggle('on', ['title', 'normal', 'band', 'code'][i] === sk));
+            persistLayout(lay);
+          }
+        }, slbl))) : null;
+      const styleRow = styleSeg ? h('div', { class: 'ce-insp-row' }, h('small', {}, 'Style'), styleSeg) : null;
+
+      const stripRow = isText ? h('div', { class: 'ce-insp-row' },
+        h('small', {}, 'Retirer'),
+        h('input', {
+          type: 'text',
+          class: 'card-lay-inp',
+          value: item.strip || '',
+          placeholder: 'Ex. Vestiaire (plusieurs avec |)',
+          oninput: e => {
+            item.strip = e.target.value;
+            if (node) {
+              const v = getCardFieldValue(sampleSuspect, item, sampleId) || item.sample || '';
+              node.textContent = item.showLabel ? `${item.label} : ${v}` : v;
+            }
+            persistLayout(lay);
+          }
+        })) : null;
+
+      inspBox.append(
+        h('div', { class: 'ce-insp-hd' }, lblInp, pfxBtn),
+        lineRow,
+        h('div', { class: 'ce-insp-row' }, h('small', {}, 'Taille'), sizeRange, sizeValEl),
+        alignRow,
+        styleRow,
+        stripRow,
+        h('div', { class: 'ce-acts' },
+          canSplitItem(item) ? h('button', {
+            type: 'button',
+            class: 'btn sm',
+            style: 'border:1px solid rgba(245,197,66,.5);color:#f6d978;background:#262113',
+            onclick: () => openSplitFieldModal(b, dyn, item, firstKey => { selKey = firstKey; dirty = true; scheduleSave(); drawAll(); }, { deferRebuild: true })
+          }, '✂ Séparer ce champ') : null,
+          item.splitId ? h('button', {
+            type: 'button',
+            class: 'btn sm',
+            onclick: () => unsplitField(lay, item.splitId)
+          }, '↩ Regrouper') : null,
+          h('button', {
+            type: 'button',
+            class: 'btn sm' + (item.show ? '' : ' ok'),
+            onclick: () => {
+              item.show = !item.show;
+              persistLayout(lay);
+              drawAll();
+            }
+          }, item.show ? 'Masquer' : 'Réafficher')));
+    };
+
+    const drawChips = () => {
+      chipsBox.innerHTML = '';
+      chipByKey.clear();
+      lay.items.forEach(it => {
+        const ch = h('button', {
+          type: 'button',
+          class: 'ce-chip' + (it.key === selKey ? ' on' : '') + (it.show ? '' : ' is-off'),
+          onclick: () => {
+            if (!it.show) { selKey = it.key; it.show = true; persistLayout(lay); drawAll(); return; }
+            selectEl(it.key);
+          }
+        }, it.label);
+        chipByKey.set(it.key, ch);
+        chipsBox.append(ch);
+      });
+    };
+
+    drawChips();
+    drawInspector();
+    contentBox.append(
+      h('div', { class: 'hint', style: 'margin-bottom:8px' }, 'Glissez directement chaque élément sur la carte (ex. l’heure en haut à gauche). Touchez un élément pour le renommer, ajuster sa taille ou le séparer. Tout est appliqué à toutes les cartes en fermant.'),
+      h('div', { class: 'ce-stage' }, cardEl, ratioRow),
+      inspBox,
+      h('div', { class: 'sec', style: 'margin-bottom:4px' },
+        h('div', { style: 'display:flex;align-items:center;justify-content:space-between;margin-bottom:6px' },
+          h('h3', { style: 'margin:0' }, 'Éléments de la carte'),
+          h('button', { type: 'button', class: 'ce-mini-btn', onclick: () => { lay.items = autoFreePositions(lay.items); persistLayout(lay); drawAll(); } }, 'Auto-ranger')),
+        chipsBox));
+  };
+
+  const drawClassicEditor = lay => {
+    const previewBox = h('div', { style: 'max-width:200px;margin:0 auto 12px' });
+    const listBox = h('div', {});
+    const drawPrev = () => {
+      previewBox.innerHTML = '';
+      if (V.buildSampleCard) {
+        const wrap = h('div', { class: 'dgrid cols-1' + cardAlignClass(lay.align) });
+        wrap.append(V.buildSampleCard(sampleSuspect, sampleId, hasImgsMeta, lay));
+        previewBox.append(wrap);
+      }
+    };
+    drawPrev();
+    lay.items.forEach(item => {
+      const row = h('div', { class: 'line card-lay-row' + (item.show ? '' : ' is-off'), 'data-id': item.key });
+      const chk = h('input', {
+        type: 'checkbox',
+        checked: !!item.show,
+        style: 'width:20px;height:20px;flex:none;accent-color:var(--accent);margin:0',
+        onchange: e => { item.show = e.target.checked; row.classList.toggle('is-off', !item.show); persistLayout(lay); drawPrev(); }
+      });
+      const inp = h('input', {
+        type: 'text',
+        class: 'card-lay-inp',
+        value: item.label,
+        placeholder: item.defaultLabel,
+        oninput: e => {
+          item.label = e.target.value.trim() || item.defaultLabel;
+          if (item.splitId) {
+            const sp = lay.splits.find(x => x.id === item.splitId);
+            if (sp) { sp.labels = sp.labels || []; sp.labels[item.partIdx] = item.label; }
+          }
+          persistLayout(lay); drawPrev();
+        },
+        onblur: e => { if (!e.target.value.trim()) e.target.value = item.defaultLabel; }
+      });
+      const isText = item.key !== 'media' && item.key !== 'badges';
+      const pfxBtn = isText ? h('button', {
+        type: 'button',
+        class: 'card-lay-pfx' + (item.showLabel ? ' on' : ''),
+        onclick: () => {
+          item.showLabel = !item.showLabel;
+          pfxBtn.classList.toggle('on', item.showLabel);
+          pfxBtn.textContent = item.showLabel ? 'Préfixe ✓' : 'Préfixe';
+          persistLayout(lay); drawPrev();
+        }
+      }, item.showLabel ? 'Préfixe ✓' : 'Préfixe') : null;
+      const splitBtn = canSplitItem(item) ? h('button', {
+        type: 'button',
+        class: 'ce-mini-btn split',
+        onclick: () => openSplitFieldModal(b, dyn, item, () => { dirty = true; scheduleSave(); drawAll(); }, { deferRebuild: true })
+      }, '✂ Séparer') : null;
+      const unsplitBtn = item.splitId ? h('button', {
+        type: 'button',
+        class: 'ce-mini-btn',
+        title: 'Regrouper ce champ avec son parent',
+        onclick: () => unsplitField(lay, item.splitId)
+      }, '↩') : null;
+      const stripInp = isText ? h('input', {
+        type: 'text',
+        class: 'card-lay-strip',
+        value: item.strip || '',
+        placeholder: 'Retirer un mot (ex. Vestiaire)…',
+        oninput: e => { item.strip = e.target.value; persistLayout(lay); drawPrev(); }
+      }) : null;
+      const taMini = isText ? h('div', { class: 'card-lay-ta' }, [['l', 'Gauche'], ['c', 'Centré'], ['r', 'Droite'], ['j', 'Justifié']].map(([tk, tlbl]) =>
+        h('button', {
+          type: 'button',
+          class: item.ta === tk ? 'on' : '',
+          title: 'Aligner ce champ : ' + tlbl,
+          html: ALIGN_ICONS[tk],
+          onclick: () => {
+            item.ta = item.ta === tk ? '' : tk;
+            taMini.querySelectorAll('button').forEach((bt, i) => bt.classList.toggle('on', ['l', 'c', 'r', 'j'][i] === item.ta));
+            persistLayout(lay); drawPrev();
+          }
+        }))) : null;
+      const sampleEl = item.sample ? h('div', { class: 'card-lay-sample' }, isText ? `Ex. : ${item.sample}` : item.sample) : null;
+      const subRow = isText ? h('div', { class: 'card-lay-sub' }, stripInp, taMini) : sampleEl;
+      const grip = h('span', {
+        class: 'grip',
+        style: 'padding:6px;touch-action:none;cursor:grab;flex:none;color:var(--mut)',
+        onpointerdown: e => sortDrag(e, row, listBox, ids => {
+          const map = new Map(lay.items.map(x => [x.key, x]));
+          lay.items = ids.map(id => map.get(id)).filter(Boolean);
+          persistLayout(lay); drawPrev();
+        })
+      }, ic('grip', 18));
+      row.append(chk, h('div', { class: 'card-lay-main' }, h('div', { class: 'card-lay-top' }, inp, pfxBtn, splitBtn, unsplitBtn), isText ? sampleEl : null, subRow), grip);
+      listBox.append(row);
+    });
+    const alignOpts = [['left', 'Gauche', 'l'], ['center', 'Centré', 'c'], ['right', 'Droite', 'r'], ['justify', 'Justifié', 'j']];
+    const alignBtns = h('div', { class: 'dcol-btns' }, alignOpts.map(([val, lbl, ik]) =>
+      h('button', {
+        class: lay.align === val ? 'on' : '',
+        title: lbl,
+        html: `${ALIGN_ICONS[ik]}<span>${lbl}</span>`,
+        style: 'display:inline-flex;align-items:center;justify-content:center;gap:4px',
+        onclick: () => {
+          lay.align = val;
+          alignBtns.querySelectorAll('button').forEach((bt, i) => bt.classList.toggle('on', alignOpts[i][0] === val));
+          persistLayout(lay); drawPrev();
+        }
+      })));
+    contentBox.append(
+      h('div', { class: 'hint' }, 'Glissez ⋮⋮ pour réordonner, cochez pour afficher/masquer, renommez, alignez chaque bloc ou séparez une information en plusieurs champs.'),
+      previewBox,
+      h('div', { class: 'sec', style: 'margin-bottom:12px' },
+        h('h3', {}, 'Alignement du texte (global)'), alignBtns),
+      h('div', { class: 'sec', style: 'margin-bottom:4px' }, h('h3', {}, 'Blocs d’informations'), listBox));
+  };
+
+  const drawAll = () => {
+    const lay = getDynCardLayout(b, dyn);
+    modeBar.innerHTML = '';
+    modeBar.append(
+      h('button', {
+        type: 'button',
+        class: lay.mode === 'free' ? 'on' : '',
+        onclick: () => {
+          if (lay.mode === 'free') return;
+          lay.mode = 'free';
+          if (lay.items.some(it => it.x == null || it.y == null)) lay.items = autoFreePositions(lay.items);
+          persistLayout(lay);
+          drawAll();
+        }
+      }, '✋ Libre (sur la carte)'),
+      h('button', {
+        type: 'button',
+        class: lay.mode !== 'free' ? 'on' : '',
+        onclick: () => {
+          if (lay.mode !== 'free') return;
+          lay.mode = 'classic';
+          persistLayout(lay);
+          drawAll();
+        }
+      }, '☰ Classique (empilée)'));
+    contentBox.innerHTML = '';
+    if (lay.mode === 'free') drawFreeEditor(lay);
+    else drawClassicEditor(lay);
+  };
+  body.append(modeBar, contentBox);
+  drawAll();
+  openModal('Personnaliser les cartes', body, [
+    { label: 'Réinitialiser', close: false, fn: () => {
+      delete b.cardLayout;
+      const ui = normUI();
+      ui.cardOrder = [...CARD_FIELDS_DEF];
+      ui.cardAlign = 'center';
+      lastAlign = 'center';
+      selKey = null;
+      dirty = true;
+      clearTimeout(saveTimer);
+      saveTimer = null;
+      changed(true);
+      saveSettings();
+      drawAll();
+      return false;
+    } },
+    { label: 'Terminer', cls: 'pri', value: 1 }
+  ], {
+    full: true,
+    onclose: () => {
+      if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; changed(true); }
+      if (dirty) {
+        requestAnimationFrame(() => { V.rebuildDynDom && V.rebuildDynDom(true); });
+      }
+    }
+  });
+}
 function openDrawer() {
   const b = S.cur, isDyn = b.kind === 'dynamic', open = S.drawerOpen || (S.drawerOpen = {});
   const bg = h('div', { class: 'drawer-bg' }); const close = () => { bg.remove(); d.remove(); };
@@ -3541,42 +5127,52 @@ function openDrawer() {
     det.open = key in open ? open[key] : dflt; det.addEventListener('toggle', () => { open[key] = det.open; }); return det;
   };
   const u = normUI();
+  const isHzMode = () => S.settings.scroll === 'h';
   const colLocked = isDyn && hasDynLineBreaks(S.dyn);
+  const colLblTxt = h('span', {}, isHzMode() ? 'Colonnes des cartes (horizontal)' : 'Colonnes des cartes');
   const colRow = h('div', { class: 'dcol-box' + (colLocked ? ' is-locked' : '') },
-    h('div', { class: 'dcol-lbl' }, 'Colonnes des cartes',
+    h('div', { class: 'dcol-lbl' }, colLblTxt,
       colLocked ? h('small', { class: 'dcol-lock' }, 'Désactivé : retours à la ligne imposés par l’enquête') : null),
     h('div', { class: 'dcol-btns' }, [0, 1, 2, 3, 4, 5, 6].map(n =>
       h('button', {
         disabled: colLocked,
-        class: ((colLocked ? n === 0 : u.dynCols === n) ? 'on' : ''),
+        class: ((colLocked ? n === 0 : (isHzMode() ? (u.dynColsHz || 0) : (u.dynCols || 0)) === n) ? 'on' : ''),
         onclick: () => {
           if (colLocked) return;
-          u.dynCols = n;
+          if (isHzMode()) u.dynColsHz = n; else u.dynCols = n;
           colRow.querySelectorAll('button').forEach((bt, idx) => bt.classList.toggle('on', idx === n));
           requestAnimationFrame(() => { saveSettings(); applyUI(); });
         }
       }, n === 0 ? 'Auto' : String(n)))));
+  const syncColRow = () => {
+    const hzNow = isHzMode();
+    const activePref = colLocked ? 0 : (hzNow ? (u.dynColsHz || 0) : (u.dynCols || 0));
+    colLblTxt.textContent = hzNow ? 'Colonnes des cartes (horizontal)' : 'Colonnes des cartes';
+    colRow.querySelectorAll('button').forEach((bt, idx) => bt.classList.toggle('on', idx === activePref));
+  };
   const ordVal = dynOrderMatters(b, S.dyn);
   const rawHasPages = isDyn && S.dyn && dynHasRawPages(S.dyn);
+  const hideSub = h('small', {}, ordVal ? 'Cache les suspects sans changer l’ordre' : 'Masque les suspects pour rapprocher les restants');
   const hideHlRow = isDyn ? h('div', { class: 'dcol-box dhide-box' },
     h('div', { class: 'line', style: 'padding:0;border:0' },
-      h('div', {}, 'Masquer les surlignés / barrés',
-        h('small', {}, ordVal ? 'Cache les suspects sans changer l’ordre' : 'Masque les suspects pour rapprocher les restants')),
+      h('div', {}, 'Masquer les surlignés / barrés', hideSub),
       h('label', { class: 'sw2' },
         h('input', { type: 'checkbox', checked: !!b.hideHl, onchange: e => { V.setDynHideHl(e.target.checked); } }),
-        h('i'))),
-    h('div', { class: 'line', style: 'padding:8px 0 0;border:0;margin-top:8px;border-top:1px solid #ececec' },
+        h('i')))) : null;
+  const prepRuleBox = isDyn ? h('div', { class: 'dcol-box dhide-box' },
+    h('div', { class: 'line', style: 'padding:0;border:0' },
       h('div', {}, 'L’ordre des suspects compte',
         h('small', {}, 'Décoché : les cartes se collent sans laisser de trou')),
       h('label', { class: 'sw2' },
-        h('input', { type: 'checkbox', checked: ordVal, onchange: e => { V.setDynOrderMatters(e.target.checked); doSave(true); } }),
+        h('input', { type: 'checkbox', checked: ordVal, onchange: e => { V.setDynOrderMatters(e.target.checked); hideSub.textContent = e.target.checked ? 'Cache les suspects sans changer l’ordre' : 'Masque les suspects pour rapprocher les restants'; doSave(true); } }),
         h('i'))),
-    rawHasPages ? h('div', { class: 'line', style: 'padding:8px 0 0;border:0;margin-top:8px;border-top:1px solid #ececec' },
+    h('div', { class: 'line', style: 'padding:8px 0 0;border:0;margin-top:8px;border-top:1px solid var(--line)' },
       h('div', {}, 'Séparer par pages',
-        h('small', {}, 'Décoché : une seule liste sur fond bois')),
-      h('label', { class: 'sw2' },
-        h('input', { type: 'checkbox', checked: b.keepPages !== false, onchange: async e => { b.keepPages = e.target.checked; await doSave(true); await V.loadDynamic(b, S.dyn); } }),
-        h('i'))) : null) : null;
+        h('small', {}, rawHasPages ? 'Décoché : une seule liste continue' : 'Une seule page d’origine dans cette enquête')),
+      h('label', { class: 'sw2', style: rawHasPages ? '' : 'opacity:.5' },
+        h('input', { type: 'checkbox', disabled: !rawHasPages, checked: rawHasPages ? (b.keepPages !== false) : false, onchange: async e => { if (!rawHasPages) return; b.keepPages = e.target.checked; await doSave(true); await V.loadDynamic(b, S.dyn); } }),
+        h('i')))) : null;
+  const dynHasCards = isDyn && S.dyn && !(V.isChipsOnly && V.isChipsOnly());
   const scrollRow = h('div', { class: 'dcol-box' },
     h('div', { class: 'dcol-lbl' }, 'Défilement des pages'),
     h('div', { class: 'dcol-btns' }, [['v', 'Vertical ↕'], ['h', 'Horizontal ↔']].map(([k, lbl]) =>
@@ -3585,6 +5181,7 @@ function openDrawer() {
         onclick: () => {
           S.settings.scroll = k; saveSettings();
           scrollRow.querySelectorAll('button').forEach((bt, idx) => bt.classList.toggle('on', (idx === 0 ? 'v' : 'h') === k));
+          syncColRow();
           if (V.setScrollMode) V.setScrollMode(k); else { const p = V.curPage; V.layout(); V.goTo(p); }
         }
       }, lbl))));
@@ -3599,7 +5196,8 @@ function openDrawer() {
       it('pencil', 'Modifier les indices', () => editClues(b.clues.map(c => c.text), false)),
       it('flag', 'Lien officiel', () => openLinkSetup({})),
       it('list', 'Suspects & infos de validation', () => openSuspectSetup({})),
-      it('img', missCount ? `Associer les images (${missCount})` : 'Associer des images', openDynAssetsModal)
+      it('img', missCount ? `Associer les images (${missCount})` : 'Associer des images', openDynAssetsModal),
+      prepRuleBox
     ] : [
       it('pencil', 'Choisir la page et détecter les indices', () => openClueSetup({})),
       it('flag', 'Lien officiel (QR code)', () => openLinkSetup({})),
@@ -3611,7 +5209,8 @@ function openDrawer() {
       isDyn ? colRow : null,
       scrollRow,
       it('pencil', 'Personnaliser l’interface', startUiEdit),
-      it('play', 'Tutoriel du lecteur', () => startTuto('reader'))], isDyn),
+      it('play', 'Tutoriel du lecteur', () => startTuto('reader')),
+      dynHasCards ? it('list', 'Personnaliser les infos des cartes', openCardLayoutModal) : null], isDyn),
     !isDyn ? it('down', 'Exporter le PDF annoté', openExportPdf) : null,
     it('gear', 'Paramètres', openSettings),
     h('div', { class: 'sp' }));
@@ -3809,19 +5408,30 @@ async function openValidate() {
     };
     const makeSiteBox = showManualButtons => {
       const url = h('input', { type: 'url', placeholder: 'https://… (lien du site officiel)', value: b.officialUrl || '' });
+      const normalizeAndSaveUrl = async (silentToast = false) => {
+        let u = url.value.trim();
+        if (/^(?!https?:)[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}(\/|$)/i.test(u)) { u = 'https://' + u; url.value = u; }
+        if (!/^https?:\/\/\S+\.\S+/i.test(u)) { toast('Collez un lien valide (ex. lecoupablenestpaslea.fr/…)'); return null; }
+        b.officialUrl = u; b.linkDone = true;
+        await doSave(true);
+        if (!silentToast) toast('Lien officiel enregistré ✓');
+        return u;
+      };
       return h('div', { style: 'margin-top:8px' },
         h('div', { style: 'margin:0 0 6px;font-size:13px;color:var(--mut)' }, 'Lien du site officiel :'),
         url,
-        h('div', { style: 'margin:8px 0 6px' }, h('button', {
-          class: 'btn' + (step === 'done' || (!sol || !sol.solved) ? ' pri' : ''),
-          style: 'width:100%',
-          onclick: () => {
-            let u = url.value.trim();
-            if (/^(?!https?:)[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}(\/|$)/i.test(u)) { u = 'https://' + u; url.value = u; }
-            if (!/^https?:\/\//i.test(u)) return toast('Collez un lien valide');
-            b.officialUrl = u; changed(true); window.open(u, '_blank', 'noopener');
-          }
-        }, 'Ouvrir le site officiel')),
+        h('div', { class: 'aid-btns', style: 'margin:8px 0 6px' },
+          h('button', {
+            class: 'btn sm',
+            onclick: () => normalizeAndSaveUrl(false)
+          }, 'Enregistrer le lien'),
+          h('button', {
+            class: 'btn sm' + (step === 'done' || (!sol || !sol.solved) ? ' pri' : ''),
+            onclick: async () => {
+              const u = await normalizeAndSaveUrl(true);
+              if (u) window.open(u, '_blank', 'noopener');
+            }
+          }, 'Ouvrir le site officiel')),
         showManualButtons ? h('div', { class: 'aid-btns', style: 'margin-top:8px' },
           h('button', {
             class: 'btn bad sm',
@@ -4348,7 +5958,7 @@ async function getGray(i) {
 /* ---------------------------------------------------------------- visionneuse */
 const V = (() => {
   let vp, stage, doc, book, dynData = null, dynStageEl = null, dynCardMap = new Map(), pages = [], TW = 0, TH = 0, s = 1, tx = 0, ty = 0, GAP = 8, M = 8, MAXZ = 6;
-  let ready = false, laid = false, userMoved = false, snapT = 0;
+  let ready = false, laid = false, userMoved = false, snapT = 0, crispScale = 1;
   let dynNativePaged = false, dynSourceEntries = [], dynSig = '', isRebuildingDyn = false;
   let ptrs = new Map(), gest = null, raf = 0, vis = 0, hiT = 0, posT = 0, pinchUntil = 0, lastTap = { t: 0, x: 0, y: 0 }, docGen = 0, lastDynSid = null, lastDynRefSid = null;
   const dpr = Math.min(window.devicePixelRatio || 1, 3);
@@ -4390,7 +6000,7 @@ const V = (() => {
     api.goTo(p, false);
   };
   api.unload = () => {
-    ready = false; laid = false; docGen++; pages = []; dynData = null; dynStageEl = null; dynCardMap.clear(); lastDynSid = null; lastDynRefSid = null;
+    exitCrisp(); ready = false; laid = false; docGen++; pages = []; dynData = null; dynStageEl = null; dynCardMap.clear(); lastDynSid = null; lastDynRefSid = null;
     dynNativePaged = false; dynSourceEntries = []; dynSig = '';
     if (stage) stage.innerHTML = ''; doc = null; grayCache.clear();
     const zr = $('#zrst'); if (zr) zr.classList.add('hidden');
@@ -4399,21 +6009,7 @@ const V = (() => {
   api.resetZoom = () => { if (!vp || (!doc && !dynData)) return; zoomAt(vp.clientWidth / 2, vp.clientHeight / 2, 1); };
 
   const DYN_SKIP_KEYS = new Set(['id', 'page_num', 'ordre_page', 'nouvelle_ligne', 'nom', 'atelier', 'poste', 'anciennete', 'code', 'img', 'badges', 'badgeGroups']);
-  const initialsOf = n => String(n || '?').trim().split(/[\s-]+/).slice(0, 2).map(w => w[0] || '').join('').toUpperCase() || '?';
   const isChipsList = list => list.length > 0 && list.every(x => !x.img && !x.atelier && !x.poste && x.anciennete == null && !x.code && !(x.badges && x.badges.length) && !(x.badgeGroups && x.badgeGroups.length));
-  function mkBadgeEl(bg, dyn) {
-    const u = dynAssetUrl(dyn, bg);
-    if (u) return h('img', { class: 'dbadge', src: u, alt: '', loading: 'lazy' });
-    const bn = baseName(bg), active = /_1\.[a-z]+$/i.test(bn), idxM = bn.match(/(\d+)/);
-    const kind = idxM ? parseInt(idxM[1], 10) % 4 : 0;
-    const glyph = [
-      '<circle cx="10" cy="9" r="3"/><path d="M10 12v5M10 15h2.5"/>',
-      '<rect x="6" y="8.5" width="8" height="6.5" rx="1"/><path d="M10 8.5V15M6 11h8M8 8.5c0-1.5 2-1.5 2 0s2-1.5 2 0"/>',
-      '<rect x="5.5" y="7.5" width="9" height="6" rx="1"/><path d="M5.5 8l4.5 3.5L14.5 8"/>',
-      '<path d="M10 6.5c2 0 3.5 1.8 3.5 4 0 2-1.5 3.5-3.5 3.5s-3.5-1.5-3.5-3.5c0-2.2 1.5-4 3.5-4z"/><path d="M7.5 7L6 4.5M12.5 7L14 4.5"/>'
-    ][kind];
-    return h('span', { class: 'dbadge-fb' + (active ? ' on' : ''), html: `<svg viewBox="0 0 20 20">${glyph}</svg>` });
-  }
   function dynCrossSvg(col, strokeW = 12) {
     const sh = S.settings.shape || 'cross';
     let inner = '<path d="M14 14L86 86M86 14L14 86"/>';
@@ -4601,6 +6197,7 @@ const V = (() => {
     pgEl.dataset.fitSig = sig;
     chipsEl.style.removeProperty('--chip-fs');
     chipsEl.style.removeProperty('--chip-gap');
+    chipsEl.style.removeProperty('--chip-cgap');
     chipsEl.style.removeProperty('--chip-lh');
     parchEl.style.removeProperty('--parch-py');
     pgEl.style.minHeight = '';
@@ -4615,24 +6212,32 @@ const V = (() => {
     parchEl.style.flex = '0 0 auto';
 
     const isFitLines = chipsEl.classList.contains('fit-lines');
+    const isFlow = chipsEl.classList.contains('flow');
     const avail = chipsEl.clientWidth;
     let fs = isFitLines ? 15.5 : 15;
     if (isFitLines && avail > 40) {
       chipsEl.style.setProperty('--chip-fs', fs + 'px');
+      chipsEl.style.setProperty('--chip-cgap', Math.max(5, Math.round(fs * 0.56)) + 'px');
       const lines = [...chipsEl.querySelectorAll('.dline')];
       let maxW = 0;
       for (const ln of lines) if (ln.scrollWidth > maxW) maxW = ln.scrollWidth;
       if (maxW > avail) {
         fs = clamp((fs * (avail - 3)) / maxW, 6.5, 15.5);
         chipsEl.style.setProperty('--chip-fs', fs.toFixed(2) + 'px');
+        chipsEl.style.setProperty('--chip-cgap', Math.max(4, Math.round(fs * 0.54)) + 'px');
         for (let step = 0; step < 8; step++) {
           maxW = 0;
           for (const ln of lines) if (ln.scrollWidth > maxW) maxW = ln.scrollWidth;
           if (maxW <= avail || fs <= 6.5) break;
           fs = Math.max(6.5, fs - 0.35);
           chipsEl.style.setProperty('--chip-fs', fs.toFixed(2) + 'px');
+          chipsEl.style.setProperty('--chip-cgap', Math.max(4, Math.round(fs * 0.54)) + 'px');
         }
       }
+    } else if (isFlow) {
+      chipsEl.style.setProperty('--chip-fs', fs + 'px');
+      chipsEl.style.setProperty('--chip-cgap', Math.max(6, Math.round(fs * 0.65)) + 'px');
+      chipsEl.style.setProperty('--chip-gap', Math.max(4, Math.round(fs * 0.38)) + 'px');
     }
 
     const maxParchH = (!fitWidthOnly && vh > 140) ? Math.max(140, vh - 20) : 0;
@@ -4644,10 +6249,12 @@ const V = (() => {
         const ratio = maxParchH / Math.max(1, parchEl.offsetHeight);
         fs = clamp(fs * Math.sqrt(ratio), 5.5, fs);
         chipsEl.style.setProperty('--chip-fs', fs.toFixed(2) + 'px');
+        chipsEl.style.setProperty('--chip-cgap', Math.max(4, Math.round(fs * 0.6)) + 'px');
         for (let step = 0; step < 18; step++) {
           if (parchEl.offsetHeight <= maxParchH || fs <= 5.5) break;
           fs = Math.max(5.5, fs - 0.45);
           chipsEl.style.setProperty('--chip-fs', fs.toFixed(2) + 'px');
+          chipsEl.style.setProperty('--chip-cgap', Math.max(4, Math.round(fs * 0.6)) + 'px');
         }
         if (parchEl.offsetHeight > maxParchH) {
           chipsEl.style.setProperty('--chip-gap', '0px');
@@ -4662,59 +6269,465 @@ const V = (() => {
     pgEl.style.alignSelf = '';
     parchEl.style.flex = '';
   }
-  function fitDynCards(pgEl, vh = 0) {
+  function computeHzCardGrid(vw, vh, hasImgsMeta, cachedLayout = null) {
+    const locked = hasDynLineBreaks(dynData);
+    const ui = normUI();
+    const pref = locked ? 0 : (ui.dynColsHz || 0);
+    const layout = cachedLayout || getDynCardLayout(book, dynData);
+    const isPagedCards = dynNativePaged;
+    const availW = Math.max(220, vw - 16);
+    const availH = Math.max(160, vh - 16);
+    const gapFor = c => (c >= 5 ? 5 : c === 4 ? 6 : c === 3 ? 7 : c === 1 ? 12 : 8);
+    const allCardLists = dynSourceEntries
+      .map(([, items]) => items.map(x => x.s))
+      .filter(list => list.length && !isChipsList(list));
+    const flatCards = allCardLists.flat();
+    const maxPerPage = isPagedCards ? Math.max(1, ...allCardLists.map(l => l.length)) : 0;
+    const baseCands = availW >= 960 ? [2, 3, 4, 5, 6] : availW >= 620 ? [2, 3, 4, 5] : [2, 3, 4, 5];
+    const cands = pref > 0
+      ? [pref]
+      : (isPagedCards && maxPerPage === 1 ? [1] : (isPagedCards && maxPerPage === 2 && availH > availW * 1.15 ? [1, 2] : baseCands));
+    const mediaEnabled = layout.items.some(it => it.key === 'media' && it.show);
+    const hasPortrait = mediaEnabled && (hasImgsMeta || flatCards.some(x => !!x.img));
+    const idealAspect = layout.mode === 'free' ? clamp(layout.ratio || 1.15, 0.72, 1.5) : (hasPortrait ? 1.2 : 0.78);
+
+    const textCount = layout.items.filter(it => it.show && it.key !== 'media' && it.key !== 'badges').length;
+    const hasBadges = layout.items.some(it => it.show && it.key === 'badges');
+    let chosen = null;
+
+    if (isPagedCards) {
+      let bestScore = -1e9;
+      for (const c of cands) {
+        if (pref === 0 && c > maxPerPage) continue;
+        const gap = gapFor(c);
+        const rows = Math.max(1, Math.ceil(maxPerPage / c));
+        const cellW = (availW - (c - 1) * gap) / c;
+        const cellH = (availH - (rows - 1) * gap) / rows;
+        const aspect = cellH / Math.max(24, cellW);
+        const emptySlots = c * rows - maxPerPage;
+        const lineH = cellH < 102 ? 9.5 : cellH < 132 ? 11.5 : 14;
+        const estTextH = layout.mode === 'free' ? Math.max(16, textCount * 8) : (textCount * lineH + (hasBadges ? 15 : 0) + 12);
+        const availImgH = hasPortrait ? Math.max(0, cellH - estTextH) : cellH;
+        const imgSide = hasPortrait ? Math.min(cellW - 10, availImgH) : 0;
+        const aspectPenalty = Math.abs(Math.log(Math.max(0.28, aspect / idealAspect))) * 95;
+        const tooNarrow = cellW < 76 ? (76 - cellW) * 3.5 : 0;
+        const tooShort = (hasPortrait && availImgH < 26) ? (26 - availImgH) * 8 : (cellH < 64 ? (64 - cellH) * 6 : 0);
+        const score = (hasPortrait ? imgSide * 2.2 : Math.min(cellW, cellH) * 1.4) + cellW * 0.4 - emptySlots * 34 - aspectPenalty - tooNarrow - tooShort;
+        if (!chosen || score > bestScore) {
+          bestScore = score;
+          chosen = { cols: c, rows, gap, cellW, cellH, zoom: 1 };
+        }
+      }
+    } else {
+      let bestScore = -1e9;
+      for (const c of cands) {
+        const gap = gapFor(c);
+        const cellW = (availW - (c - 1) * gap) / c;
+        const minCardH = layout.mode === 'free'
+          ? clamp(cellW * (layout.ratio || 0.85), 76, 180)
+          : (textCount * 12 + (hasBadges ? 14 : 0) + (hasPortrait ? Math.max(46, cellW * 0.45) : 14) + 12);
+        const maxRows = Math.max(1, Math.floor((availH + gap) / (minCardH + gap)));
+        const idealCardH = Math.max(minCardH, cellW * idealAspect);
+        const targetRows = Math.max(1, Math.round((availH + gap) / (idealCardH + gap)));
+        const rows = clamp(targetRows, 1, maxRows);
+        const cellH = (availH - (rows - 1) * gap) / rows;
+        const aspect = cellH / Math.max(24, cellW);
+        const aspectPenalty = Math.abs(Math.log(Math.max(0.3, aspect / idealAspect))) * 145;
+        const tooNarrow = cellW < 88 ? (88 - cellW) * 4 : 0;
+        const score = cellW + rows * 16 - aspectPenalty - tooNarrow;
+        if (!chosen || score > bestScore) {
+          bestScore = score;
+          chosen = { cols: c, rows, gap, cellW, cellH, zoom: 1 };
+        }
+      }
+    }
+    return chosen || { cols: 2, rows: 2, gap: 8, cellW: availW / 2, cellH: availH / 2, zoom: 1 };
+  }
+  function applyHzFixedGridStyle(gridEl, cfg) {
+    if (!gridEl || !cfg) return;
+    gridEl.classList.add('hz-fixed');
+    gridEl.classList.toggle('hz-mini', cfg.cellH < 104 || cfg.cellW < 88);
+    gridEl.classList.toggle('hz-tight', cfg.cellH >= 104 && (cfg.cellH < 146 || cfg.cellW < 118));
+    gridEl.style.setProperty('--dcol', String(cfg.cols));
+    gridEl.style.setProperty('--drow', String(cfg.rows));
+    gridEl.style.setProperty('--card-gap', cfg.gap + 'px');
+    gridEl.style.removeProperty('zoom');
+    gridEl.style.removeProperty('width');
+    gridEl.style.removeProperty('height');
+  }
+  function fitFreeCardsInPage(pgEl) {
+    const cards = pgEl.querySelectorAll('.dcard.is-free');
+    if (!cards.length) return;
+    // Pass 1: reset prior runtime auto-fit & apply proportional editor->live aspect-ratio conversion
+    const activeCards = [];
+    for (let i = 0; i < cards.length; i++) {
+      const card = cards[i];
+      if (card.style.display === 'none' || card.classList.contains('is-hidden')) continue;
+      if (card.dataset.afApplied) {
+        card.style.removeProperty('--af-ar-s');
+        const els = card.querySelectorAll('.df-item');
+        for (let j = 0; j < els.length; j++) {
+          const el = els[j];
+          el.style.removeProperty('--af-dx');
+          el.style.removeProperty('--af-dy');
+          el.style.removeProperty('--af-ar-dy');
+          el.style.removeProperty('--af-s');
+          el.style.removeProperty('max-width');
+          if (el.classList.contains('df-media')) {
+            el.style.removeProperty('width');
+            el.style.removeProperty('height');
+          }
+        }
+        delete card.dataset.afApplied;
+      }
+      activeCards.push(card);
+    }
+    if (!activeCards.length) return;
+
+    // Pass 1b: match exact height-% proportions of photo, fonts, badges, and top/bottom gaps from editor aspect ratio
+    for (let i = 0; i < activeCards.length; i++) {
+      const card = activeCards[i];
+      const cw = card.offsetWidth;
+      const ch = card.offsetHeight;
+      if (cw < 32 || ch < 32) continue;
+      const edAr = parseFloat(card.dataset.edAr || card.style.getPropertyValue('--free-ar')) || 0.82;
+      const arLive = cw / ch;
+      let arScale = 1;
+      if (arLive > edAr + 0.01) {
+        const fHEd = Math.min(0.082 * edAr, 0.105);
+        const fHLive = Math.min(0.082 * arLive, 0.105);
+        arScale = clamp(fHEd / Math.max(0.001, fHLive), 0.55, 1);
+        card.style.setProperty('--af-ar-s', arScale.toFixed(3));
+        card.dataset.afApplied = '1';
+      }
+      const mediaEl = card.querySelector('.df-item.df-media');
+      if (mediaEl && Math.abs(arLive - edAr) > 0.015) {
+        const fw = parseFloat(mediaEl.style.getPropertyValue('--fw')) || 44;
+        const mY = parseFloat(mediaEl.style.getPropertyValue('--fy')) || 30;
+        const mHEd = Math.min(fw * edAr, fw);
+        const mSizePx = Math.min((fw / 100) * cw, (mHEd / 100) * ch);
+        mediaEl.style.width = `${mSizePx.toFixed(1)}px`;
+        mediaEl.style.height = `${mSizePx.toFixed(1)}px`;
+        card.dataset.afApplied = '1';
+        const mHLive = (mSizePx / ch) * 100;
+        if (Math.abs(mHLive - mHEd) > 0.5) {
+          const mTopEd = clamp(mY - mHEd / 2, 1, 90);
+          const mBotEd = clamp(mY + mHEd / 2, 10, 99);
+          const mTopLive = clamp(mY - mHLive / 2, 1, 90);
+          const mBotLive = clamp(mY + mHLive / 2, 10, 99);
+          const els = card.querySelectorAll('.df-item:not(.df-media)');
+          for (let j = 0; j < els.length; j++) {
+            const el = els[j];
+            const fy = parseFloat(el.style.getPropertyValue('--fy'));
+            if (isNaN(fy)) continue;
+            let fyLive = fy;
+            if (fy < mTopEd) {
+              fyLive = (fy / mTopEd) * mTopLive;
+            } else if (fy > mBotEd) {
+              fyLive = mBotLive + ((fy - mBotEd) / Math.max(1, 100 - mBotEd)) * (100 - mBotLive);
+            }
+            const dPx = ((fyLive - fy) / 100) * ch;
+            if (Math.abs(dPx) > 0.3) el.style.setProperty('--af-ar-dy', `${dPx.toFixed(1)}px`);
+          }
+        }
+      }
+    }
+
+    // Pass 2: batched geometry reads & non-destructive adjustment planning
+    const cardPlans = [];
+    for (let i = 0; i < activeCards.length; i++) {
+      const card = activeCards[i];
+      const cw = card.offsetWidth;
+      const ch = card.offsetHeight;
+      if (cw < 32 || ch < 32) continue;
+      const cr = card.getBoundingClientRect();
+      if (cr.width < 1 || cr.height < 1) continue;
+      const sx = cw / cr.width;
+      const sy = ch / cr.height;
+      const padX = Math.max(3, cw * 0.028);
+      const padY = Math.max(2, ch * 0.02);
+      const availW = Math.max(18, cw - 2 * padX);
+      const pinBottom = Math.min(ch * 0.12, 10);
+
+      const nodes = card.querySelectorAll('.df-item');
+      const entries = [];
+      for (let j = 0; j < nodes.length; j++) {
+        const el = nodes[j];
+        if (el.offsetWidth === 0 && el.offsetHeight === 0) continue;
+        const r = el.getBoundingClientRect();
+        const isMedia = el.classList.contains('df-media');
+        const isBadges = el.classList.contains('df-badges');
+        const isRow = el.classList.contains('df-row');
+        const isWrap = el.classList.contains('is-wrap');
+        const left = (r.left - cr.left) * sx;
+        const right = (r.right - cr.left) * sx;
+        const top = (r.top - cr.top) * sy;
+        const bottom = (r.bottom - cr.top) * sy;
+        const w = Math.max(1, right - left);
+        const h = Math.max(1, bottom - top);
+        let natW = w;
+        if (!isMedia && !isBadges && !isWrap) {
+          if (isRow) {
+            const kids = el.children;
+            let sum = 0;
+            for (let k = 0; k < kids.length; k++) {
+              sum += Math.max(kids[k].scrollWidth || 0, kids[k].offsetWidth || 0);
+            }
+            const cs = getComputedStyle(el);
+            const gapPx = parseFloat(cs.columnGap || cs.gap || '0') || 0;
+            natW = Math.max(w, sum + Math.max(0, kids.length - 1) * gapPx);
+          } else {
+            natW = Math.max(w, el.scrollWidth || 0);
+          }
+        }
+        entries.push({
+          el, isMedia, isBadges, isRow, isWrap,
+          origT: top, origB: bottom,
+          l: left, r: right, t: top, b: bottom,
+          w, h, natW,
+          cx: (left + right) / 2,
+          cy: (top + bottom) / 2,
+          dx: 0, dy: 0, scale: 1,
+          needMaxW: false
+        });
+      }
+      if (!entries.length) continue;
+
+      const setWidth = (e, newW) => {
+        if (e.el.classList.contains('ax-l')) e.r = e.l + newW;
+        else if (e.el.classList.contains('ax-r')) e.l = e.r - newW;
+        else { e.l = e.cx - newW / 2; e.r = e.cx + newW / 2; }
+        e.w = newW;
+        e.cx = (e.l + e.r) / 2;
+      };
+      const shiftX = (e, d) => { e.l += d; e.r += d; e.cx += d; e.dx += d; };
+      const shiftY = (e, d) => { e.t += d; e.b += d; e.cy += d; e.dy += d; };
+
+      // Step A1: shift horizontally to keep every element strictly inside [padX, cw - padX]; shrink only if wider than the whole card
+      for (const e of entries) {
+        if (e.isMedia) continue;
+        if (e.natW > availW + 0.5) {
+          const sc = Math.max(0.45, availW / e.natW);
+          e.scale = Math.min(e.scale, sc);
+          setWidth(e, e.natW * sc);
+        }
+        if (e.l < padX) shiftX(e, padX - e.l);
+        if (e.r > cw - padX) shiftX(e, (cw - padX) - e.r);
+        if (e.l < padX) shiftX(e, padX - e.l);
+      }
+
+      // Step A2: prevent same-line horizontal overlaps between separate items
+      const minHGap = Math.max(3, cw * 0.025);
+      const nonMedia = entries.filter(e => !e.isMedia);
+      const hRows = [];
+      for (const e of nonMedia.slice().sort((a, b) => a.cy - b.cy)) {
+        const hit = hRows.find(row => Math.abs(row.cy - e.cy) <= Math.max(3, Math.min(row.minH, e.h) * 0.62));
+        if (hit) {
+          hit.items.push(e);
+          hit.minH = Math.min(hit.minH, e.h);
+          hit.cy = hit.items.reduce((s, x) => s + x.cy, 0) / hit.items.length;
+        } else {
+          hRows.push({ cy: e.cy, minH: e.h, items: [e] });
+        }
+      }
+      for (const row of hRows) {
+        if (row.items.length < 2) continue;
+        row.items.sort((a, b) => a.cx - b.cx);
+        let overlap = false;
+        for (let k = 0; k < row.items.length - 1; k++) {
+          if (row.items[k].r + minHGap > row.items[k + 1].l) { overlap = true; break; }
+        }
+        if (!overlap) continue;
+        const totItemsW = row.items.reduce((s, x) => s + x.w, 0);
+        const totGapW = minHGap * (row.items.length - 1);
+        if (totItemsW + totGapW > availW) {
+          const factor = Math.max(0.45, (availW - totGapW) / Math.max(1, totItemsW));
+          for (const x of row.items) {
+            x.scale = Math.min(x.scale, factor);
+            setWidth(x, x.w * factor);
+          }
+        }
+        for (let k = 0; k < row.items.length - 1; k++) {
+          const a = row.items[k], b = row.items[k + 1];
+          const ov = (a.r + minHGap) - b.l;
+          if (ov > 0.2) { shiftX(a, -ov / 2); shiftX(b, ov / 2); }
+        }
+        if (row.items[0].l < padX) {
+          let push = padX - row.items[0].l;
+          for (let k = 0; k < row.items.length; k++) {
+            shiftX(row.items[k], push);
+            if (k < row.items.length - 1) {
+              const gap = row.items[k + 1].l - (row.items[k].r + minHGap);
+              push = gap < 0 ? -gap : 0;
+            }
+          }
+        }
+        const lastIdx = row.items.length - 1;
+        if (row.items[lastIdx].r > cw - padX) {
+          let push = row.items[lastIdx].r - (cw - padX);
+          for (let k = lastIdx; k >= 0; k--) {
+            shiftX(row.items[k], -push);
+            if (k > 0) {
+              const gap = row.items[k].l - (row.items[k - 1].r + minHGap);
+              push = gap < 0 ? -gap : 0;
+            }
+          }
+        }
+      }
+      for (const e of nonMedia) {
+        if (e.scale < 0.99 && !e.isWrap) {
+          const nh = (e.origB - e.origT) * e.scale;
+          e.t = e.cy - nh / 2;
+          e.b = e.cy + nh / 2;
+          e.h = nh;
+        }
+      }
+
+      // Step B: resolve vertical overlaps between bands and stay inside [padY, ch - padY]
+      const vMinGap = Math.max(1.5, ch * 0.012);
+      const bands = [];
+      for (const e of entries.slice().sort((a, b) => a.cy - b.cy)) {
+        const hit = !e.isMedia && bands.find(bd => !bd.isMedia && Math.abs(bd.cy - e.cy) <= Math.max(3, Math.min(bd.minH, e.h) * 0.62));
+        if (hit) {
+          hit.items.push(e);
+          hit.minH = Math.min(hit.minH, e.h);
+          hit.t = Math.min(hit.t, e.t);
+          hit.b = Math.max(hit.b, e.b);
+          hit.l = Math.min(hit.l, e.l);
+          hit.r = Math.max(hit.r, e.r);
+          hit.cy = (hit.t + hit.b) / 2;
+        } else {
+          bands.push({ isMedia: e.isMedia, items: [e], minH: e.h, t: e.t, b: e.b, l: e.l, r: e.r, cy: e.cy });
+        }
+      }
+      const shiftBand = (bd, d) => {
+        bd.t += d; bd.b += d; bd.cy += d;
+        for (const it of bd.items) shiftY(it, d);
+      };
+      const bandMinTop = bd => {
+        if (bd.isMedia) return padY;
+        const nearPin = bd.l < cw * 0.58 && bd.r > cw * 0.42;
+        return nearPin ? Math.max(padY, pinBottom) : padY;
+      };
+      for (const bd of bands) {
+        if (bd.isMedia) continue;
+        const minTop = bandMinTop(bd);
+        if (bd.t < minTop) shiftBand(bd, minTop - bd.t);
+        if (bd.b > ch - padY) shiftBand(bd, (ch - padY) - bd.b);
+      }
+      for (let k = 0; k < bands.length - 1; k++) {
+        const up = bands[k], lo = bands[k + 1];
+        if (Math.min(up.r, lo.r) - Math.max(up.l, lo.l) <= -1) continue;
+        const ov = (up.b + vMinGap) - lo.t;
+        if (ov > 0.3) {
+          if (!lo.isMedia) {
+            shiftBand(lo, ov);
+          } else if (!up.isMedia) {
+            // Keep upper text comfortably inside top border; nudge media slightly down for any remaining overlap
+            const minTop = bandMinTop(up);
+            const moveUp = Math.min(ov, Math.max(0, up.t - minTop));
+            if (moveUp > 0.2) shiftBand(up, -moveUp);
+            const rem = ov - moveUp;
+            if (rem > 0.2) shiftBand(lo, rem);
+          }
+        }
+      }
+      const lastB = bands[bands.length - 1];
+      if (lastB && !lastB.isMedia && lastB.b > ch - padY) {
+        shiftBand(lastB, (ch - padY) - lastB.b);
+        for (let k = bands.length - 2; k >= 0; k--) {
+          const up = bands[k], lo = bands[k + 1];
+          if (up.isMedia) break;
+          if (Math.min(up.r, lo.r) - Math.max(up.l, lo.l) <= -1) continue;
+          const ov = (up.b + vMinGap) - lo.t;
+          if (ov > 0.3) shiftBand(up, -ov);
+        }
+      }
+      // Final safety clamp so no text band is ever pushed outside the rounded top/bottom border
+      for (const bd of bands) {
+        if (bd.isMedia) continue;
+        const minTop = bandMinTop(bd);
+        if (bd.t < minTop) shiftBand(bd, minTop - bd.t);
+        if (bd.b > ch - padY) shiftBand(bd, (ch - padY) - bd.b);
+      }
+      // If text stack still collides with media bottom, tighten non-media vertical scale slightly and repack below media
+      const mediaIdx = bands.findIndex(bd => bd.isMedia);
+      if (mediaIdx >= 0 && mediaIdx < bands.length - 1 && bands[mediaIdx + 1].t < bands[mediaIdx].b + 1) {
+        const below = bands.slice(mediaIdx + 1);
+        const availBelow = Math.max(12, (ch - padY) - (bands[mediaIdx].b + vMinGap));
+        const sumH = below.reduce((s, bd) => s + (bd.b - bd.t), 0);
+        const gapsH = Math.max(0, below.length - 1) * vMinGap;
+        if (sumH + gapsH > availBelow) {
+          const vFactor = Math.max(0.62, (availBelow - gapsH * 0.5) / Math.max(1, sumH));
+          let curTop = bands[mediaIdx].b + Math.min(vMinGap, 2);
+          for (const bd of below) {
+            const oldH = bd.b - bd.t;
+            const newH = oldH * vFactor;
+            for (const it of bd.items) {
+              it.scale = Math.min(it.scale, vFactor);
+              const ih = it.b - it.t;
+              const nih = ih * vFactor;
+              it.t = curTop + (newH - nih) / 2;
+              it.b = it.t + nih;
+              it.dy = it.t + nih / 2 - (it.origT + it.origB) / 2;
+            }
+            bd.t = curTop;
+            bd.b = curTop + newH;
+            bd.cy = curTop + newH / 2;
+            curTop += newH + Math.min(vMinGap, Math.max(1, vMinGap * vFactor));
+          }
+        }
+      }
+
+      const writes = [];
+      for (const e of entries) {
+        if (Math.abs(e.dx) > 0.3 || Math.abs(e.dy) > 0.3 || e.scale < 0.99 || e.needMaxW) writes.push(e);
+      }
+      if (writes.length) cardPlans.push({ card, writes, availW });
+    }
+
+    // Pass 3: batched style writes
+    for (let i = 0; i < cardPlans.length; i++) {
+      const { card, writes, availW } = cardPlans[i];
+      card.dataset.afApplied = '1';
+      for (let j = 0; j < writes.length; j++) {
+        const e = writes[j];
+        if (Math.abs(e.dx) > 0.3) e.el.style.setProperty('--af-dx', `${e.dx.toFixed(1)}px`);
+        if (Math.abs(e.dy) > 0.3) e.el.style.setProperty('--af-dy', `${e.dy.toFixed(1)}px`);
+        if (e.scale < 0.99) e.el.style.setProperty('--af-s', e.scale.toFixed(3));
+        if (e.needMaxW) e.el.style.maxWidth = `${Math.ceil(availW)}px`;
+      }
+    }
+  }
+  function fitDynCards(pgEl, vh = 0, hzCfg = null) {
     if (!dynData || !pgEl || pgEl.style.display === 'none') return;
     const gridEl = pgEl.querySelector('.dgrid');
     if (!gridEl) return;
     const hz = horiz();
+    const ui = normUI();
     const freeHide = !!(dynStageEl && dynStageEl.classList.contains('dyn-free') && dynStageEl.classList.contains('hide-hl'));
-    const sig = `c|${Math.round(vp.clientWidth / 4)}|${Math.round(vh / 4)}|${dynNativePaged ? 1 : 0}|${hz ? 1 : 0}|${freeHide ? 1 : 0}|${gridEl.className}`;
+    const sig = `c|${Math.round(vp.clientWidth / 4)}|${Math.round(vh / 4)}|${dynNativePaged ? 1 : 0}|${hz ? 1 : 0}|${freeHide ? 1 : 0}|${hz ? ui.dynColsHz : ui.dynCols}|${dynCardLayoutSig(book, dynData)}|${gridEl.className}`;
     if (pgEl.dataset.fitSig === sig) return;
     pgEl.dataset.fitSig = sig;
+    if (hz && hzCfg) {
+      applyHzFixedGridStyle(gridEl, hzCfg);
+      fitFreeCardsInPage(pgEl);
+      return;
+    }
+    gridEl.classList.remove('hz-fixed', 'hz-tight', 'hz-mini');
     gridEl.style.removeProperty('--card-gap');
     gridEl.style.removeProperty('--card-zoom');
     gridEl.style.removeProperty('--dcol');
-    if (!hz || !dynNativePaged) return;
-    const hdrEl = pgEl.querySelector('.dyn-pg-hdr');
-    const hdrH = hdrEl ? (hdrEl.offsetHeight + 6) : 0;
-    const maxH = vh > 120 ? Math.max(110, vh - hdrH - 16) : 0;
-    if (!maxH) return;
-    pgEl.style.minHeight = '0';
-    pgEl.style.height = 'auto';
-    pgEl.style.alignSelf = 'flex-start';
-    gridEl.style.flex = '0 0 auto';
-    const curH = () => gridEl.getBoundingClientRect().height || gridEl.scrollHeight || 0;
-    if (curH() > maxH) {
-      const locked = hasDynLineBreaks(dynData);
-      const pref = locked ? 0 : (normUI().dynCols || 0);
-      if (pref === 0) {
-        let curC = parseInt(dynStageEl.style.getPropertyValue('--dcol') || '2', 10) || 2;
-        while (curC < 7 && curH() > maxH) {
-          curC++;
-          gridEl.style.setProperty('--dcol', String(curC));
-          gridEl.className = 'dgrid cols-' + curC;
-        }
-      }
-      if (curH() > maxH) {
-        gridEl.style.setProperty('--card-gap', '4px');
-      }
-      // Multi-pass zoom using rendered bounding height so ALL cards fit regardless of column count
-      let z = 1;
-      for (let pass = 0; pass < 3; pass++) {
-        const hNow = curH();
-        if (hNow <= maxH) break;
-        z = clamp(z * ((maxH - 2) / Math.max(1, hNow)), 0.2, 0.99);
-        gridEl.style.setProperty('--card-zoom', z.toFixed(3));
-      }
-    }
-    pgEl.style.minHeight = '';
-    pgEl.style.height = '';
-    pgEl.style.alignSelf = '';
-    gridEl.style.flex = '';
+    gridEl.style.removeProperty('--drow');
+    gridEl.style.removeProperty('zoom');
+    gridEl.style.removeProperty('width');
+    gridEl.style.removeProperty('height');
+    fitFreeCardsInPage(pgEl);
   }
   function dynColsValue(vw) {
     const locked = hasDynLineBreaks(dynData);
-    const pref = locked ? 0 : (normUI().dynCols || 0);
+    const ui = normUI();
+    const pref = locked ? 0 : ((horiz() ? ui.dynColsHz : ui.dynCols) || 0);
     const cols = pref > 0 ? pref : (vw >= 1020 ? 5 : vw >= 720 ? 4 : vw >= 480 ? 3 : 2);
     return { locked, pref, cols };
   }
@@ -4725,33 +6738,114 @@ const V = (() => {
       h('span', { class: 'dcnom' }, s.nom || sid),
       mkSvg);
   }
-  function buildCardNode(s, sid, hasImgsMeta) {
+  function buildCardNode(s, sid, hasImgsMeta, cachedLayout = null) {
+    const layout = cachedLayout || getDynCardLayout(book, dynData);
     const imgUrl = dynAssetUrl(dynData, s.img);
+    const badgeList = [...(s.badges || []), ...((s.badgeGroups || []).flat())].filter(Boolean);
     const mkSvg = document.createElementNS(NS, 'svg');
-    mkSvg.setAttribute('class', 'dmark'); mkSvg.setAttribute('viewBox', '0 0 100 100'); mkSvg.setAttribute('preserveAspectRatio', 'none');
-    const media = (imgUrl || s.img || hasImgsMeta)
+    mkSvg.setAttribute('class', layout.mode === 'free' ? 'dmark dmark-free' : 'dmark');
+    mkSvg.setAttribute('viewBox', '0 0 100 100');
+    mkSvg.setAttribute('preserveAspectRatio', 'none');
+
+    if (layout.mode === 'free') {
+      const edRatio = String(layout.ratio || 0.82);
+      const card = h('div', { class: 'dcard is-free', 'data-sid': sid, 'data-ed-ar': edRatio }, h('span', { class: 'dpin', 'aria-hidden': 'true' }));
+      card.style.setProperty('--free-ar', edRatio);
+      const renderGroups = buildFreeRenderGroups(layout.items);
+      for (const g of renderGroups) {
+        const lead = g.items[0];
+        if (g.items.length > 1) {
+          const children = [];
+          for (const item of g.items) {
+            if (item.key === 'media') {
+              if (!(imgUrl || s.img || hasImgsMeta)) continue;
+              const mEl = h('span', { class: 'df-ritem df-rmedia' },
+                imgUrl ? h('img', { class: 'dphoto', src: imgUrl, alt: s.nom || '', loading: 'lazy', decoding: 'async' })
+                  : h('div', { class: 'dnoimg' }, h('span', {}, initialsOf(s.nom))));
+              mEl.style.setProperty('--fw', String(item.fw || 44));
+              children.push(mEl);
+            } else if (item.key === 'badges') {
+              if (!badgeList.length) continue;
+              const bEl = h('span', { class: 'df-ritem df-rbadges' }, badgeList.map(bg => mkBadgeEl(bg, dynData)));
+              bEl.style.setProperty('--fs', String(item.size || 1));
+              children.push(bEl);
+            } else {
+              const val = getCardFieldValue(s, item, sid);
+              if (!val) continue;
+              const stCls = item.style === 'title' ? 'st-title' : item.style === 'band' ? 'st-band' : item.style === 'code' ? 'st-code' : 'st-normal';
+              const tEl = h('span', { class: `df-ritem ${stCls}` }, item.showLabel ? `${item.label} : ${val}` : val);
+              tEl.style.setProperty('--fs', String(item.size || 1));
+              children.push(tEl);
+            }
+          }
+          if (!children.length) continue;
+          const rowEl = h('div', { class: `df-item df-row ax-${lead.ax || 'c'}` }, ...children);
+          rowEl.style.setProperty('--rg', String(lead.rowGap != null ? lead.rowGap : 0.35));
+          rowEl.style.setProperty('--fx', String(lead.x != null ? lead.x : 50));
+          rowEl.style.setProperty('--fy', String(lead.y != null ? lead.y : 50));
+          card.append(rowEl);
+          continue;
+        }
+        const item = lead;
+        let el = null;
+        const axCls = 'ax-' + (item.ax || 'c');
+        if (item.key === 'media') {
+          if (!(imgUrl || s.img || hasImgsMeta)) continue;
+          el = h('div', { class: `df-item df-media ${axCls}` },
+            imgUrl ? h('img', { class: 'dphoto', src: imgUrl, alt: s.nom || '', loading: 'lazy', decoding: 'async' })
+              : h('div', { class: 'dnoimg' }, h('span', {}, initialsOf(s.nom))));
+          el.style.setProperty('--fw', String(item.fw || 44));
+        } else if (item.key === 'badges') {
+          if (!badgeList.length) continue;
+          el = h('div', { class: `df-item df-badges ${axCls}` }, badgeList.map(bg => mkBadgeEl(bg, dynData)));
+          el.style.setProperty('--fs', String(item.size || 1));
+        } else {
+          const val = getCardFieldValue(s, item, sid);
+          if (!val) continue;
+          const stCls = item.style === 'title' ? 'st-title' : item.style === 'band' ? 'st-band' : item.style === 'code' ? 'st-code' : 'st-normal';
+          const taCls = item.ta ? ' ta-' + item.ta : '';
+          const wrapCls = item.wrap ? ' is-wrap' : '';
+          el = h('div', { class: `df-item ${stCls} ${axCls}${taCls}${wrapCls}` }, item.showLabel ? `${item.label} : ${val}` : val);
+          el.style.setProperty('--fs', String(item.size || 1));
+        }
+        el.style.setProperty('--fx', String(item.x != null ? item.x : 50));
+        el.style.setProperty('--fy', String(item.y != null ? item.y : 50));
+        card.append(el);
+      }
+      card.append(mkSvg);
+      return card;
+    }
+
+    const mediaItem = layout.items.find(it => it.key === 'media');
+    const showMedia = !mediaItem || mediaItem.show;
+    const media = (showMedia && (imgUrl || s.img || hasImgsMeta))
       ? h('div', { class: 'dmedia' },
           imgUrl ? h('img', { class: 'dphoto', src: imgUrl, alt: s.nom || '', loading: 'lazy', decoding: 'async' })
             : h('div', { class: 'dnoimg' }, h('span', {}, initialsOf(s.nom))),
           mkSvg)
       : h('div', { class: 'dmedia dmedia-txt' }, mkSvg);
-    const extras = [];
-    for (const [key, val] of Object.entries(s)) {
-      if (DYN_SKIP_KEYS.has(key) || val == null || val === '') continue;
-      if (Array.isArray(val)) continue;
-      extras.push(h('div', { class: 'dinfo' }, String(val)));
+    const ordered = [];
+    let svgPlaced = false;
+    for (const item of layout.items) {
+      if (!item.show) continue;
+      if (item.key === 'media') {
+        ordered.push(media);
+        svgPlaced = true;
+      } else if (item.key === 'badges') {
+        if (badgeList.length) ordered.push(h('div', { class: 'dbadges' }, badgeList.map(bg => mkBadgeEl(bg, dynData))));
+      } else {
+        const val = getCardFieldValue(s, item, sid);
+        if (!val) continue;
+        const txt = item.showLabel ? `${item.label} : ${val}` : val;
+        const cls = item.style === 'title' ? 'dnom' : item.style === 'band' ? 'datelier' : item.style === 'code' ? 'dcode' : 'dinfo';
+        const taCls = item.ta ? ' dta-' + item.ta : '';
+        ordered.push(h('div', { class: cls + taCls }, txt));
+      }
     }
-    const badgeList = [...(s.badges || []), ...((s.badgeGroups || []).flat())].filter(Boolean);
+    if (!svgPlaced) ordered.unshift(h('div', { class: 'dmedia dmedia-txt' }, mkSvg));
     return h('div', { class: 'dcard', 'data-sid': sid },
       h('span', { class: 'dpin', 'aria-hidden': 'true' }),
-      media,
-      h('div', { class: 'dnom' }, s.nom || (`Suspect ${sid}`)),
-      s.atelier ? h('div', { class: 'datelier' }, s.atelier) : null,
-      s.poste ? h('div', { class: 'dinfo' }, s.poste) : null,
-      s.anciennete != null ? h('div', { class: 'dinfo' }, typeof s.anciennete === 'number' ? `Ancienneté : ${s.anciennete} ans` : String(s.anciennete)) : null,
-      s.code ? h('div', { class: 'dcode' }, `Code : ${s.code}`) : null,
-      ...extras,
-      badgeList.length ? h('div', { class: 'dbadges' }, badgeList.map(bg => mkBadgeEl(bg, dynData))) : null);
+      ...ordered);
   }
   function paintDynMarks() {
     if (!dynData || !book) return;
@@ -4784,20 +6878,24 @@ const V = (() => {
       const vw = vp.clientWidth || window.innerWidth || 375;
       const vh = vp.clientHeight || window.innerHeight || 600;
       const hz = horiz();
+      const layout = getDynCardLayout(book, dynData);
+      const laySig = dynCardLayoutSig(book, dynData, layout);
       const { locked, pref, cols } = dynColsValue(vw);
       const hideFree = !!book.hideHl && !dynOrderMatters(book, dynData);
+      const allNames = dynSourceEntries.length > 0 && dynSourceEntries.every(([, items]) => isChipsList(items.map(x => x.s)));
       let anchorSid = null;
       if (preserveAnchor && laid) {
         const cand = findAnchorCandidates();
         anchorSid = (cand && cand.list && cand.list[0] && cand.list[0].sid) || lastDynSid || null;
       }
-      dynSig = `${hz ? 'h' : 'v'}|${cols}|${pref}|${Math.round(vw / 4)}|${Math.round(vh / 4)}|${hideFree ? 1 : 0}`;
+      dynSig = `${hz ? 'h' : 'v'}|${cols}|${pref}|${Math.round(vw / 4)}|${Math.round(vh / 4)}|${hideFree ? 1 : 0}|${laySig}`;
       pages = [];
       dynCardMap.clear();
       stage.innerHTML = '';
       dynStageEl = h('div', { id: 'dynstage' });
       dynStageEl.classList.toggle('hz', hz);
       dynStageEl.classList.toggle('is-paged', dynNativePaged);
+      dynStageEl.classList.toggle('has-card-pages', dynNativePaged && !allNames);
       dynStageEl.style.setProperty('--pvh', vh + 'px');
       dynStageEl.style.setProperty('--pvw', vw + 'px');
       dynStageEl.style.setProperty('--dcol', String(cols));
@@ -4805,6 +6903,11 @@ const V = (() => {
       stage.append(dynStageEl);
 
       const hasImgsMeta = !!(dynData.meta && dynData.meta.avec_images);
+      const hzCardCfg = (hz && !allNames) ? computeHzCardGrid(vw, vh, hasImgsMeta, layout) : null;
+      const effCardCols = hzCardCfg ? hzCardCfg.cols : cols;
+      const alignCls = cardAlignClass(layout.align);
+      if (hzCardCfg) dynStageEl.style.setProperty('--dcol', String(hzCardCfg.cols));
+
       const markedSids = new Set();
       if (hideFree) {
         for (const a of (book.ann || [])) {
@@ -4819,37 +6922,48 @@ const V = (() => {
           const pageSids = [];
           if (isChipsList(rawList)) {
             pgEl.classList.add('is-names');
-            const chipsEl = h('div', { class: 'dchips' + (locked ? ' fit-lines' : (pref > 0 ? ' forced cols-' + cols : '')) });
             const hasLines = hasDynLineBreaks(dynData) || items.some(({ s }, k) => k > 0 && s.nouvelle_ligne);
-            let curLine = h('div', { class: 'dline' });
-            items.forEach(({ s, idx }, k) => {
-              const sid = String(s.id != null ? s.id : `${pLabel}_${k + 1}`);
-              pageSids.push(sid);
-              if (k > 0 && (hasLines ? s.nouvelle_ligne : (pref > 0 ? (k % cols === 0) : (k % 5 === 0)))) {
-                if (curLine.children.length) chipsEl.append(curLine);
-                curLine = h('div', { class: 'dline' });
-              }
-              const chip = buildChipNode(s, sid);
-              curLine.append(chip);
-              dynCardMap.set(sid, { el: chip, s, pIdx, idx, isChip: true });
-            });
-            if (curLine.children.length) chipsEl.append(curLine);
+            const useFlow = !hasLines && pref === 0;
+            const chipsEl = h('div', { class: 'dchips' + (locked ? ' fit-lines' : (pref > 0 ? ' forced cols-' + cols : (useFlow ? ' flow' : ''))) });
+            if (useFlow) {
+              items.forEach(({ s, idx }, k) => {
+                const sid = String(s.id != null ? s.id : `${pLabel}_${k + 1}`);
+                pageSids.push(sid);
+                const chip = buildChipNode(s, sid);
+                chipsEl.append(chip);
+                dynCardMap.set(sid, { el: chip, s, pIdx, idx, isChip: true });
+              });
+            } else {
+              let curLine = h('div', { class: 'dline' });
+              items.forEach(({ s, idx }, k) => {
+                const sid = String(s.id != null ? s.id : `${pLabel}_${k + 1}`);
+                pageSids.push(sid);
+                if (k > 0 && (hasLines ? s.nouvelle_ligne : (pref > 0 && (k % cols === 0)))) {
+                  if (curLine.children.length) chipsEl.append(curLine);
+                  curLine = h('div', { class: 'dline' });
+                }
+                const chip = buildChipNode(s, sid);
+                curLine.append(chip);
+                dynCardMap.set(sid, { el: chip, s, pIdx, idx, isChip: true });
+              });
+              if (curLine.children.length) chipsEl.append(curLine);
+            }
             const hasVis = pageSids.some(sid => !markedSids.has(sid));
             if (hideFree && !hasVis) pgEl.classList.add('is-empty-page');
-            if (dynSourceEntries.length > 1) pgEl.append(h('div', { class: 'dyn-pg-hdr' }, `Page ${pLabel}`));
             pgEl.append(h('div', { class: 'dparchment' }, chipsEl));
           } else {
-            const gridEl = h('div', { class: 'dgrid cols-' + cols });
+            pgEl.classList.add('is-cards');
+            const gridEl = h('div', { class: 'dgrid cols-' + effCardCols + alignCls });
+            if (hz && hzCardCfg) applyHzFixedGridStyle(gridEl, hzCardCfg);
             items.forEach(({ s, idx }, k) => {
               const sid = String(s.id != null ? s.id : `${pLabel}_${k + 1}`);
               pageSids.push(sid);
-              const card = buildCardNode(s, sid, hasImgsMeta);
+              const card = buildCardNode(s, sid, hasImgsMeta, layout);
               gridEl.append(card);
               dynCardMap.set(sid, { el: card, s, pIdx, idx, isChip: false });
             });
             const hasVis = pageSids.some(sid => !markedSids.has(sid));
             if (hideFree && !hasVis) pgEl.classList.add('is-empty-page');
-            if (dynSourceEntries.length > 1) pgEl.append(h('div', { class: 'dyn-pg-hdr' }, `Page ${pLabel}`));
             pgEl.append(gridEl);
           }
           dynStageEl.append(pgEl);
@@ -4868,70 +6982,85 @@ const V = (() => {
         dynStageEl.style.width = vw + 'px';
 
         if (!active.length) {
-          const pgEl = h('section', { class: 'dyn-page' + (isChipsList(rawList) ? ' is-names' : ''), 'data-pidx': '0' });
-          if (isChipsList(rawList)) pgEl.append(h('div', { class: 'dparchment' }, h('div', { class: 'dchips' })));
-          else pgEl.append(h('div', { class: 'dgrid cols-' + cols }));
+          const isN = isChipsList(rawList);
+          const pgEl = h('section', { class: 'dyn-page ' + (isN ? 'is-names' : 'is-cards'), 'data-pidx': '0' });
+          if (isN) pgEl.append(h('div', { class: 'dparchment' }, h('div', { class: 'dchips' })));
+          else {
+            const gEl = h('div', { class: 'dgrid cols-' + effCardCols + alignCls });
+            if (hzCardCfg) applyHzFixedGridStyle(gEl, hzCardCfg);
+            pgEl.append(gEl);
+          }
           dynStageEl.append(pgEl);
           pages.push({ el: pgEl, pageNum: 1, sids: [], hidden: false, top: 0, left: 0, w: 1, h: 1 });
         } else if (isChipsList(rawList)) {
           const hasLines = hasDynLineBreaks(dynData) || allItems.some(({ s }, k) => k > 0 && s.nouvelle_ligne);
-          const perRow = locked ? 0 : (pref > 0 ? cols : 5);
-          const lineGroups = [];
-          let curLine = [];
-          if (hasLines) {
-            const origBreakSet = new Set(enriched.filter((it, k) => k > 0 && it.s.nouvelle_ligne).map(it => it.sid));
-            active.forEach((it, k) => {
-              if (k > 0 && origBreakSet.has(it.sid) && curLine.length) {
-                lineGroups.push(curLine);
-                curLine = [];
-              }
-              curLine.push(it);
-            });
-          } else {
-            active.forEach((it, k) => {
-              if (k > 0 && perRow > 0 && k % perRow === 0 && curLine.length) {
-                lineGroups.push(curLine);
-                curLine = [];
-              }
-              curLine.push(it);
-            });
-          }
-          if (curLine.length) lineGroups.push(curLine);
-
+          const useFlow = !hasLines && pref === 0;
+          const measW = Math.min(560, Math.max(240, vw - 20));
           const measPg = h('section', { class: 'dyn-page is-names' });
-          measPg.style.cssText = `width:${Math.min(560, Math.max(240, vw - 20))}px;height:auto;min-height:0;align-self:flex-start;flex:none`;
-          const measChips = h('div', { class: 'dchips' + (locked ? ' fit-lines' : (pref > 0 ? ' forced cols-' + cols : '')) });
+          measPg.style.cssText = `width:${measW}px;height:auto;min-height:0;align-self:flex-start;flex:none`;
+          const measChips = h('div', { class: 'dchips' + (locked ? ' fit-lines' : (pref > 0 ? ' forced cols-' + cols : (useFlow ? ' flow' : ''))) });
           const measParch = h('div', { class: 'dparchment' }, measChips);
           measParch.style.flex = '0 0 auto';
-          const rowRefs = lineGroups.map(grp => {
-            const lnEl = h('div', { class: 'dline' });
-            const chipEls = grp.map(it => {
-              const ch = buildChipNode(it.s, it.sid);
-              lnEl.append(ch);
-              return ch;
-            });
-            measChips.append(lnEl);
-            return { grp, lnEl, chipEls };
-          });
-          measPg.append(measParch);
-          dynStageEl.append(measPg);
 
-          fitParchmentFont(measPg, 0, true);
+          let rowRefs = [];
+          if (useFlow) {
+            const chipItems = active.map(it => {
+              const ch = buildChipNode(it.s, it.sid);
+              measChips.append(ch);
+              return { it, ch };
+            });
+            measPg.append(measParch);
+            dynStageEl.append(measPg);
+            fitParchmentFont(measPg, 0, true);
+            const rowsMap = [];
+            chipItems.forEach(({ it, ch }) => {
+              const r = ch.getBoundingClientRect();
+              const top = Math.round(r.top);
+              const existing = rowsMap.find(x => Math.abs(x.top - top) < 8);
+              if (existing) { existing.grp.push(it); existing.chipEls.push(ch); existing.bot = Math.max(existing.bot, r.bottom); }
+              else rowsMap.push({ top, bot: r.bottom, grp: [it], chipEls: [ch] });
+            });
+            rowRefs = rowsMap.map(r => ({ grp: r.grp, chipEls: r.chipEls, rh: Math.max(18, r.bot - r.top) }));
+          } else {
+            const lineGroups = [];
+            let curLine = [];
+            if (hasLines) {
+              const origBreakSet = new Set(enriched.filter((it, k) => k > 0 && it.s.nouvelle_ligne).map(it => it.sid));
+              active.forEach((it, k) => {
+                if (k > 0 && origBreakSet.has(it.sid) && curLine.length) { lineGroups.push(curLine); curLine = []; }
+                curLine.push(it);
+              });
+            } else {
+              active.forEach((it, k) => {
+                if (k > 0 && cols > 0 && k % cols === 0 && curLine.length) { lineGroups.push(curLine); curLine = []; }
+                curLine.push(it);
+              });
+            }
+            if (curLine.length) lineGroups.push(curLine);
+            rowRefs = lineGroups.map(grp => {
+              const lnEl = h('div', { class: 'dline' });
+              const chipEls = grp.map(it => { const ch = buildChipNode(it.s, it.sid); lnEl.append(ch); return ch; });
+              measChips.append(lnEl);
+              return { grp, lnEl, chipEls, rh: 20 };
+            });
+            measPg.append(measParch);
+            dynStageEl.append(measPg);
+            fitParchmentFont(measPg, 0, true);
+            rowRefs.forEach(ref => {
+              if (pref > 0 && !locked) ref.rh = Math.max(18, ...ref.chipEls.map(ch => ch.getBoundingClientRect().height || 20));
+              else ref.rh = Math.max(18, ref.lnEl.getBoundingClientRect().height || 20);
+            });
+          }
           const fixedFs = measChips.style.getPropertyValue('--chip-fs');
+          const fixedCgap = measChips.style.getPropertyValue('--chip-cgap');
           const rowGap = parseFloat(getComputedStyle(measChips).rowGap) || 6;
           const availLinesH = Math.max(120, vh - 44);
-          const rowHeights = rowRefs.map(({ lnEl, chipEls }) => {
-            if (pref > 0 && !locked) {
-              return Math.max(18, ...chipEls.map(ch => ch.getBoundingClientRect().height || 20));
-            }
-            return Math.max(18, lnEl.getBoundingClientRect().height || 20);
-          });
           measPg.remove();
 
           const pageGroups = [];
           let curPg = [], curH = 0;
-          rowRefs.forEach((ref, rIdx) => {
-            const rh = rowHeights[rIdx];
+          rowRefs.forEach(ref => {
+            const rh = ref.rh;
             const nextH = curPg.length ? (curH + rowGap + rh) : rh;
             if (curPg.length && nextH > availLinesH) {
               pageGroups.push(curPg);
@@ -4946,11 +7075,12 @@ const V = (() => {
 
           pageGroups.forEach((pgRows, pIdx) => {
             const pgEl = h('section', { class: 'dyn-page is-names', 'data-pidx': String(pIdx) });
-            const chipsEl = h('div', { class: 'dchips' + (locked ? ' fit-lines' : (pref > 0 ? ' forced cols-' + cols : '')) });
+            const chipsEl = h('div', { class: 'dchips' + (locked ? ' fit-lines' : (pref > 0 ? ' forced cols-' + cols : (useFlow ? ' flow' : ''))) });
             if (fixedFs) chipsEl.style.setProperty('--chip-fs', fixedFs);
+            if (fixedCgap) chipsEl.style.setProperty('--chip-cgap', fixedCgap);
             const pageSids = [];
             pgRows.forEach(({ grp, lnEl, chipEls }) => {
-              if (pref > 0 && !locked) {
+              if ((pref > 0 && !locked) || useFlow) {
                 grp.forEach((it, idxInRow) => {
                   const ch = chipEls[idxInRow];
                   chipsEl.append(ch);
@@ -4968,70 +7098,32 @@ const V = (() => {
             });
             const hasVis = pageSids.some(sid => !markedSids.has(sid));
             if (hideFree && !hasVis) pgEl.classList.add('is-empty-page');
-            if (pageGroups.length > 1) pgEl.append(h('div', { class: 'dyn-pg-hdr' }, `Page ${pIdx + 1} / ${pageGroups.length}`));
             pgEl.append(h('div', { class: 'dparchment' }, chipsEl));
             dynStageEl.append(pgEl);
             pages.push({ el: pgEl, pageNum: pIdx + 1, sids: pageSids, hidden: false, top: 0, left: 0, w: 1, h: 1 });
           });
         } else {
-          // Cards: build once, measure grid rows, pack whole rows per virtual horizontal page
-          const measPg = h('section', { class: 'dyn-page' });
-          measPg.style.cssText = `width:${vw}px;height:auto;min-height:0;align-self:flex-start;flex:none`;
-          const measGrid = h('div', { class: 'dgrid cols-' + cols });
-          measGrid.style.flex = '0 0 auto';
-          const built = active.map(it => {
-            const card = buildCardNode(it.s, it.sid, hasImgsMeta);
-            measGrid.append(card);
-            return { ...it, card };
-          });
-          measPg.append(measGrid);
-          dynStageEl.append(measPg);
-
-          const rowGap = parseFloat(getComputedStyle(measGrid).rowGap) || (cols >= 5 ? 4 : cols === 4 ? 6 : cols === 1 ? 12 : 9);
-          const availCardsH = Math.max(150, vh - 20);
-          const cardRows = [];
-          for (let r = 0; r < built.length; r += cols) {
-            const slice = built.slice(r, r + cols);
-            const tops = slice.map(x => x.card.getBoundingClientRect().top);
-            const bots = slice.map(x => x.card.getBoundingClientRect().bottom);
-            const rh = Math.max(40, Math.max(...bots) - Math.min(...tops));
-            cardRows.push({ slice, rh });
-          }
-          measPg.remove();
-
-          const pageRowGroups = [];
-          let curPg = [], curH = 0;
-          cardRows.forEach(row => {
-            const nextH = curPg.length ? (curH + rowGap + row.rh) : row.rh;
-            if (curPg.length && nextH > availCardsH) {
-              pageRowGroups.push(curPg);
-              curPg = [row];
-              curH = row.rh;
-            } else {
-              curPg.push(row);
-              curH = nextH;
-            }
-          });
-          if (curPg.length) pageRowGroups.push(curPg);
-
-          pageRowGroups.forEach((pgRows, pIdx) => {
-            const pgEl = h('section', { class: 'dyn-page', 'data-pidx': String(pIdx) });
-            const gridEl = h('div', { class: 'dgrid cols-' + cols });
+          // Cards in horizontal mode: strictly locked fixed cols × rows across all screens so hiding cards never zooms
+          const cfg = hzCardCfg || { cols, rows: 2, gap: 8, zoom: 1 };
+          const perPage = Math.max(1, cfg.cols * cfg.rows);
+          for (let start = 0, pIdx = 0; start < active.length; start += perPage, pIdx++) {
+            const slice = active.slice(start, start + perPage);
+            const pgEl = h('section', { class: 'dyn-page is-cards', 'data-pidx': String(pIdx) });
+            const gridEl = h('div', { class: 'dgrid cols-' + cfg.cols + alignCls });
+            applyHzFixedGridStyle(gridEl, cfg);
             const pageSids = [];
-            pgRows.forEach(row => {
-              row.slice.forEach(it => {
-                gridEl.append(it.card);
-                pageSids.push(it.sid);
-                dynCardMap.set(it.sid, { el: it.card, s: it.s, pIdx, idx: it.idx, isChip: false });
-              });
+            slice.forEach(it => {
+              const card = buildCardNode(it.s, it.sid, hasImgsMeta, layout);
+              gridEl.append(card);
+              pageSids.push(it.sid);
+              dynCardMap.set(it.sid, { el: card, s: it.s, pIdx, idx: it.idx, isChip: false });
             });
             const hasVis = pageSids.some(sid => !markedSids.has(sid));
             if (hideFree && !hasVis) pgEl.classList.add('is-empty-page');
-            if (pageRowGroups.length > 1) pgEl.append(h('div', { class: 'dyn-pg-hdr' }, `Page ${pIdx + 1} / ${pageRowGroups.length}`));
             pgEl.append(gridEl);
             dynStageEl.append(pgEl);
             pages.push({ el: pgEl, pageNum: pIdx + 1, sids: pageSids, hidden: false, top: 0, left: 0, w: 1, h: 1 });
-          });
+          }
         }
         dynStageEl.style.width = '';
       }
@@ -5043,7 +7135,7 @@ const V = (() => {
       api.refreshHidden(false);
       syncDynEmptyPages();
       syncDynAllDoneBox();
-      doLayout(true);
+      doLayout(true, false, hzCardCfg);
 
       let targetPage = visIdx(clamp(api.curPage, 0, Math.max(0, pages.length - 1)));
       if (anchorSid && dynCardMap.has(String(anchorSid))) {
@@ -5099,22 +7191,31 @@ const V = (() => {
 
   api.applyDynCols = (relayout = true) => {
     if (!dynData || !dynStageEl || !vp) return;
-    if (!dynNativePaged && horiz()) {
+    const hz = horiz();
+    if (hz) {
       if (relayout && ready) rebuildDynDom(true);
       return;
     }
     const vw = vp.clientWidth || window.innerWidth || 375;
     const { locked, pref, cols } = dynColsValue(vw);
+    const layout = getDynCardLayout(book, dynData);
+    const alignCls = cardAlignClass(layout.align);
     dynStageEl.style.setProperty('--dcol', String(cols));
     dynStageEl.querySelectorAll('.dyn-page').forEach(p => { delete p.dataset.fitSig; });
     dynStageEl.querySelectorAll('.dgrid').forEach(g => {
+      g.classList.remove('hz-fixed');
       g.style.removeProperty('--dcol');
+      g.style.removeProperty('--drow');
       g.style.removeProperty('--card-gap');
       g.style.removeProperty('--card-zoom');
-      g.className = 'dgrid cols-' + cols;
+      g.style.removeProperty('zoom');
+      g.style.removeProperty('width');
+      g.style.removeProperty('height');
+      g.className = 'dgrid cols-' + cols + alignCls;
     });
     dynStageEl.querySelectorAll('.dchips').forEach(c => {
-      c.className = 'dchips' + (locked ? ' fit-lines' : (pref > 0 ? ' forced cols-' + cols : ''));
+      const useFlow = !locked && pref === 0 && !c.querySelector('.dline');
+      c.className = 'dchips' + (locked ? ' fit-lines' : (pref > 0 ? ' forced cols-' + cols : (useFlow ? ' flow' : '')));
     });
     if (relayout && ready) requestAnimationFrame(() => doLayout());
   };
@@ -5179,7 +7280,7 @@ const V = (() => {
   };
 
   api.load = async (d, b) => {
-    ready = false; laid = false; docGen++; doc = d; dynData = null; dynStageEl = null; dynCardMap.clear(); dynNativePaged = d.numPages > 1; dynSourceEntries = []; dynSig = ''; book = b; pages = []; stage.innerHTML = ''; grayCache.clear(); api.curPage = 0;
+    exitCrisp(); ready = false; laid = false; docGen++; doc = d; dynData = null; dynStageEl = null; dynCardMap.clear(); dynNativePaged = d.numPages > 1; dynSourceEntries = []; dynSig = ''; book = b; pages = []; stage.innerHTML = ''; grayCache.clear(); api.curPage = 0;
     for (let i = 1; i <= d.numPages; i++) {
       const pg = await d.getPage(i); const v = pg.getViewport({ scale: 1 }); const ratio = v.height / v.width;
       const el = h('div', { class: 'pg' }); const cv = document.createElement('canvas'); cv.width = 2; cv.height = 2;
@@ -5199,22 +7300,33 @@ const V = (() => {
   };
 
   api.layout = () => { if (ready) doLayout(); };
-  function doLayout(fromRebuild = false, skipAnchor = false) {
+  function exitCrisp() {
+    if (crispScale !== 1) {
+      crispScale = 1;
+      if (dynStageEl) dynStageEl.style.zoom = '';
+    }
+  }
+  function doLayout(fromRebuild = false, skipAnchor = false, hzCfgOverride = null) {
     if ((!doc && !dynData) || !vp) return; const vw = vp.clientWidth, vh = vp.clientHeight; if (!vw || !vh) return;
+    exitCrisp();
     const hz = horiz();
-    if (dynData && !dynNativePaged && !fromRebuild) {
+    const ui = normUI();
+    if (dynData && !fromRebuild) {
       const { pref, cols } = dynColsValue(vw);
       const hideFree = !!book.hideHl && !dynOrderMatters(book, dynData);
-      const wantSig = `${hz ? 'h' : 'v'}|${cols}|${pref}|${Math.round(vw / 4)}|${Math.round(vh / 4)}|${hideFree ? 1 : 0}`;
-      if (wantSig !== dynSig) {
+      const wantSig = `${hz ? 'h' : 'v'}|${cols}|${pref}|${Math.round(vw / 4)}|${Math.round(vh / 4)}|${hideFree ? 1 : 0}|${dynCardLayoutSig(book, dynData)}`;
+      const needRebuild = (!dynNativePaged && wantSig !== dynSig) || (hz && wantSig !== dynSig);
+      if (needRebuild) {
         rebuildDynDom(laid);
         return;
       }
     }
     let anchor = null; if (!skipAnchor && laid && pages.length) { const ref = refLine(), i = pageAt(ref), pp = pages[i]; if (pp && (hz ? pp.w : pp.h) > 0) anchor = { i, f: clamp((ref - (hz ? pp.left : pp.top)) / (hz ? pp.w : pp.h), 0, 1) }; }
     if (dynData && dynStageEl) {
+      const allNames = dynSourceEntries.length > 0 && dynSourceEntries.every(([, items]) => isChipsList(items.map(x => x.s)));
       dynStageEl.classList.toggle('hz', hz);
       dynStageEl.classList.toggle('is-paged', dynNativePaged);
+      dynStageEl.classList.toggle('has-card-pages', dynNativePaged && !allNames);
       dynStageEl.classList.toggle('dyn-cont', !dynNativePaged && !hz);
       dynStageEl.style.setProperty('--pvh', vh + 'px');
       dynStageEl.style.setProperty('--pvw', vw + 'px');
@@ -5228,12 +7340,14 @@ const V = (() => {
           p.el.style.width = '';
         }
       });
-      if (dynNativePaged || !hz) api.applyDynCols(false);
+      if (!hz) api.applyDynCols(false);
+      const hasImgsMeta = !!(dynData.meta && dynData.meta.avec_images);
+      const hzCfg = hzCfgOverride || ((hz && !allNames) ? computeHzCardGrid(vw, vh, hasImgsMeta) : null);
       const fitNamesWidthOnly = !dynNativePaged && !hz;
       pages.forEach(p => {
         if (p.hidden) return;
         fitParchmentFont(p.el, vh, fitNamesWidthOnly);
-        fitDynCards(p.el, vh);
+        fitDynCards(p.el, vh, hzCfg);
       });
       for (const p of pages) {
         if (p.hidden) continue;
@@ -5278,10 +7392,35 @@ const V = (() => {
     ty = ch <= vh ? (horiz() && !dynData ? (vh - ch) / 2 : 0) : clamp(ty, vh - ch, 0);
   }
   function applyT() {
-    stage.style.transform = `translate(${tx}px,${ty}px) scale(${s})`;
+    const canKeepCrisp = dynData && dynStageEl && crispScale > 1.03 && Math.abs(s - crispScale) < 0.001 && !stage.classList.contains('snapping');
+    if (canKeepCrisp) {
+      stage.style.transform = `translate(${tx}px,${ty}px)`;
+    } else {
+      exitCrisp();
+      stage.classList.toggle('is-zooming', s > 1.03 && !stage.classList.contains('snapping'));
+      stage.style.transform = s <= 1.005 ? `translate(${tx}px,${ty}px)` : `translate(${tx}px,${ty}px) scale(${s})`;
+    }
     const zr = $('#zrst'); if (zr) { zr.classList.toggle('hidden', s <= 1.05); if (s > 1.05) zr.textContent = Math.round(s * 100) + ' %'; }
     if (!vis) vis = requestAnimationFrame(() => { vis = 0; updateVisible(); });
-    clearTimeout(hiT); hiT = setTimeout(() => { updateVisible(true); if (S.sel) api.redrawAll(); }, 160);
+    clearTimeout(hiT);
+    hiT = setTimeout(() => {
+      updateVisible(true);
+      if (dynData && dynStageEl) {
+        if (s > 1.03 && !stage.classList.contains('snapping') && !(gest && gest.type === 'pinch')) {
+          crispScale = s;
+          stage.classList.remove('is-zooming');
+          dynStageEl.style.zoom = String(s);
+          stage.style.transform = `translate(${tx}px,${ty}px)`;
+        } else {
+          exitCrisp();
+          stage.classList.remove('is-zooming');
+          stage.style.transform = s <= 1.005 ? `translate(${tx}px,${ty}px)` : `translate(${tx}px,${ty}px) scale(${s})`;
+        }
+      } else {
+        stage.classList.remove('is-zooming');
+      }
+      if (S.sel) api.redrawAll();
+    }, 140);
     if (ready) { clearTimeout(posT); posT = setTimeout(() => { api.savePos(); changed(true); }, 900); }
   }
   function refLine() { return horiz() ? (-tx + vp.clientWidth * 0.5) / s : (-ty + vp.clientHeight * 0.3) / s; }
@@ -5310,7 +7449,7 @@ const V = (() => {
     pages.forEach((p, i) => {
       const v = !p.hidden && p.left < R + mx && p.left + p.w > L - mx && p.top < B + my && p.top + p.h > T - my;
       const far = p.hidden || p.left > R + mx * 3 || p.left + p.w < L - mx * 3 || p.top > B + my * 3 || p.top + p.h < T - my * 3;
-      if (v) { const Q = clamp(Math.ceil(s - 0.05), 1, 4); const maxW = Math.sqrt(9e6 / p.ratio); const pxW = Math.round(Math.min(p.w * dpr * Q, maxW)); if (force || !p.rw) renderPage(i, pxW); else if (pxW > p.rw * 1.15 && force !== undefined) renderPage(i, pxW); }
+      if (v) { const Q = clamp(Math.ceil(s - 0.05), 1, MAXZ); const maxW = Math.sqrt(12e6 / p.ratio); const pxW = Math.round(Math.min(p.w * dpr * Q, maxW)); if (force || !p.rw) renderPage(i, pxW); else if (pxW > p.rw * 1.15 && force !== undefined) renderPage(i, pxW); }
       else if (far && p.rw) { if (p.task) { try { p.task.cancel(); } catch (e) { } } p.gen++; const c = document.createElement('canvas'); c.width = 2; c.height = 2; p.cv.replaceWith(c); p.cv = c; p.rw = 0; p.want = 0; }
     });
   }
@@ -5330,6 +7469,7 @@ const V = (() => {
   api.goTo = (i, anim = false) => {
     if (!pages.length) return; i = visIdx(clamp(i, 0, pages.length - 1)); const p = pages[i]; if (!p) return;
     if (anim) {
+      exitCrisp();
       stage.classList.add('snapping');
       clearTimeout(snapT);
       snapT = setTimeout(() => stage.classList.remove('snapping'), 220);
@@ -5714,6 +7854,9 @@ const V = (() => {
     cardMap: [...dynCardMap.entries()].map(([sid, v]) => ({ sid, pIdx: v.pIdx, idx: v.idx }))
   });
   api.repackDyn = () => { if (dynData && !dynNativePaged && horiz()) rebuildDynDom(true); };
+  api.isChipsOnly = () => !!(dynData && Array.isArray(dynData.suspects) && dynData.suspects.length && isChipsList(dynData.suspects));
+  api.buildSampleCard = (s, sid, hasImgsMeta, cachedLayout = null) => buildCardNode(s, sid, hasImgsMeta, cachedLayout);
+  api.rebuildDynDom = (preserveAnchor = true) => rebuildDynDom(preserveAnchor);
   return api;
 })();
 
@@ -5722,17 +7865,15 @@ function openSuspectDetail(sid, pgIdx) {
   const s = (dyn.suspects || []).find((x, k) => String(x.id != null ? x.id : `${x.page_num || 1}_${k + 1}`) === sid);
   if (!s) return;
   const imgUrl = dynAssetUrl(dyn, s.img);
-  const skip = new Set(['id', 'page_num', 'ordre_page', 'nouvelle_ligne', 'nom', 'atelier', 'poste', 'anciennete', 'code', 'img', 'badges', 'badgeGroups']);
+  const layout = getDynCardLayout(b, dyn);
   const metaRows = [];
-  if (s.atelier) metaRows.push(['Atelier', s.atelier]);
-  if (s.poste) metaRows.push(['Poste', s.poste]);
-  if (s.anciennete != null) metaRows.push(['Ancienneté', typeof s.anciennete === 'number' ? `${s.anciennete} ans` : String(s.anciennete)]);
-  if (s.code) metaRows.push(['Code', s.code]);
-  if (s.page_num != null) metaRows.push(['Page', String(s.page_num) + (s.ordre_page != null ? ` · n°${s.ordre_page}` : '')]);
-  for (const [k, v] of Object.entries(s)) {
-    if (skip.has(k) || v == null || v === '' || Array.isArray(v)) continue;
-    metaRows.push([k.replace(/_/g, ' '), String(v)]);
+  for (const item of layout.items) {
+    if (item.key === 'media' || item.key === 'badges') continue;
+    if (item.key === 'nom' && !item.splitId) continue;
+    const val = getCardFieldValue(s, item, sid);
+    if (val) metaRows.push([item.label, val]);
   }
+  if (s.page_num != null) metaRows.push(['Page', String(s.page_num) + (s.ordre_page != null ? ` · n°${s.ordre_page}` : '')]);
   const badgeList = [...(s.badges || []), ...((s.badgeGroups || []).flat())].filter(Boolean);
   const body = h('div', { class: 'sdet' });
   let m = null;
@@ -5830,9 +7971,18 @@ function editClues(texts, fresh, after) {
   const b = S.cur; const old = fresh ? [] : b.clues; const prev = b.clues;
   let rows = texts.map((t, i) => {
     const p = old[i] || prev.find(q => q.text === t) || {};
+    let cdpCopy = null;
+    if (p.cdp && typeof p.cdp === 'object') {
+      cdpCopy = {
+        texte: p.cdp.texte || '',
+        visuel: p.cdp.visuel || null,
+        img: p.cdp.img || null,
+        images: Array.isArray(p.cdp.images) ? p.cdp.images.map(im => ({ ...im })) : []
+      };
+    }
     return {
       id: (old[i] && old[i].id) || uid(),
-      origId: p.origId, titre: p.titre, visuel: p.visuel, items: p.items, cdp: p.cdp,
+      origId: p.origId, titre: p.titre, visuel: p.visuel, items: p.items, cdp: cdpCopy,
       text: t, color: (old[i] && old[i].color) || PALETTE[i % PALETTE.length],
       hl: old[i] && old[i].text === t ? (old[i].hl || []) : [],
       note: (old[i] && old[i].note) || '',
@@ -5853,12 +8003,43 @@ function editClues(texts, fresh, after) {
       h('label', { style: 'display:flex;gap:8px;align-items:center;font-size:13px' }, h('input', { type: 'checkbox', checked: !!r.imgReplace, onchange: e => { r.imgReplace = e.target.checked; } }), 'Quand l’image est affichée, elle remplace le texte de l’indice'),
       h('div', { class: 'ac' }, h('button', { class: 'btn sm', onclick: pick }, 'Changer l’image'), h('button', { class: 'btn sm bad', onclick: () => { delete r.img; delete r.imgReplace; delete r.imgOn; build(); } }, 'Retirer l’image')));
   };
+  const cdpBox = r => {
+    const cdp = r.cdp || (r.cdp = { texte: '', visuel: null, img: null, images: [] });
+    const cdpImgSrc = cdp.img || (cdp.visuel && S.dyn && dynAssetUrl(S.dyn, cdp.visuel)) || '';
+    const hasData = !!(String(cdp.texte || '').trim() || cdpImgSrc || (cdp.images && cdp.images.length));
+    const taCdp = h('textarea', {
+      placeholder: 'Texte du coup de pouce (facultatif)…',
+      style: 'min-height:54px',
+      oninput: e => { cdp.texte = e.target.value; }
+    });
+    taCdp.value = cdp.texte || '';
+    const pickCdpImg = async () => {
+      const u = S.doc ? await pickImageRegion(b.cluePage != null ? b.cluePage : 0) : await pickFileImage();
+      if (u) {
+        try { cdp.img = await shrinkDataUrlForAi(u, 960, 0.84, 180000); } catch (_) { cdp.img = u; }
+        cdp.visuel = null;
+        build();
+      }
+    };
+    const det = h('details', { class: 'ed-cdp' },
+      h('summary', {}, '💡 Coup de pouce ', h('span', { style: 'font-weight:400;opacity:.78;font-size:11.5px' }, hasData ? '· défini' : '· vide (facultatif)')),
+      taCdp,
+      cdpImgSrc ? h('div', { style: 'margin:6px 0;display:flex;flex-direction:column;gap:6px' },
+        h('img', { src: cdpImgSrc, alt: '', style: 'max-width:100%;max-height:80px;object-fit:contain;align-self:flex-start;border:1px solid #45506a;border-radius:6px;background:#fff' })) : null,
+      h('div', { class: 'ac', style: 'margin-top:6px' },
+        h('button', { type: 'button', class: 'btn sm', onclick: pickCdpImg }, ic('img', 15), cdpImgSrc ? ' Changer l’image' : ' Image coup de pouce'),
+        cdpImgSrc ? h('button', { type: 'button', class: 'btn sm bad', onclick: () => { cdp.img = null; cdp.visuel = null; build(); } }, 'Retirer l’image') : null,
+        hasData ? h('button', { type: 'button', class: 'btn sm bad', onclick: () => { r.cdp = { texte: '', visuel: null, img: null, images: [] }; build(); } }, 'Vider ce coup de pouce') : null));
+    if (r._cdpOpen) det.open = true;
+    det.addEventListener('toggle', () => { r._cdpOpen = det.open; });
+    return det;
+  };
   function build() {
     list.innerHTML = '';
     rows.forEach((r, i) => {
       const ta = h('textarea', { oninput: e => { r.text = e.target.value; r.hl = []; } }); ta.value = r.text;
       put(list, h('div', { class: 'edcl' }, h('div', { class: 'hd' }, h('span', { class: 'd', style: 'background:' + r.color }), `Indice ${i + 1}`),
-        ta, imgRow(r), h('div', { class: 'ac' },
+        ta, imgRow(r), cdpBox(r), h('div', { class: 'ac' },
           i > 0 ? h('button', { class: 'btn sm', onclick: () => { rows[i - 1].text = (rows[i - 1].text + ' ' + r.text).trim(); rows[i - 1].hl = []; rows[i - 1].note = ((rows[i - 1].note || '') + ' ' + (r.note || '')).trim(); rows.splice(i, 1); build(); } }, '⤴ Fusionner avec le précédent') : null,
           h('button', { class: 'btn sm', onclick: () => { const p = ta.selectionStart; if (!p || p >= r.text.length) return toast('Placez le curseur dans le texte à l’endroit à scinder'); const a = r.text.slice(0, p).trim(), c = r.text.slice(p).trim(); r.text = a; r.hl = []; rows.splice(i + 1, 0, { id: uid(), text: c, color: PALETTE[rows.length % PALETTE.length], hl: [] }); build(); } }, '✂ Scinder au curseur'),
           h('button', { class: 'btn sm bad', onclick: () => { rows.splice(i, 1); build(); } }, 'Supprimer'))));
@@ -5866,8 +8047,42 @@ function editClues(texts, fresh, after) {
     list.append(h('button', { class: 'btn', style: 'width:100%;margin-top:4px', onclick: () => { rows.push({ id: uid(), text: '', color: PALETTE[rows.length % PALETTE.length], hl: [] }); build(); const t = list.querySelectorAll('textarea'); t[t.length - 1].focus(); } }, '+ Ajouter un indice'));
   }
   build();
-  openModal(`Vérifier les indices`, h('div', {}, h('div', { class: 'note' }, 'Corrigez si besoin : fusionnez deux morceaux d’un même indice, ou scindez-les. Chaque indice reçoit une couleur différente.'), list),
-    [{ label: 'Annuler', value: 0 }, { label: 'Enregistrer', cls: 'pri', value: 1, fn: () => { const clean = rows.filter(r => r.text.trim()); if (!clean.length) { toast('Aucun indice'); return false; } b.clues = clean.map(r => ({ ...r, text: r.text.trim() })); if (b.status === 'new') b.status = 'doing'; b.clueIdx = clamp(b.clueIdx, 0, b.clues.length - 1); if (fresh) b.clueIdx = 0; setClue(b.clueIdx, true); V.redrawAll(); doSave(); toast(`${b.clues.length} indices enregistrés ✓`); if (after) setTimeout(after, 60); } }], { full: true });
+  openModal(`Vérifier les indices`, h('div', {}, h('div', { class: 'note' }, 'Corrigez si besoin : fusionnez deux morceaux d’un même indice, scindez-les ou modifiez leur coup de pouce. Chaque indice reçoit une couleur différente.'), list),
+    [{ label: 'Annuler', value: 0 }, { label: 'Enregistrer', cls: 'pri', value: 1, fn: async () => {
+      const clean = rows.filter(r => r.text.trim());
+      if (!clean.length) { toast('Aucun indice'); return false; }
+      b.clues = clean.map(r => {
+        const out = { ...r, text: r.text.trim() };
+        delete out._cdpOpen;
+        if (out.cdp) {
+          const ct = String(out.cdp.texte || '').trim();
+          const hasCdpImg = !!(out.cdp.img || out.cdp.visuel || (out.cdp.images && out.cdp.images.length));
+          if (!ct && !hasCdpImg) out.cdp = null;
+          else out.cdp = { ...out.cdp, texte: ct };
+        }
+        return out;
+      });
+      if (b.kind === 'dynamic' && S.dyn && Array.isArray(S.dyn.indices)) {
+        b.clues.forEach((c, idx) => {
+          const matchInd = S.dyn.indices.find(x => c.origId != null && x.id === c.origId) || S.dyn.indices[idx];
+          if (matchInd) {
+            matchInd.texte = c.text;
+            matchInd.coup_de_pouce = c.cdp ? {
+              texte: c.cdp.texte || '',
+              visuel: c.cdp.img || c.cdp.visuel || null,
+              images: c.cdp.images || []
+            } : null;
+          }
+        });
+        await dbPut('files', JSON.parse(JSON.stringify(S.dyn)), b.id);
+      }
+      if (b.status === 'new') b.status = 'doing';
+      b.clueIdx = clamp(b.clueIdx, 0, b.clues.length - 1);
+      if (fresh) b.clueIdx = 0;
+      setClue(b.clueIdx, true); V.redrawAll(); doSave();
+      toast(`${b.clues.length} indices enregistrés ✓`);
+      if (after) setTimeout(after, 60);
+    } }], { full: true });
 }
 
 
@@ -6013,9 +8228,38 @@ function openSettings() {
   const toggle = (label, sub, val, fn) => h('div', { class: 'line' }, h('div', {}, label, sub ? h('small', {}, sub) : null), h('label', { class: 'sw2' }, h('input', { type: 'checkbox', checked: !!val, onchange: e => fn(e.target.checked) }), h('i')));
   const shapeBtn = (k, label, svg) => h('button', { class: st.shape === k ? 'on' : '', onclick: () => { if (k === 'custom' && !st.custom) { drawShape(() => { st.shape = 'custom'; saveSettings(); V.redrawAll(); render(); }); return; } st.shape = k; saveSettings(); V.redrawAll(); render(); } }, h('span', { html: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">${svg}</svg>` }), label);
   function customSvg() { return st.custom && st.custom.length ? st.custom.map(s => '<path d="' + s.map((p, k) => (k ? 'L' : 'M') + (3 + p[0] * 18).toFixed(1) + ' ' + (3 + p[1] * 18).toFixed(1)).join('') + '"/>').join('') : '<path d="M5 17c3-8 5 4 8-4s4-2 6-6"/>'; }
+  function pickThemeImage(maxDim, onUrl) {
+    const inp = h('input', {
+      type: 'file', accept: 'image/*', style: 'display:none',
+      onchange: async () => {
+        const f = inp.files[0]; inp.remove(); if (!f) return;
+        try {
+          const raw = await readAsDataUrl(f);
+          const shrunk = await shrinkDataUrlForAi(raw, maxDim, 0.8, 125000);
+          onUrl(shrunk || raw);
+        } catch (e) { console.error(e); toast('Image illisible'); }
+      }
+    });
+    document.body.append(inp); inp.click();
+  }
+  async function avgImgDark(url) {
+    try {
+      const im = await new Promise((res, rej) => { const x = new Image(); x.onload = () => res(x); x.onerror = rej; x.src = url; });
+      const cv = document.createElement('canvas'); cv.width = 24; cv.height = 24;
+      const ctx = cv.getContext('2d'); ctx.drawImage(im, 0, 0, 24, 24);
+      const d = ctx.getImageData(0, 0, 24, 24).data;
+      let sum = 0;
+      for (let i = 0; i < d.length; i += 4) sum += (0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]) / 255;
+      return (sum / (d.length / 4)) < 0.45;
+    } catch (_) { return false; }
+  }
   function render() {
     body.innerHTML = '';
     if (!st.welcome) st.welcome = { ...DEF.welcome };
+    if (!st.themeStage) st.themeStage = { ...DEF.themeStage };
+    if (!st.themePage) st.themePage = { ...DEF.themePage };
+    const ts = st.themeStage, tp = st.themePage;
+    const swBg = (obj, dfltBg) => obj.mode === 'image' && obj.img ? `background-image:url("${obj.img.replace(/"/g, '\\"')}")` : (obj.mode === 'color' && obj.color ? `background:${obj.color}` : `background:${dfltBg}`);
     const inpStyle = 'width:100%;min-height:42px;border-radius:10px;border:1px solid #3d4559;background:#1c1f29;color:#eef0f6;padding:0 12px;font:inherit;margin-top:6px';
     const prev = h('div', { class: 'note', id: 'wprev' });
     const prevTxt = () => 'Aperçu : ' + (S.firstRun ? 'Bienvenue ' : 'Bon retour ') + welcomeName() + (S.firstRun ? ' 🔎' : ' 🕵️') + ((st.welcome.sub || '').trim() ? ' — ' + st.welcome.sub.trim() : '');
@@ -6090,6 +8334,28 @@ function openSettings() {
         h('div', { class: 'shapes' }, shapeBtn('cross', 'Croix', '<path d="M5 5l14 14M19 5L5 19"/>'), shapeBtn('square', 'Cadre', '<rect x="4" y="4" width="16" height="16" rx="2"/>'), shapeBtn('custom', 'Ma forme', customSvg())),
         h('div', { class: 'line' }, h('div', {}, 'Dessiner ma forme', h('small', {}, 'Tracez au doigt le barrement de votre choix')), h('div', { style: 'display:flex;gap:6px' }, h('button', { class: 'btn sm', onclick: () => drawShape(() => { st.shape = 'custom'; saveSettings(); V.redrawAll(); render(); }) }, 'Dessiner'), h('button', { class: 'btn sm', onclick: () => { st.custom = null; if (st.shape === 'custom') st.shape = 'cross'; saveSettings(); V.redrawAll(); render(); } }, 'Réinit.')))),
       h('div', { class: 'sec' }, h('h3', {}, 'Défilement des pages'), h('div', { class: 'shapes' }, [['v', 'Vertical'], ['h', 'Horizontal']].map(([k, l]) => h('button', { class: st.scroll === k ? 'on' : '', onclick: () => { st.scroll = k; saveSettings(); if (S.cur) { if (V.setScrollMode) V.setScrollMode(k); else { const p = V.curPage; V.layout(); V.goTo(p); } } render(); } }, l)))),
+      h('div', { class: 'sec' }, h('h3', {}, 'Apparence des enquêtes'),
+        h('div', { style: 'padding:6px 0 10px;border-bottom:1px solid var(--line)' },
+          h('div', { style: 'display:flex;align-items:center;gap:10px' },
+            h('div', { class: 'theme-sw', style: swBg(tp, 'linear-gradient(168deg,#f4e6c7,#dfc48e)') }),
+            h('div', { style: 'flex:1;min-width:0' }, h('div', {}, 'Page (liste de prénoms)'), h('small', {}, tp.mode === 'image' ? 'Image personnalisée' : (tp.mode === 'color' ? `Couleur ${tp.color}` : 'Parchemin par défaut')))),
+          h('div', { class: 'theme-acts' },
+            h('label', { class: 'btn sm', style: 'cursor:pointer;display:inline-flex;align-items:center;gap:6px' },
+              'Couleur',
+              h('input', { type: 'color', value: tp.color || '#ead5a9', style: 'width:20px;height:20px;border:0;background:none;padding:0;cursor:pointer', oninput: e => { tp.mode = 'color'; tp.color = e.target.value; applyCustomThemes(); saveSettings(); }, onchange: () => render() })),
+            h('button', { class: 'btn sm', onclick: () => pickThemeImage(720, async url => { tp.mode = 'image'; tp.img = url; tp.lightText = await avgImgDark(url); applyCustomThemes(); saveSettings(); render(); }) }, ic('img', 15), ' Importer une image'),
+            tp.mode !== 'default' ? h('button', { class: 'btn sm', onclick: () => { st.themePage = { ...DEF.themePage }; applyCustomThemes(); saveSettings(); render(); } }, 'Par défaut') : null),
+          tp.mode === 'image' ? toggle('Texte clair sur la page', 'Utile si l’image choisie est sombre', !!tp.lightText, v => { tp.lightText = v; applyCustomThemes(); saveSettings(); }) : null),
+        h('div', { style: 'padding:10px 0 4px' },
+          h('div', { style: 'display:flex;align-items:center;gap:10px' },
+            h('div', { class: 'theme-sw', style: swBg(ts, 'repeating-linear-gradient(180deg,#3b2718 0,#3b2718 14px,#322013 14px,#322013 16px)') }),
+            h('div', { style: 'flex:1;min-width:0' }, h('div', {}, 'Fond (remplace le bois)'), h('small', {}, ts.mode === 'image' ? 'Texture personnalisée' : (ts.mode === 'color' ? `Couleur ${ts.color}` : 'Bois par défaut')))),
+          h('div', { class: 'theme-acts' },
+            h('label', { class: 'btn sm', style: 'cursor:pointer;display:inline-flex;align-items:center;gap:6px' },
+              'Couleur',
+              h('input', { type: 'color', value: ts.color || '#3b2718', style: 'width:20px;height:20px;border:0;background:none;padding:0;cursor:pointer', oninput: e => { ts.mode = 'color'; ts.color = e.target.value; applyCustomThemes(); saveSettings(); }, onchange: () => render() })),
+            h('button', { class: 'btn sm', onclick: () => pickThemeImage(900, url => { ts.mode = 'image'; ts.img = url; applyCustomThemes(); saveSettings(); render(); }) }, ic('img', 15), ' Importer une image'),
+            ts.mode !== 'default' ? h('button', { class: 'btn sm', onclick: () => { st.themeStage = { ...DEF.themeStage }; applyCustomThemes(); saveSettings(); render(); } }, 'Bois par défaut') : null))),
       h('div', { class: 'sec' }, h('h3', {}, 'Extension Chrome (Scanner)'),
         h('div', { class: 'line' },
           h('div', {}, 'Scanner leclubdesenqueteurs.com',
@@ -6151,7 +8417,7 @@ function drawShape(done) {
 }
 
 /* ---------------------------------------------------------------- export / import */
-function bookState(b) { const { id, title, status, culprit, culpritId, officialUrl, notes, pinNote, disabled, linkDone, clues, clueIdx, cluePage, clueRect, ann, crossSize, crossTh, pos, attempts, cardGrid, cardAsked, suspectTotal, suspectSchema, suspectSetupDone, draftAttempt, hideHl, orderMatters, keepPages } = b; return { id, title, status, culprit, culpritId, officialUrl, notes, pinNote, disabled, linkDone, clues, clueIdx, cluePage, clueRect, ann, crossSize, crossTh, pos, attempts, cardGrid, cardAsked, suspectTotal, suspectSchema, suspectSetupDone, draftAttempt, hideHl: !!hideHl, orderMatters: typeof orderMatters === 'boolean' ? orderMatters : null, keepPages: typeof keepPages === 'boolean' ? keepPages : null }; }
+function bookState(b) { const { id, title, status, culprit, culpritId, officialUrl, notes, pinNote, disabled, linkDone, clues, clueIdx, cluePage, clueRect, ann, crossSize, crossTh, pos, attempts, cardGrid, cardAsked, suspectTotal, suspectSchema, suspectSetupDone, draftAttempt, hideHl, orderMatters, keepPages, cardLayout } = b; return { id, title, status, culprit, culpritId, officialUrl, notes, pinNote, disabled, linkDone, clues, clueIdx, cluePage, clueRect, ann, crossSize, crossTh, pos, attempts, cardGrid, cardAsked, suspectTotal, suspectSchema, suspectSetupDone, draftAttempt, hideHl: !!hideHl, orderMatters: typeof orderMatters === 'boolean' ? orderMatters : null, keepPages: typeof keepPages === 'boolean' ? keepPages : null, cardLayout: cardLayout || null }; }
 const hasDirPicker = () => 'showDirectoryPicker' in window;
 async function getDirHandle(ask) {
   if (!hasDirPicker()) return null;
@@ -6291,8 +8557,8 @@ function openUiPanel() {
       h('h4', { class: 'nsec' }, 'Affichage'),
       (S.cur && S.cur.kind === 'dynamic' && hasDynLineBreaks(S.dyn))
         ? h('div', { class: 'line' }, h('div', {}, 'Colonnes des cartes (mode dynamique)', h('small', {}, 'Désactivé : retours à la ligne imposés par l’enquête')), h('b', {}, 'Auto'))
-        : [h('div', { class: 'line' }, h('div', {}, 'Colonnes des cartes (mode dynamique)', h('small', {}, 'Nombre de fiches côte à côte')), h('b', {}, u.dynCols ? String(u.dynCols) : 'Auto')),
-           seg(u.dynCols, [[0, 'Auto'], [1, '1'], [2, '2'], [3, '3'], [4, '4'], [5, '5'], [6, '6']], v => { u.dynCols = v; })],
+        : [h('div', { class: 'line' }, h('div', {}, st.scroll === 'h' ? 'Colonnes des cartes (horizontal)' : 'Colonnes des cartes (mode dynamique)', h('small', {}, 'Nombre de fiches côte à côte')), h('b', {}, (st.scroll === 'h' ? u.dynColsHz : u.dynCols) ? String(st.scroll === 'h' ? u.dynColsHz : u.dynCols) : 'Auto')),
+           seg(st.scroll === 'h' ? u.dynColsHz : u.dynCols, [[0, 'Auto'], [1, '1'], [2, '2'], [3, '3'], [4, '4'], [5, '5'], [6, '6']], v => { if (st.scroll === 'h') u.dynColsHz = v; else u.dynCols = v; })],
       tog('Affichage compact', 'Boutons sans texte, bandeau plus serré', u.compact, v => { u.compact = v; }));
   };
   draw();
@@ -6669,6 +8935,8 @@ function startTuto(kind) {
       S.settings.hide = Object.assign({}, DEF.hide, remoteSet.hide || {});
       S.settings.ui = Object.assign({}, DEF.ui, remoteSet.ui || {});
       S.settings.welcome = Object.assign({}, DEF.welcome, remoteSet.welcome || {});
+      S.settings.themeStage = Object.assign({}, DEF.themeStage, remoteSet.themeStage || {});
+      S.settings.themePage = Object.assign({}, DEF.themePage, remoteSet.themePage || {});
       await dbPut('kv', JSON.parse(JSON.stringify(S.settings)), 'settings');
       await dbPut('kv', remoteMs, 'settingsUpdatedMs');
       applyHide();
