@@ -327,16 +327,18 @@ function applyBookSyncBadgeEl(el, st) {
 function applyCloudBtnUi(btn) {
   if (!btn) return;
   const st = cloudState();
+  const active = !!(st.busy || st.activeTransfer || st.status === 'syncing');
   btn.className = st.signedIn
-    ? (st.status === 'syncing' ? 'syncing' : (st.status === 'error' || st.status === 'offline' ? 'err' : (st.needsDriveAuth ? '' : 'on')))
+    ? (active ? 'syncing' : (st.status === 'error' || st.status === 'offline' ? 'err' : (st.needsDriveAuth ? '' : (st.autoSyncPaused ? 'syncing' : 'on'))))
     : '';
   btn.innerHTML = '';
   const txt = st.signedIn
-    ? (st.status === 'syncing' ? (st.label || 'Synchro…')
+    ? (active ? (st.label || 'Synchro…')
       : (st.status === 'offline' ? 'Hors-ligne'
         : (st.needsDriveAuth ? 'Connecter Drive'
           : (st.status === 'error' ? (st.label || 'Erreur Drive')
-            : (st.pendingCount ? `${st.pendingCount} en attente` : 'Drive connecté')))))
+            : (st.autoSyncPaused ? 'Synchro en pause'
+              : (st.pendingCount ? `${st.pendingCount} en attente` : 'Drive connecté'))))))
     : 'Synchro Drive';
   btn.append(ic('cloud', 15), h('span', {}, txt));
 }
@@ -415,11 +417,14 @@ function openCloudSyncModal() {
       const metaParts = [];
       if (st.lastExportAt) metaParts.push('Dernier envoi : ' + fmtCloudDate(st.lastExportAt));
       if (st.lastImportAt) metaParts.push('Dernière réception : ' + fmtCloudDate(st.lastImportAt));
+      const active = !!(st.busy || st.activeTransfer || st.status === 'syncing');
       const statusTxt = st.status === 'offline'
         ? 'Hors-ligne — les modifications partiront dès le retour du réseau'
-        : (st.busy ? (st.label || 'Transfert en cours…')
+        : (active ? (st.label || 'Transfert en cours…')
           : (st.needsDriveAuth ? 'Autorisation Google Drive requise (une seule fois pour ce compte)'
-            : (st.status === 'error' ? (st.label || 'Erreur Drive') : 'Google Drive connecté · synchro temps réel active')));
+            : (st.status === 'error' ? (st.label || 'Erreur Drive')
+              : (st.autoSyncPaused ? 'Synchronisation automatique suspendue — mode manuel uniquement'
+                : 'Google Drive connecté · synchro temps réel active'))));
       put(body,
         h('div', { class: 'cloud-box' },
           h('div', { class: 'cb-email' }, st.email || st.name),
@@ -435,16 +440,21 @@ function openCloudSyncModal() {
           metaParts.length ? h('div', { class: 'cb-st', style: 'margin-top:4px;opacity:.85' }, metaParts.join(' · ')) : null,
           st.pendingCount ? h('div', { class: 'cb-st', style: 'margin-top:4px;color:var(--accent)' }, `${st.pendingCount} enquête(s) en attente d’envoi.`) : null,
           h('div', { class: 'line', style: 'padding:8px 0 4px;margin-top:6px;border-top:1px solid rgba(255,255,255,.08);border-bottom:0' },
+            h('div', { style: 'font-size:12.5px' }, 'Synchronisation automatique', h('small', { style: 'display:block' }, st.autoSyncPaused ? 'Suspendue : aucun envoi ni récupération sans clic manuel' : 'Activée : envoie et récupère automatiquement en arrière-plan')),
+            h('label', { class: 'sw2' },
+              h('input', { type: 'checkbox', checked: !st.autoSyncPaused, onchange: e => { window.FB_SYNC && window.FB_SYNC.setAutoSyncPaused(!e.target.checked); draw(); } }),
+              h('i'))),
+          h('div', { class: 'line', style: 'padding:8px 0 4px;border-bottom:0' },
             h('div', { style: 'font-size:12.5px' }, 'Conserver les images originales', h('small', { style: 'display:block' }, 'Désactivé : redimensionne à 1600 px max (WebP/JPEG q=0,8) avant l’envoi')),
             h('label', { class: 'sw2' },
               h('input', { type: 'checkbox', checked: !!S.settings.keepOriginalImages, onchange: e => { S.settings.keepOriginalImages = e.target.checked; saveSettings(); toast(e.target.checked ? 'Images originales conservées' : 'Compression auto activée (recommandé)'); } }),
               h('i'))),
           h('div', { class: 'cb-acts' },
-            st.busy ? h('button', { class: 'btn sm bad', onclick: () => window.FB_SYNC && window.FB_SYNC.cancelAll() }, 'Interrompre') : null,
-            h('button', { class: 'btn sm pri', disabled: !!st.busy || !!st.needsDriveAuth, onclick: () => doCloudImport().then(draw) }, 'Récupérer du cloud'),
-            h('button', { class: 'btn sm', disabled: !!st.busy || !!st.needsDriveAuth, onclick: () => doCloudExport().then(draw) }, 'Envoyer vers le cloud'),
-            !st.needsDriveAuth ? h('button', { class: 'btn sm', disabled: !!st.busy, onclick: async () => { await doDriveDisconnect(); draw(); } }, 'Déconnecter Drive') : null,
-            h('button', { class: 'btn sm bad', disabled: !!st.busy, onclick: async () => { if (await doCloudSignOut()) { draw(); renderHome(); } } }, 'Se déconnecter')),
+            active ? h('button', { class: 'btn sm bad', onclick: () => { window.FB_SYNC && window.FB_SYNC.cancelAll(); draw(); } }, 'Interrompre') : null,
+            h('button', { class: 'btn sm pri', disabled: active || !!st.needsDriveAuth, onclick: () => doCloudImport().then(draw) }, 'Récupérer du cloud'),
+            h('button', { class: 'btn sm', disabled: active || !!st.needsDriveAuth, onclick: () => doCloudExport().then(draw) }, 'Envoyer vers le cloud'),
+            !st.needsDriveAuth ? h('button', { class: 'btn sm', disabled: active, onclick: async () => { await doDriveDisconnect(); draw(); } }, 'Déconnecter Drive') : null,
+            h('button', { class: 'btn sm bad', disabled: active, onclick: async () => { if (await doCloudSignOut()) { draw(); renderHome(); } } }, 'Se déconnecter')),
           renderCloudBookList(),
           renderCloudReport(st.lastReport)),
         h('div', { class: 'hint' }, '« Récupérer du cloud » ajoute uniquement les enquêtes manquantes et les versions plus récentes, sans jamais écraser vos modifications locales plus récentes.'));
@@ -4345,6 +4355,7 @@ function openSettings() {
       h('div', { class: 'sec' }, h('h3', {}, 'Sauvegarde & synchro Google Drive'),
         (() => {
           const cst = cloudState();
+          const cActive = !!(cst.busy || cst.activeTransfer || cst.status === 'syncing');
           const cMeta = [];
           if (cst.lastExportAt) cMeta.push('Envoi : ' + fmtCloudDate(cst.lastExportAt));
           if (cst.lastImportAt) cMeta.push('Réception : ' + fmtCloudDate(cst.lastImportAt));
@@ -4355,8 +4366,9 @@ function openSettings() {
                 h('div', { class: 'cb-st' }, cst.signedIn
                   ? (cst.status === 'offline' ? 'Hors-ligne — synchronisation en attente du réseau.'
                     : (cst.needsDriveAuth ? 'Autorisation Google Drive requise (une seule fois).'
-                      : (cst.busy ? (cst.label || 'Transfert en cours…')
-                        : (cMeta.length ? cMeta.join(' · ') : 'Google Drive connecté · métadonnées Firestore temps réel'))))
+                      : (cActive ? (cst.label || 'Transfert en cours…')
+                        : (cst.autoSyncPaused ? 'Synchronisation automatique suspendue — mode manuel uniquement.'
+                          : (cMeta.length ? cMeta.join(' · ') : 'Google Drive connecté · métadonnées Firestore temps réel')))))
                   : 'Connectez votre compte Google pour synchroniser vos enquêtes sans reconnexion à chaque ouverture.'),
                 cst.signedIn && cst.status === 'error' && cst.lastError ? h('div', { class: 'cb-st', style: 'margin-top:4px;color:#ffb3b6;word-break:break-word' }, cst.lastError) : null)),
             !cst.signedIn ? h('div', { style: 'margin-top:10px' },
@@ -4364,17 +4376,22 @@ function openSettings() {
             cst.signedIn && cst.needsDriveAuth ? h('div', { style: 'margin-top:10px' },
               googleDriveBtn(cst.hasToken ? 'Reconnecter Drive' : 'Connecter Drive', async () => { await doDriveConnect(); render(); })) : null,
             cst.signedIn ? h('div', { class: 'line', style: 'padding:8px 0 4px;margin-top:6px;border-top:1px solid rgba(255,255,255,.08);border-bottom:0' },
+              h('div', { style: 'font-size:12.5px' }, 'Synchronisation automatique', h('small', { style: 'display:block' }, cst.autoSyncPaused ? 'Suspendue : aucun envoi ni récupération sans clic manuel' : 'Activée : envoie et récupère automatiquement en arrière-plan')),
+              h('label', { class: 'sw2' },
+                h('input', { type: 'checkbox', checked: !cst.autoSyncPaused, onchange: e => { window.FB_SYNC && window.FB_SYNC.setAutoSyncPaused(!e.target.checked); render(); } }),
+                h('i'))) : null,
+            cst.signedIn ? h('div', { class: 'line', style: 'padding:8px 0 4px;border-bottom:0' },
               h('div', { style: 'font-size:12.5px' }, 'Conserver les images originales', h('small', { style: 'display:block' }, 'Sans compression (par défaut : max 1600 px, WebP/JPEG q=0,8)')),
               h('label', { class: 'sw2' },
                 h('input', { type: 'checkbox', checked: !!st.keepOriginalImages, onchange: e => { st.keepOriginalImages = e.target.checked; saveSettings(); } }),
                 h('i'))) : null,
             cst.signedIn ? h('div', { class: 'cb-acts' },
-              cst.busy ? h('button', { class: 'btn sm bad', onclick: () => { window.FB_SYNC && window.FB_SYNC.cancelAll(); setTimeout(render, 50); } }, 'Interrompre') : null,
-              h('button', { class: 'btn sm pri', disabled: !!cst.busy || !!cst.needsDriveAuth, onclick: () => { const p = doCloudImport(); setTimeout(render, 60); p.finally(render); } }, 'Récupérer du cloud'),
-              h('button', { class: 'btn sm', disabled: !!cst.busy || !!cst.needsDriveAuth, onclick: () => { const p = doCloudExport(); setTimeout(render, 60); p.finally(render); } }, 'Envoyer vers le cloud'),
+              cActive ? h('button', { class: 'btn sm bad', onclick: () => { window.FB_SYNC && window.FB_SYNC.cancelAll(); setTimeout(render, 50); } }, 'Interrompre') : null,
+              h('button', { class: 'btn sm pri', disabled: cActive || !!cst.needsDriveAuth, onclick: () => { const p = doCloudImport(); setTimeout(render, 60); p.finally(render); } }, 'Récupérer du cloud'),
+              h('button', { class: 'btn sm', disabled: cActive || !!cst.needsDriveAuth, onclick: () => { const p = doCloudExport(); setTimeout(render, 60); p.finally(render); } }, 'Envoyer vers le cloud'),
               h('button', { class: 'btn sm', onclick: () => openCloudSyncModal() }, 'Détails & cache'),
-              !cst.needsDriveAuth ? h('button', { class: 'btn sm', disabled: !!cst.busy, onclick: async () => { await doDriveDisconnect(); render(); } }, 'Déconnecter Drive') : null,
-              h('button', { class: 'btn sm bad', disabled: !!cst.busy, onclick: async () => { if (await doCloudSignOut()) { render(); renderHome(); } } }, 'Se déconnecter')) : null,
+              !cst.needsDriveAuth ? h('button', { class: 'btn sm', disabled: cActive, onclick: async () => { await doDriveDisconnect(); render(); } }, 'Déconnecter Drive') : null,
+              h('button', { class: 'btn sm bad', disabled: cActive, onclick: async () => { if (await doCloudSignOut()) { render(); renderHome(); } } }, 'Se déconnecter')) : null,
             cst.signedIn ? renderCloudReport(cst.lastReport) : null);
         })(),
         toggle('Enregistrement automatique', 'Après chaque modification, dans la mémoire de l’appareil', st.autosave, v => { st.autosave = v; saveSettings(); if (!v) toast('Attention : pensez à enregistrer à la main (icône en bas à gauche)', 3500); else if (S.cur) changed(); render(); }),

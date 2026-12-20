@@ -29,7 +29,9 @@ const DRIVE_UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3';
 const FOLDER_NAME = 'Enquêtes – Sauvegarde';
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
 const IDLE_LABEL = 'Drive connecté';
+const PAUSED_LABEL = 'Synchro auto suspendue';
 const DEVICE_ID_KEY = 'mon_repere_device_id_v1';
+const AUTO_SYNC_PAUSED_KEY = 'mon_repere_auto_sync_paused_v1';
 const CACHE_DB_NAME = 'mon-repere-cloud-cache';
 const CACHE_DB_VER = 1;
 const IMAGE_MAX_SIDE = 1600;
@@ -60,6 +62,9 @@ let firestoreOk = true;
 
 let busy = false;
 let cancelRequested = false;
+let autoSyncPaused = (() => {
+  try { return localStorage.getItem(AUTO_SYNC_PAUSED_KEY) === '1'; } catch (_) { return false; }
+})();
 let syncStatus = 'off'; // 'off' | 'idle' | 'syncing' | 'offline' | 'error'
 let syncLabel = '';
 let lastError = '';
@@ -92,6 +97,10 @@ function getOrCreateDeviceId() {
   } catch (_) {
     return 'dev_' + Date.now().toString(36);
   }
+}
+
+function idleLabel() {
+  return autoSyncPaused ? PAUSED_LABEL : IDLE_LABEL;
 }
 
 function sanitizeId(raw) {
@@ -441,9 +450,9 @@ async function connectDrive() {
     needsDriveAuth = false;
     lastError = '';
     scheduleTokenRenewal(data.expires_in || 3600);
-    setStatus('idle', IDLE_LABEL);
+    setStatus('idle', idleLabel());
     window.__APP_HELPERS?.toast?.('Google Drive connecté durablement ✓', 3500);
-    if (navigator.onLine) flushPendingQueue();
+    if (navigator.onLine && !autoSyncPaused) flushPendingQueue();
     return true;
   } catch (err) {
     const msg = formatCloudError(err);
@@ -883,17 +892,47 @@ function cancelTransfer(bookId) {
 }
 
 function cancelAll() {
-  if (!busy && !activeTasks.size && !pullingIds.size) return false;
-  cancelRequested = true;
+  for (const [, t] of debounceTimers.entries()) clearTimeout(t);
+  debounceTimers.clear();
+  const hadActive = busy || activeTasks.size > 0 || pullingIds.size > 0;
+  cancelRequested = hadActive;
   for (const [key, entry] of [...activeTasks.entries()]) {
     entry.cancelled = true;
     try { entry.xhr?.abort(); } catch (_) { }
     activeTasks.delete(key);
     setBookStatus(key, { status: 'pending', error: 'Synchronisation interrompue', canCancel: false, canRetry: true });
   }
-  setStatus('syncing', 'Interruption…');
+  if (hadActive) {
+    setStatus('syncing', 'Interruption…');
+    window.__APP_HELPERS?.toast?.('Synchronisation interrompue.', 2500);
+  } else {
+    setStatus('idle', idleLabel());
+  }
   notify();
-  return true;
+  return hadActive;
+}
+
+function setAutoSyncPaused(paused) {
+  autoSyncPaused = !!paused;
+  try { localStorage.setItem(AUTO_SYNC_PAUSED_KEY, autoSyncPaused ? '1' : '0'); } catch (_) { }
+  if (autoSyncPaused) {
+    for (const [, t] of debounceTimers.entries()) clearTimeout(t);
+    debounceTimers.clear();
+    if (!busy && !activeTasks.size && !pullingIds.size && currentUser && navigator.onLine && !needsDriveAuth && syncStatus !== 'error') {
+      setStatus('idle', PAUSED_LABEL);
+    }
+    window.__APP_HELPERS?.toast?.('Synchronisation automatique suspendue.', 3200);
+  } else {
+    if (!busy && !activeTasks.size && !pullingIds.size && currentUser && navigator.onLine && !needsDriveAuth && syncStatus !== 'error') {
+      setStatus('idle', IDLE_LABEL);
+    }
+    window.__APP_HELPERS?.toast?.('Synchronisation automatique réactivée ✓', 3000);
+    if (currentUser && navigator.onLine && !needsDriveAuth && pendingQueue.size > 0) {
+      flushPendingQueue();
+    }
+  }
+  notify();
+  return autoSyncPaused;
 }
 
 /* ---------------------------------------------------------------- hashing & image compression */
@@ -1582,8 +1621,10 @@ async function pullRemoteEnqueteDetailed(meta, { forceHeavy = false, verifyDrive
 
   pullingIds.add(enqueteId);
   const wasMissing = !localBook;
+  const startedBgStatus = !busy;
   try {
     setBookStatus(bookId, { status: 'downloading', progress: 5, error: '', canCancel: true, canRetry: false });
+    if (startedBgStatus) setStatus('syncing', `Récupération « ${meta.nom || enqueteId} »…`);
     let remoteState = null;
     if (!localBook || !localCache || localCache.stateHash !== meta.stateHash || forceHeavy) {
       const sBlob = await downloadDriveBlob(meta.stateDriveId, meta.nom || enqueteId, null, true, bookId);
@@ -1703,6 +1744,15 @@ async function pullRemoteEnqueteDetailed(meta, { forceHeavy = false, verifyDrive
     return { outcome: 'error', detail: msg };
   } finally {
     pullingIds.delete(enqueteId);
+    if (!busy && pullingIds.size === 0 && activeTasks.size === 0) {
+      const wasCancelled = cancelRequested;
+      cancelRequested = false;
+      if (startedBgStatus && currentUser && navigator.onLine && !needsDriveAuth) {
+        setStatus('idle', wasCancelled ? 'Interrompue' : idleLabel());
+      } else {
+        notify();
+      }
+    }
   }
 }
 
@@ -1790,6 +1840,7 @@ function subscribeEnquetes(uid) {
         const d = ch.doc.data();
         const enqueteId = sanitizeId(ch.doc.id);
         if (ch.type === 'removed') {
+          if (autoSyncPaused) { remoteMetaById.delete(enqueteId); continue; }
           remoteMetaById.delete(enqueteId);
           enqueteFolderIds.delete(enqueteId);
           const H = await waitForAppHelpers();
@@ -1817,6 +1868,7 @@ function subscribeEnquetes(uid) {
         }
         if (pendingQueue.get(enqueteId)?.reason === 'delete') continue;
         remoteMetaById.set(enqueteId, d);
+        if (autoSyncPaused) continue;
         if (d.deviceId === deviceId) {
           const H = await waitForAppHelpers();
           const hasLocal = H ? (await collectLocalBooks(H)).some(b => sanitizeId(b.id) === enqueteId) : false;
@@ -1839,20 +1891,21 @@ function subscribeEnquetes(uid) {
 function startDrivePolling() {
   if (drivePollTimer) return;
   drivePollTimer = setInterval(async () => {
-    if (!currentUser || !navigator.onLine || needsDriveAuth || busy || document.visibilityState !== 'visible') return;
+    if (autoSyncPaused || !currentUser || !navigator.onLine || needsDriveAuth || busy || document.visibilityState !== 'visible') return;
     if (firestoreOk) return;
     try { await importFromCloud({ silent: true }); } catch (_) { }
   }, 25000);
 }
 
 async function flushPendingQueue() {
-  if (!authReady || !currentUser || !navigator.onLine || flushingQueue || pendingQueue.size === 0 || needsDriveAuth) return;
+  if (autoSyncPaused || !authReady || !currentUser || !navigator.onLine || flushingQueue || pendingQueue.size === 0 || needsDriveAuth) return;
   const H = await waitForAppHelpers();
   if (!H) return;
   flushingQueue = true;
   try {
     const byId = new Map((await collectLocalBooks(H)).map(b => [String(b.id), b]));
     for (const it of [...pendingQueue.values()]) {
+      if (autoSyncPaused || cancelRequested) break;
       if (it.reason === 'delete') {
         await deleteRemoteEnquete(it.id);
         continue;
@@ -1862,7 +1915,7 @@ async function flushPendingQueue() {
       await pushBook(b, { includeHeavy: it.reason === 'heavy', quiet: true });
     }
     if (pendingQueue.size === 0) {
-      setStatus('idle', IDLE_LABEL);
+      setStatus('idle', idleLabel());
       H.toast?.('Modifications hors ligne synchronisées ✓', 3000);
     }
   } finally {
@@ -1871,7 +1924,7 @@ async function flushPendingQueue() {
 }
 
 window.addEventListener('online', () => {
-  if (currentUser) {
+  if (currentUser && !autoSyncPaused) {
     ensureDriveToken().then(() => flushPendingQueue()).catch(() => { });
   }
 });
@@ -2034,8 +2087,16 @@ function pushBookDebounced(book) {
   if (!authReady || !currentUser || !book) return;
   const key = String(book.id);
   clearTimeout(debounceTimers.get(key));
+  if (autoSyncPaused) {
+    queuePendingUpload(key, 'state');
+    return;
+  }
   debounceTimers.set(key, setTimeout(() => {
     debounceTimers.delete(key);
+    if (autoSyncPaused) {
+      queuePendingUpload(key, 'state');
+      return;
+    }
     pushBook(book, { includeHeavy: false, quiet: true });
   }, 2000));
 }
@@ -2159,14 +2220,14 @@ async function initAuth() {
     if (navigator.onLine) {
       try {
         const tok = await ensureDriveToken();
-        if (tok) setStatus('idle', IDLE_LABEL);
+        if (tok) setStatus('idle', idleLabel());
       } catch (err) {
         lastError = formatCloudError(err);
         setStatus('error', 'Erreur Worker');
       }
     }
     subscribeEnquetes(currentUser.uid);
-    if (navigator.onLine && !needsDriveAuth) flushPendingQueue();
+    if (navigator.onLine && !needsDriveAuth && !autoSyncPaused) flushPendingQueue();
   });
 
   return true;
@@ -2220,6 +2281,8 @@ function getState() {
     needsDriveAuth: signedIn && needsDriveAuth,
     needsReauth: signedIn && needsDriveAuth,
     busy,
+    activeTransfer: busy || activeTasks.size > 0 || pullingIds.size > 0,
+    autoSyncPaused,
     email: currentUser ? currentUser.email : '',
     name: currentUser ? (currentUser.displayName || currentUser.email || '') : '',
     status: syncStatus,
@@ -2260,6 +2323,7 @@ window.FB_SYNC = {
   getBookStatus,
   cancelTransfer,
   cancelAll,
+  setAutoSyncPaused,
   pauseTransfer: () => false,
   resumeTransfer: () => false,
   retryTransfer,
