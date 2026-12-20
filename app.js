@@ -612,7 +612,9 @@ function openAddChoiceModal() {
     }, outdated ? `Télécharger la nouvelle extension v${EXT_VER} (.zip)` : `Télécharger / mettre à jour l’extension v${EXT_VER} (.zip)`) : null);
   modal = openModal('Ajouter une enquête', body, [{ label: 'Annuler', value: 0 }]);
 }
+let homeHdrRO = null;
 function renderHome() {
+  if (homeHdrRO) { homeHdrRO.disconnect(); homeHdrRO = null; }
   const home = $('#home'); home.innerHTML = '';
   const last = [...S.books].sort((a, b) => (b.lastOpened || 0) - (a.lastOpened || 0))[0];
   const so = S.settings.sort || DEF.sort;
@@ -684,7 +686,7 @@ function renderHome() {
     }
   };
   requestAnimationFrame(syncHdrPad);
-  if (typeof ResizeObserver === 'function') new ResizeObserver(syncHdrPad).observe(hdr);
+  if (typeof ResizeObserver === 'function') { homeHdrRO = new ResizeObserver(syncHdrPad); homeHdrRO.observe(hdr); }
 
   let lastSt = 0, lastT = performance.now(), upBurst = 0, lastUpAt = 0;
   let touchYPrev = null, touchTPrev = 0, touchVy = 0;
