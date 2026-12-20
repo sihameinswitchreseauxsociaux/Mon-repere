@@ -602,7 +602,39 @@ function bookMenu(b) {
   const m = openModal(b.title, h('div', {}), [
     { label: 'Renommer', fn: async () => { const i = h('input', { type: 'text', value: b.title }); const r = await openModal('Renommer', i, [{ label: 'Annuler', value: false }, { label: 'OK', value: true, cls: 'pri' }]).promise; if (r && i.value.trim()) { b.title = i.value.trim(); b.updatedAt = b.updatedMs = Date.now(); await dbPut('books', JSON.parse(JSON.stringify(b))); window.FB_SYNC && window.FB_SYNC.pushBookDebounced(b); renderHome(); } } },
     { label: 'Recommencer', fn: async () => { if (await confirmBox('Recommencer ?', 'Surlignages, croix et avancement de cette enquête seront effacés (les indices détectés sont conservés).', 'Recommencer', 'bad')) { resetBook(b); b.updatedAt = b.updatedMs = Date.now(); await dbPut('books', JSON.parse(JSON.stringify(b))); window.FB_SYNC && window.FB_SYNC.pushBookDebounced(b); renderHome(); } } },
-    { label: 'Supprimer', cls: 'bad', fn: async () => { if (await confirmBox('Supprimer ?', 'Le dossier et la progression seront supprimés de cet appareil (pensez à Exporter ensuite si vous souhaitez mettre à jour le cloud).', 'Supprimer', 'bad')) { await dbDel('books', b.id); await dbDel('files', b.id); S.books = S.books.filter(x => x.id !== b.id); renderHome(); } } }]);
+    { label: 'Supprimer', cls: 'bad', fn: async () => {
+      const signedIn = window.FB_SYNC && cloudState().signedIn;
+      if (!signedIn) {
+        if (await confirmBox('Supprimer ?', 'Le dossier et la progression seront supprimés de cet appareil.', 'Supprimer', 'bad')) {
+          await dbDel('books', b.id); await dbDel('files', b.id);
+          S.books = S.books.filter(x => x.id !== b.id);
+          renderHome();
+        }
+        return;
+      }
+      const choice = await openModal(
+        'Supprimer cette enquête ?',
+        h('p', { style: 'margin:0;line-height:1.45' },
+          'Voulez-vous supprimer « ', h('b', {}, b.title), ' » uniquement sur cet appareil, ou partout (cet appareil, Google Drive et tous vos autres appareils) ?'),
+        [
+          { label: 'Annuler', value: 'cancel' },
+          { label: 'Cet appareil', value: 'local' },
+          { label: 'Supprimer partout', cls: 'bad', value: 'all' }
+        ]
+      ).promise;
+      if (choice !== 'local' && choice !== 'all') return;
+      await dbDel('books', b.id);
+      await dbDel('files', b.id);
+      S.books = S.books.filter(x => x.id !== b.id);
+      renderHome();
+      if (choice === 'all') {
+        toast('Suppression dans le cloud…', 2500);
+        const ok = await window.FB_SYNC.deleteBook(b.id);
+        toast(ok ? 'Enquête supprimée partout ✓' : 'Supprimée localement (échec cloud — réessayez en ligne)', ok ? 3000 : 4500);
+      } else {
+        toast('Supprimée de cet appareil (toujours présente dans le cloud)', 3200);
+      }
+    } }]);
 }
 function normNotes(b) {
   if (typeof b.notes === 'string') b.notes = b.notes.trim() ? [{ id: uid(), text: b.notes }] : []; if (!Array.isArray(b.notes)) b.notes = [];

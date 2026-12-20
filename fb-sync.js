@@ -758,7 +758,9 @@ async function uploadDriveResumable({ folderId, existingId, name, mimeType, blob
         resolve({ id: parsed.id || existingId, size: Number(parsed.size) || blob.size });
         return;
       }
-      reject(new Error(`Échec de l’envoi (${xhr.status}) pour ${name}`));
+      const err = new Error(`Échec de l’envoi (${xhr.status}) pour ${name}`);
+      err.status = xhr.status;
+      reject(err);
     };
     xhr.onerror = () => { cleanup(); reject(new Error(`Erreur réseau pendant l’envoi de ${name}`)); };
     xhr.onabort = () => { cleanup(); reject(new Error('Transfert annulé.')); };
@@ -810,13 +812,44 @@ async function downloadDriveBlob(fileId, label, onProgress, retry401 = true) {
         resolve(xhr.response);
         return;
       }
-      reject(new Error(`Échec du téléchargement (${xhr.status}) pour ${label}`));
+      const err = new Error(`Échec du téléchargement (${xhr.status}) pour ${label}`);
+      err.status = xhr.status;
+      reject(err);
     };
     xhr.onerror = () => { cleanup(); reject(new Error(`Erreur réseau : ${label}`)); };
     xhr.onabort = () => { cleanup(); reject(new Error('Téléchargement annulé.')); };
     resetStall();
     xhr.send();
   });
+}
+
+async function isDriveFileDeletedOrTrashed(fileId) {
+  if (!fileId) return true;
+  try {
+    const info = await driveJson(
+      `${DRIVE_API}/files/${encodeURIComponent(fileId)}?fields=${encodeURIComponent('id,trashed,parents')}`,
+      { method: 'GET' },
+      'vérification du fichier Drive'
+    );
+    if (!info || info.trashed) return true;
+    const parents = Array.isArray(info.parents) ? info.parents : [];
+    for (const pid of parents) {
+      try {
+        const pInfo = await driveJson(
+          `${DRIVE_API}/files/${encodeURIComponent(pid)}?fields=${encodeURIComponent('id,trashed')}`,
+          { method: 'GET' },
+          'vérification du dossier parent'
+        );
+        if (!pInfo || pInfo.trashed) return true;
+      } catch (pErr) {
+        if (pErr?.status === 404 || pErr?.status === 410) return true;
+      }
+    }
+    return false;
+  } catch (err) {
+    if (err?.status === 404 || err?.status === 410) return true;
+    return false; // En cas d'erreur réseau temporaire, ne jamais supprimer à tort !
+  }
 }
 
 async function deleteDriveFile(fileId) {
@@ -1208,6 +1241,7 @@ async function pushBook(book, { includeHeavy = false, quiet = false } = {}) {
   const bookId = String(book.id);
   const enqueteId = sanitizeId(bookId);
   const uid = currentUser.uid;
+  if (pendingQueue.get(bookId)?.reason === 'delete') return false;
 
   if (!navigator.onLine) {
     await queuePendingUpload(bookId, includeHeavy ? 'heavy' : 'state');
@@ -1325,21 +1359,42 @@ async function pushBook(book, { includeHeavy = false, quiet = false } = {}) {
       }
     }
 
-    // 2. Données légères (state.json) réécrites dans Drive (même fileId si déjà existant)
+    // 2. Données légères (state.json) réécrites dans Drive (re-crée le fichier si l’ancien a été supprimé)
     const prevStateDriveId = existingDoc?.stateDriveId || localCachePrev?.stateDriveId || null;
-    const stateRes = await uploadDriveResumable({
-      folderId: enqFolders.folderId,
-      existingId: prevStateDriveId,
-      name: `state_${enqueteId}.json`,
-      mimeType: 'application/json',
-      blob: stateBlob,
-      appProperties: { monRepere: '1', role: 'state', enqueteId, hash: stateHash },
-      trackingId: bookId,
-      onProgress: pct => {
-        const overall = needHeavy ? Math.min(99, 95 + Math.round(pct * 0.04)) : Math.min(99, pct);
-        setBookStatus(bookId, { status: 'uploading', progress: overall, canCancel: true });
+    let stateRes;
+    try {
+      stateRes = await uploadDriveResumable({
+        folderId: enqFolders.folderId,
+        existingId: prevStateDriveId,
+        name: `state_${enqueteId}.json`,
+        mimeType: 'application/json',
+        blob: stateBlob,
+        appProperties: { monRepere: '1', role: 'state', enqueteId, hash: stateHash },
+        trackingId: bookId,
+        onProgress: pct => {
+          const overall = needHeavy ? Math.min(99, 95 + Math.round(pct * 0.04)) : Math.min(99, pct);
+          setBookStatus(bookId, { status: 'uploading', progress: overall, canCancel: true });
+        }
+      });
+    } catch (upErr) {
+      if (prevStateDriveId && (upErr?.status === 404 || upErr?.status === 410)) {
+        stateRes = await uploadDriveResumable({
+          folderId: enqFolders.folderId,
+          existingId: null,
+          name: `state_${enqueteId}.json`,
+          mimeType: 'application/json',
+          blob: stateBlob,
+          appProperties: { monRepere: '1', role: 'state', enqueteId, hash: stateHash },
+          trackingId: bookId,
+          onProgress: pct => {
+            const overall = needHeavy ? Math.min(99, 95 + Math.round(pct * 0.04)) : Math.min(99, pct);
+            setBookStatus(bookId, { status: 'uploading', progress: overall, canCancel: true });
+          }
+        });
+      } else {
+        throw upErr;
       }
-    });
+    }
 
     const totalBytes = stateBlob.size + pieces.reduce((a, p) => a + (Number(p.taille) || 0), 0);
 
@@ -1411,9 +1466,42 @@ async function pushBook(book, { includeHeavy = false, quiet = false } = {}) {
   }
 }
 
-async function pullRemoteEnqueteDetailed(meta, { forceHeavy = false } = {}) {
+async function purgeOrphanedEnquete(enqueteId, bookId, H, { removeLocalIfClean = false } = {}) {
+  const localCache = await cacheGet('states', enqueteId);
+  const localDirty = !!(localCache && localCache.dirty);
+  try {
+    if (currentUser) await deleteDoc(doc(db, 'users', currentUser.uid, 'enquetes', enqueteId));
+  } catch (err) {
+    console.warn('Purge Firestore orphan warning:', err);
+  }
+  remoteMetaById.delete(enqueteId);
+  enqueteFolderIds.delete(enqueteId);
+  await cacheDel('states', enqueteId);
+  bookStatuses.delete(String(bookId));
+  bookStatuses.delete(enqueteId);
+
+  if (removeLocalIfClean && H && !localDirty && localCache) {
+    try {
+      const localBooks = await collectLocalBooks(H);
+      const lb = localBooks.find(b => sanitizeId(b.id) === enqueteId);
+      if (lb) {
+        await H.dbDel?.('books', lb.id);
+        await H.dbDel?.('files', lb.id);
+        const arr = H.getBooks?.();
+        if (Array.isArray(arr)) {
+          const idx = arr.findIndex(x => String(x.id) === String(lb.id));
+          if (idx >= 0) arr.splice(idx, 1);
+        }
+        H.refreshUI?.();
+      }
+    } catch (_) { }
+  }
+}
+
+async function pullRemoteEnqueteDetailed(meta, { forceHeavy = false, verifyDriveExists = false } = {}) {
   if (!authReady || !currentUser || !meta?.id) return { outcome: 'skipped', detail: 'Ignorée' };
   const enqueteId = sanitizeId(meta.id);
+  if (pendingQueue.get(enqueteId)?.reason === 'delete') return { outcome: 'purged', detail: 'Suppression en attente' };
   if (pullingIds.has(enqueteId)) return { outcome: 'skipped', detail: 'En cours…' };
   const H = await waitForAppHelpers();
   if (!H) return { outcome: 'skipped', detail: 'Appli non prête' };
@@ -1422,6 +1510,17 @@ async function pullRemoteEnqueteDetailed(meta, { forceHeavy = false } = {}) {
   const localBooks = await collectLocalBooks(H);
   const localBook = localBooks.find(b => sanitizeId(b.id) === enqueteId) || null;
   const bookId = localBook ? String(localBook.id) : enqueteId;
+  if (pendingQueue.get(bookId)?.reason === 'delete') return { outcome: 'purged', detail: 'Suppression en attente' };
+
+  // Si le fichier ou son dossier a été supprimé (ou mis à la corbeille) manuellement dans Drive, on nettoie Firestore
+  if (verifyDriveExists && meta.stateDriveId && navigator.onLine && driveAccessToken) {
+    const gone = await isDriveFileDeletedOrTrashed(meta.stateDriveId);
+    if (gone) {
+      await purgeOrphanedEnquete(enqueteId, bookId, H, { removeLocalIfClean: true });
+      return { outcome: 'purged', detail: 'Supprimée dans Drive (nettoyée)' };
+    }
+  }
+
   const localFileExists = localBook ? !!(await H.dbGet('files', bookId)) : false;
   const localMs = Number(localBook?.updatedMs ?? localBook?.updatedAt) || 0;
   const remoteMs = Number(meta.stateUpdatedMs) || 0;
@@ -1559,6 +1658,10 @@ async function pullRemoteEnqueteDetailed(meta, { forceHeavy = false } = {}) {
       detail: wasMissing ? 'Récupérée ✓' : `Mise à jour v${remoteVersion || 1}`
     };
   } catch (err) {
+    if (err?.status === 404 || err?.status === 410) {
+      await purgeOrphanedEnquete(enqueteId, bookId, H, { removeLocalIfClean: true });
+      return { outcome: 'purged', detail: 'Supprimée dans Drive (nettoyée)' };
+    }
     console.error('pullRemoteEnquete failed:', err);
     const msg = formatCloudError(err);
     setBookStatus(bookId, { status: navigator.onLine ? 'error' : 'offline', error: msg, canCancel: false, canRetry: true });
@@ -1651,7 +1754,33 @@ function subscribeEnquetes(uid) {
       for (const ch of snap.docChanges()) {
         const d = ch.doc.data();
         const enqueteId = sanitizeId(ch.doc.id);
-        if (ch.type === 'removed') { remoteMetaById.delete(enqueteId); continue; }
+        if (ch.type === 'removed') {
+          remoteMetaById.delete(enqueteId);
+          enqueteFolderIds.delete(enqueteId);
+          const H = await waitForAppHelpers();
+          const localCache = await cacheGet('states', enqueteId);
+          await cacheDel('states', enqueteId);
+          if (H && (!localCache || !localCache.dirty)) {
+            const localBooks = await collectLocalBooks(H);
+            const lb = localBooks.find(b => sanitizeId(b.id) === enqueteId);
+            if (lb) {
+              await H.dbDel?.('books', lb.id);
+              await H.dbDel?.('files', lb.id);
+              bookStatuses.delete(String(lb.id));
+              const arr = H.getBooks?.();
+              if (Array.isArray(arr)) {
+                const idx = arr.findIndex(x => String(x.id) === String(lb.id));
+                if (idx >= 0) arr.splice(idx, 1);
+              }
+              H.refreshUI?.();
+              H.toast?.(`« ${lb.title || enqueteId} » supprimée sur un autre appareil.`, 3500);
+            }
+          }
+          bookStatuses.delete(enqueteId);
+          notify();
+          continue;
+        }
+        if (pendingQueue.get(enqueteId)?.reason === 'delete') continue;
         remoteMetaById.set(enqueteId, d);
         if (d.deviceId === deviceId) {
           const H = await waitForAppHelpers();
@@ -1661,7 +1790,7 @@ function subscribeEnquetes(uid) {
             continue;
           }
         }
-        if (driveAccessToken && !needsDriveAuth) await pullRemoteEnqueteDetailed(d);
+        if (driveAccessToken && !needsDriveAuth) await pullRemoteEnqueteDetailed(d, { verifyDriveExists: true });
       }
     },
     err => {
@@ -1689,6 +1818,10 @@ async function flushPendingQueue() {
   try {
     const byId = new Map((await collectLocalBooks(H)).map(b => [String(b.id), b]));
     for (const it of [...pendingQueue.values()]) {
+      if (it.reason === 'delete') {
+        await deleteRemoteEnquete(it.id);
+        continue;
+      }
       const b = byId.get(String(it.id));
       if (!b) { await clearPendingUpload(it.id); continue; }
       await pushBook(b, { includeHeavy: it.reason === 'heavy', quiet: true });
@@ -1761,6 +1894,7 @@ async function importFromCloud({ silent = false } = {}) {
   let addedCount = 0;
   let updatedCount = 0;
   let keptLocalCount = 0;
+  let purgedCount = 0;
   try {
     if (!silent) setStatus('syncing', 'Recherche dans le cloud…');
     let metas = [];
@@ -1784,12 +1918,13 @@ async function importFromCloud({ silent = false } = {}) {
     for (let i = 0; i < metas.length; i++) {
       const m = metas[i];
       remoteMetaById.set(sanitizeId(m.id), m);
-      if (!silent) setStatus('syncing', `Récupération (${i + 1}/${metas.length})…`);
-      const res = await pullRemoteEnqueteDetailed(m);
+      if (!silent) setStatus('syncing', `Vérification (${i + 1}/${metas.length})…`);
+      const res = await pullRemoteEnqueteDetailed(m, { verifyDriveExists: true });
       if (res.outcome === 'added') { okCount++; addedCount++; }
       else if (res.outcome === 'updated') { okCount++; updatedCount++; }
       else if (res.outcome === 'local_newer') { okCount++; keptLocalCount++; }
       else if (res.outcome === 'unchanged') { okCount++; }
+      else if (res.outcome === 'purged') { purgedCount++; continue; }
       else { skippedCount++; }
       items.push({
         title: m.nom || m.id,
@@ -1798,16 +1933,18 @@ async function importFromCloud({ silent = false } = {}) {
         detail: res.detail
       });
     }
+    const activeTotal = metas.length - purgedCount;
     if (!silent) {
-      lastReport = { op: 'import', at: Date.now(), total: metas.length, okCount, skippedCount, items };
-      setStatus(skippedCount ? 'error' : 'idle', skippedCount ? `${okCount}/${metas.length} vérifiées` : IDLE_LABEL);
+      lastReport = { op: 'import', at: Date.now(), total: activeTotal, okCount, skippedCount, items };
+      setStatus(skippedCount ? 'error' : 'idle', skippedCount ? `${okCount}/${activeTotal} vérifiées` : IDLE_LABEL);
       const parts = [];
       if (addedCount) parts.push(`${addedCount} ajoutée(s)`);
       if (updatedCount) parts.push(`${updatedCount} mise(s) à jour`);
       if (keptLocalCount) parts.push(`${keptLocalCount} locale(s) plus récente(s) conservée(s)`);
+      if (purgedCount) parts.push(`${purgedCount} supprimée(s) dans Drive nettoyée(s)`);
       const msg = parts.length
-        ? `Cloud récupéré : ${parts.join(', ')} ✓`
-        : `Déjà à jour : aucune nouveauté dans le cloud (${metas.length} vérifiée(s))`;
+        ? `Cloud vérifié : ${parts.join(', ')} ✓`
+        : `Déjà à jour : aucune nouveauté dans le cloud (${activeTotal} vérifiée(s))`;
       H.toast?.(msg, 4200);
     }
     return skippedCount === 0;
@@ -1867,7 +2004,21 @@ async function retryTransfer(bookId) {
 
 async function deleteRemoteEnquete(bookId) {
   if (!authReady || !currentUser) return false;
-  const enqueteId = sanitizeId(bookId);
+  const key = String(bookId);
+  const enqueteId = sanitizeId(key);
+  clearTimeout(debounceTimers.get(key));
+  debounceTimers.delete(key);
+  cancelTransfer(key);
+
+  if (!navigator.onLine || needsDriveAuth) {
+    pendingQueue.set(key, { id: key, reason: 'delete', queuedAt: Date.now() });
+    await savePendingQueue();
+    remoteMetaById.delete(enqueteId);
+    await cacheDel('states', enqueteId);
+    bookStatuses.delete(key);
+    return true;
+  }
+
   try {
     const docRef = doc(db, 'users', currentUser.uid, 'enquetes', enqueteId);
     const snap = await getDoc(docRef);
@@ -1881,15 +2032,20 @@ async function deleteRemoteEnquete(bookId) {
     if (cachedFolders?.folderId) {
       await deleteDriveFile(cachedFolders.folderId);
       enqueteFolderIds.delete(enqueteId);
-    } else if (driveFolderId) {
-      const q = `mimeType='${FOLDER_MIME}' and trashed=false and '${escapeDriveQuery(driveFolderId)}' in parents and appProperties has { key='monRepere' and value='1' } and appProperties has { key='role' and value='enquete' } and appProperties has { key='enqueteId' and value='${escapeDriveQuery(enqueteId)}' }`;
+    } else {
+      const q = `mimeType='${FOLDER_MIME}' and trashed=false and appProperties has { key='monRepere' and value='1' } and appProperties has { key='role' and value='enquete' } and appProperties has { key='enqueteId' and value='${escapeDriveQuery(enqueteId)}' }`;
       try {
         const found = await driveJson(`${DRIVE_API}/files?q=${encodeURIComponent(q)}&fields=files(id)&pageSize=5&spaces=drive`, { method: 'GET' }, 'recherche dossier à supprimer');
         for (const f of (found?.files || [])) await deleteDriveFile(f.id);
       } catch (_) { }
     }
+    await clearPendingUpload(key);
+    await clearPendingUpload(enqueteId);
     remoteMetaById.delete(enqueteId);
-    bookStatuses.delete(String(bookId));
+    await cacheDel('states', enqueteId);
+    bookStatuses.delete(key);
+    bookStatuses.delete(enqueteId);
+    notify();
     return true;
   } catch (err) {
     console.warn('deleteRemoteEnquete warning:', err);
