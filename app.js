@@ -1248,6 +1248,530 @@ function dataUrlToInlineImage(url) {
   if (!m) return null;
   return { mimeType: m[1] || 'image/jpeg', data: m[2] };
 }
+function cleanAiPlainText(raw) {
+  let s = String(raw || '').replace(/\r\n?/g, '\n');
+  s = s.replace(/\*\*([^*\n]+)\*\*/g, '$1').replace(/__([^_\n]+)__/g, '$1');
+  s = s.replace(/^[ \t]{0,3}#{1,6}[ \t]+/gm, '');
+  s = s.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  return s;
+}
+function normalizeReasonAndAnalyse(rawAnalyse, rawReason, culpritName, pageNum) {
+  let analyse = cleanAiPlainText(rawAnalyse);
+  let reason = cleanAiPlainText(rawReason);
+  const stripTrailingAnswer = txt => txt
+    .replace(/\n*(?:Prénom\s*:\s*[^\n]+(?:\n|$))?\s*Numéro\s+Page\s*:\s*\d+\s*$/i, '')
+    .replace(/^\s*(?:Prénom\s*:\s*[^\n]+\n)?\s*Numéro\s+Page\s*:\s*\d+\s*\n*/i, '')
+    .trim();
+  if (reason && (/^\s*(?:Prénom|Numéro\s+Page)\s*:/i.test(reason) || reason.length > 240 || reason.includes('\n\n'))) {
+    const cleanedBody = stripTrailingAnswer(reason);
+    if (!analyse && cleanedBody) {
+      analyse = cleanedBody;
+    } else if (cleanedBody && analyse && !analyse.includes(cleanedBody.slice(0, 60)) && cleanedBody.length > analyse.length) {
+      analyse = cleanedBody + '\n\n' + analyse;
+    }
+    const verifMatch = reason.match(/\(?\s*Vérification\s+rapide\s*:\s*([^\n)]+)\)?/i);
+    if (verifMatch && verifMatch[1]) {
+      reason = verifMatch[1].trim();
+    } else if (culpritName) {
+      reason = `${culpritName}${pageNum != null ? ` (Page ${pageNum})` : ''} correspond à l’ensemble des indices vérifiés.`;
+    } else {
+      const firstLine = (cleanedBody.split('\n').map(x => x.trim()).find(Boolean) || '').slice(0, 220);
+      reason = firstLine;
+    }
+  }
+  if (reason === analyse) reason = culpritName ? `${culpritName}${pageNum != null ? ` (Page ${pageNum})` : ''}` : '';
+  return { analyse, reason };
+}
+function analyzeSuspectTraits(records) {
+  const pageMinMax = new Map();
+  for (let idx = 0; idx < records.length; idx++) {
+    const r = records[idx];
+    const rawName = String(r.nom || '').trim();
+    const rawNoAcc = rawName.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    const letters = foldMatch(rawName).replace(/œ/g, 'oe').replace(/æ/g, 'ae').replace(/[^a-z]/g, '');
+    const vowelsArr = [];
+    const consArr = [];
+    const freq = Object.create(null);
+    let hasConsec = false;
+    for (let j = 0; j < letters.length; j++) {
+      const ch = letters[j];
+      if ('aeiouy'.includes(ch)) vowelsArr.push(ch);
+      else consArr.push(ch);
+      freq[ch] = (freq[ch] || 0) + 1;
+      if (j > 0 && letters[j - 1] === ch) hasConsec = true;
+    }
+    const repLetters = Object.keys(freq).filter(ch => freq[ch] >= 2);
+    const lowerDesc = [...'gjpqy'].filter(ch => rawNoAcc.includes(ch));
+    const anyDesc = [...'gjpqy'].filter(ch => letters.includes(ch));
+    r._idx = idx;
+    r.rawNoAcc = rawNoAcc;
+    r.letters = letters;
+    r.len = letters.length;
+    r.vowelsArr = vowelsArr;
+    r.vowelsCount = vowelsArr.length;
+    r.consCount = consArr.length;
+    r.hasConsecDouble = hasConsec;
+    r.repLetters = repLetters;
+    r.hasRepLetter = repLetters.length > 0;
+    r.lowerDesc = lowerDesc;
+    r.anyDesc = anyDesc;
+    r.hasAccent = /[^\x00-\x7F]/.test(rawName);
+    r.hasDash = /-/.test(rawName);
+
+    const pInfo = pageMinMax.get(r.page_num);
+    if (!pInfo) pageMinMax.set(r.page_num, { first: idx, last: idx });
+    else pInfo.last = idx;
+  }
+  for (let idx = 0; idx < records.length; idx++) {
+    const r = records[idx];
+    const pInfo = pageMinMax.get(r.page_num);
+    r.isFirstOnPage = !!(pInfo && pInfo.first === idx);
+    r.isLastOnPage = !!(pInfo && pInfo.last === idx);
+    r.prevIdx = idx > 0 ? idx - 1 : -1;
+    r.nextIdx = idx + 1 < records.length ? idx + 1 : -1;
+    r.prevOnPageIdx = (r.prevIdx >= 0 && records[r.prevIdx].page_num === r.page_num) ? r.prevIdx : -1;
+    r.nextOnPageIdx = (r.nextIdx >= 0 && records[r.nextIdx].page_num === r.page_num) ? r.nextIdx : -1;
+  }
+}
+function formatSuspectDetailedLine(r, records, hasLineBreaks, hasRawPages) {
+  const posParts = [];
+  if (hasRawPages || r.page_num > 1) posParts.push(`p${r.page_num}`);
+  if (hasLineBreaks) posParts.push(`L${r.line_num} col${r.col_line}`);
+  posParts.push(`#${r.ordre_page}`);
+  const traits = [];
+  if (r.len > 0) {
+    traits.push(`len=${r.len}`);
+    traits.push(`V=${r.vowelsCount}(${r.vowelsArr.join(',') || '-'})`);
+    traits.push(`C=${r.consCount}`);
+    traits.push(`rep=${r.hasRepLetter ? r.repLetters.join(',') : 'non'}`);
+    traits.push(`consec=${r.hasConsecDouble ? 'oui' : 'non'}`);
+    traits.push(`desc_min=${r.lowerDesc.length ? r.lowerDesc.join(',') : 'non'}`);
+    if (r.hasAccent) traits.push('accent');
+    if (r.hasDash) traits.push('tiret');
+  }
+  const nxt = r.nextOnPageIdx >= 0 ? records[r.nextOnPageIdx] : (r.nextIdx >= 0 ? records[r.nextIdx] : null);
+  const nxtTag = nxt ? `suivant=${nxt.nom}[p${nxt.page_num}#${nxt.ordre_page},V=${nxt.vowelsCount}(${nxt.vowelsArr.join(',')}),len=${nxt.len}]` : 'suivant=(aucun)';
+  const fieldStr = Object.entries(r.fields || {}).map(([fk, fv]) => `${fk}=${fv}`).join(' ');
+  const badgeStr = r.badges && r.badges.length ? ` badges=[${r.badges.join(',')}]` : '';
+  return `[${r.sid}] ${r.nom} (${posParts.join(' ')}) | ${traits.join(' ')} | ${nxtTag}${fieldStr ? ' | ' + fieldStr : ''}${badgeStr}`;
+}
+function cmpNum(actual, cond) {
+  if (cond == null || Number.isNaN(actual)) return false;
+  if (typeof cond === 'number') return actual === cond;
+  if (cond.exact != null && actual !== Number(cond.exact)) return false;
+  if (cond.min != null && actual < Number(cond.min)) return false;
+  if (cond.max != null && actual > Number(cond.max)) return false;
+  const val = cond.value != null ? Number(cond.value) : null;
+  if (val == null || Number.isNaN(val)) return cond.exact != null || cond.min != null || cond.max != null;
+  const rawCmp = cond.cmp || cond.operator || cond.comp || '';
+  const fallbackOp = ['eq', 'ne', 'gt', 'gte', 'ge', 'lt', 'lte', 'le', '=', '==', '!=', '<>', '>', '>=', '<', '<='].includes(String(cond.op || '').toLowerCase()) ? cond.op : 'eq';
+  const op = String(rawCmp || fallbackOp).toLowerCase();
+  if (op === 'eq' || op === '=' || op === '==') return actual === val;
+  if (op === 'ne' || op === '!=' || op === '<>') return actual !== val;
+  if (op === 'gt' || op === '>') return actual > val;
+  if (op === 'gte' || op === '>=' || op === 'ge') return actual >= val;
+  if (op === 'lt' || op === '<') return actual < val;
+  if (op === 'lte' || op === '<=' || op === 'le') return actual <= val;
+  return false;
+}
+function normRuleOp(raw) {
+  return String(raw || '').replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase().replace(/[\s\-]+/g, '_').trim();
+}
+function toArr(v) {
+  if (Array.isArray(v)) return v;
+  if (v == null || v === '') return [];
+  return [v];
+}
+function pickTargetRecord(r, target, records) {
+  const t = normRuleOp(target || 'self');
+  if (!t || t === 'self') return r;
+  if (t === 'next' || t === 'next_on_page') {
+    const i = t === 'next_on_page' ? r.nextOnPageIdx : (r.nextOnPageIdx >= 0 ? r.nextOnPageIdx : r.nextIdx);
+    return i >= 0 ? records[i] : null;
+  }
+  if (t === 'prev' || t === 'prev_on_page') {
+    const i = t === 'prev_on_page' ? r.prevOnPageIdx : (r.prevOnPageIdx >= 0 ? r.prevOnPageIdx : r.prevIdx);
+    return i >= 0 ? records[i] : null;
+  }
+  return r;
+}
+function evalRuleMatch(node, origRec, records) {
+  if (!node || typeof node !== 'object') return true;
+  const op = normRuleOp(node.op || node.type || '');
+  if (op === 'and' || op === 'all') {
+    const subs = Array.isArray(node.rules) ? node.rules : (Array.isArray(node.conditions) ? node.conditions : []);
+    return subs.every(sub => evalRuleMatch(sub, origRec, records));
+  }
+  if (op === 'or' || op === 'any') {
+    const subs = Array.isArray(node.rules) ? node.rules : (Array.isArray(node.conditions) ? node.conditions : []);
+    return subs.some(sub => evalRuleMatch(sub, origRec, records));
+  }
+  if (op === 'not' || op === 'none') {
+    const sub = node.rule || node.match || node.condition;
+    return sub ? !evalRuleMatch(sub, origRec, records) : false;
+  }
+  const r = pickTargetRecord(origRec, node.target, records);
+  if (!r) return false;
+  const foldLettersArr = arr => toArr(arr).flatMap(x => String(x || '').split(/[\s,;]+/)).map(x => foldMatch(x).replace(/[^a-z]/g, '')).filter(Boolean);
+  const rawArr = arr => toArr(arr).map(x => String(x || '').toLowerCase()).filter(Boolean);
+  const expectBool = node.value !== undefined ? !!node.value : true;
+
+  switch (op) {
+    case 'name_in_fold': {
+      const vals = new Set(toArr(node.values || node.value).map(v => foldMatch(v)).filter(Boolean));
+      return vals.has(r.nomNorm);
+    }
+    case 'name_not_in_fold': {
+      const vals = new Set(toArr(node.values || node.value).map(v => foldMatch(v)).filter(Boolean));
+      return !vals.has(r.nomNorm);
+    }
+    case 'name_in_exact': {
+      const vals = new Set(toArr(node.values || node.value).map(v => String(v || '').trim().toLowerCase()).filter(Boolean));
+      return vals.has(String(r.nom || '').trim().toLowerCase());
+    }
+    case 'starts_with_vowel': {
+      const isV = r.letters.length > 0 && 'aeiouy'.includes(r.letters[0]);
+      return expectBool ? isV : !isV;
+    }
+    case 'starts_with_consonant': {
+      const isC = r.letters.length > 0 && !'aeiouy'.includes(r.letters[0]);
+      return expectBool ? isC : !isC;
+    }
+    case 'starts_with_letters': {
+      const ls = foldLettersArr(node.letters || node.values || node.letter || node.value);
+      return ls.some(p => r.letters.startsWith(p));
+    }
+    case 'forbids_starts_with': {
+      const ls = foldLettersArr(node.letters || node.values || node.letter || node.value);
+      return !ls.some(p => r.letters.startsWith(p));
+    }
+    case 'ends_with_vowel': {
+      const isV = r.letters.length > 0 && 'aeiouy'.includes(r.letters[r.letters.length - 1]);
+      return expectBool ? isV : !isV;
+    }
+    case 'ends_with_consonant': {
+      const isC = r.letters.length > 0 && !'aeiouy'.includes(r.letters[r.letters.length - 1]);
+      return expectBool ? isC : !isC;
+    }
+    case 'ends_with_letters': {
+      const ls = foldLettersArr(node.letters || node.values || node.letter || node.value);
+      return ls.some(p => r.letters.endsWith(p));
+    }
+    case 'forbids_ends_with':
+    case 'not_ends_with':
+    case 'not_ends_with_letters': {
+      const ls = foldLettersArr(node.letters || node.values || node.letter || node.value);
+      return !ls.some(p => r.letters.endsWith(p));
+    }
+    case 'len_cmp':
+      return cmpNum(r.len, node);
+    case 'vowels_cmp':
+      return cmpNum(r.vowelsCount, node);
+    case 'consonants_cmp':
+      return cmpNum(r.consCount, node);
+    case 'has_consecutive_double':
+    case 'consecutive_double':
+      return expectBool ? r.hasConsecDouble : !r.hasConsecDouble;
+    case 'has_repeated_letter':
+    case 'repeated_letter':
+    case 'double_letter':
+      return expectBool ? r.hasRepLetter : !r.hasRepLetter;
+    case 'contains_any_letter': {
+      const ls = foldLettersArr(node.letters || node.values || node.value).join('').split('');
+      return ls.some(ch => r.letters.includes(ch));
+    }
+    case 'contains_all_letters': {
+      const ls = foldLettersArr(node.letters || node.values || node.value).join('').split('');
+      return ls.every(ch => r.letters.includes(ch));
+    }
+    case 'forbids_letters':
+    case 'forbids_letters_fold':
+    case 'no_letters':
+    case 'exclude_letters': {
+      const ls = foldLettersArr(node.letters || node.values || node.value).join('').split('');
+      return !ls.some(ch => r.letters.includes(ch));
+    }
+    case 'forbids_lowercase_letters':
+    case 'no_lowercase_letters': {
+      const ls = rawArr(node.letters || node.values || node.value).join('').split('').filter(Boolean);
+      return !ls.some(ch => r.rawNoAcc.includes(ch));
+    }
+    case 'contains_raw_chars': {
+      const cs = rawArr(node.chars || node.letters || node.values || node.value).join('').split('').filter(Boolean);
+      const low = String(r.nom || '').toLowerCase();
+      return cs.some(ch => low.includes(ch));
+    }
+    case 'forbids_raw_chars': {
+      const cs = rawArr(node.chars || node.letters || node.values || node.value).join('').split('').filter(Boolean);
+      const low = String(r.nom || '').toLowerCase();
+      return !cs.some(ch => low.includes(ch));
+    }
+    case 'has_accent':
+      return expectBool ? r.hasAccent : !r.hasAccent;
+    case 'has_hyphen':
+    case 'has_dash':
+      return expectBool ? r.hasDash : !r.hasDash;
+    case 'contains_substring': {
+      const sub = foldMatch(node.value || node.substring || '');
+      return !!sub && r.nomNorm.includes(sub);
+    }
+    case 'forbids_substring': {
+      const sub = foldMatch(node.value || node.substring || '');
+      return !!sub && !r.nomNorm.includes(sub);
+    }
+    case 'regex_fold': {
+      try { return new RegExp(String(node.pattern || ''), 'i').test(r.nomNorm); } catch (_) { return true; }
+    }
+    case 'regex_raw': {
+      try { return new RegExp(String(node.pattern || ''), node.flags || '').test(String(r.nom || '')); } catch (_) { return true; }
+    }
+    case 'compare_neighbor': {
+      const off = (node.offset === -1 || node.offset === 'prev') ? -1 : 1;
+      const useSamePage = node.samePage !== false;
+      const nIdx = off > 0 ? (useSamePage ? r.nextOnPageIdx : r.nextIdx) : (useSamePage ? r.prevOnPageIdx : r.prevIdx);
+      if (nIdx < 0) return false;
+      const nb = records[nIdx];
+      const m = normRuleOp(node.metric || 'vowels');
+      const cmp = normRuleOp(node.cmp || node.operator || node.comp || 'eq');
+      const valOf = rec => {
+        if (m === 'vowels' || m === 'voyelles' || m === 'v') return rec.vowelsCount;
+        if (m === 'consonants' || m === 'consonnes' || m === 'c') return rec.consCount;
+        if (m === 'len' || m === 'length' || m === 'longueur') return rec.len;
+        if (m === 'first_letter') return rec.letters[0] || '';
+        if (m === 'last_letter') return rec.letters[rec.letters.length - 1] || '';
+        if (m === 'page') return rec.page_num;
+        return rec.vowelsCount;
+      };
+      const a = valOf(r), bVal = valOf(nb);
+      if (cmp === 'eq' || cmp === 'same' || cmp === '=') return a === bVal;
+      if (cmp === 'ne' || cmp === 'diff' || cmp === '!=') return a !== bVal;
+      if (cmp === 'gt' || cmp === '>') return a > bVal;
+      if (cmp === 'gte' || cmp === '>=') return a >= bVal;
+      if (cmp === 'lt' || cmp === '<') return a < bVal;
+      if (cmp === 'lte' || cmp === '<=') return a <= bVal;
+      return false;
+    }
+    case 'page_in': {
+      const set = new Set(toArr(node.values || node.value).map(Number));
+      return set.has(r.page_num);
+    }
+    case 'page_not_in': {
+      const set = new Set(toArr(node.values || node.value).map(Number));
+      return !set.has(r.page_num);
+    }
+    case 'page_cmp':
+      return cmpNum(r.page_num, node);
+    case 'page_parity': {
+      const isEven = r.page_num % 2 === 0;
+      return normRuleOp(node.value) === 'even' ? isEven : !isEven;
+    }
+    case 'ordre_cmp':
+    case 'rank_cmp':
+      return cmpNum(Number(r.ordre_page), node);
+    case 'ordre_parity': {
+      const isEven = Number(r.ordre_page) % 2 === 0;
+      return normRuleOp(node.value) === 'even' ? isEven : !isEven;
+    }
+    case 'is_first_on_page':
+      return expectBool ? r.isFirstOnPage : !r.isFirstOnPage;
+    case 'is_last_on_page':
+      return expectBool ? r.isLastOnPage : !r.isLastOnPage;
+    case 'line_cmp':
+      return cmpNum(r.line_num, node);
+    case 'col_cmp':
+      return cmpNum(r.col_line, node);
+    case 'field_equals': {
+      const fKey = Object.keys(r.fields || {}).find(k => foldMatch(k) === foldMatch(node.field || ''));
+      if (!fKey) return false;
+      return foldMatch(r.fields[fKey]) === foldMatch(node.value || '');
+    }
+    case 'field_not_equals': {
+      const fKey = Object.keys(r.fields || {}).find(k => foldMatch(k) === foldMatch(node.field || ''));
+      if (!fKey) return true;
+      return foldMatch(r.fields[fKey]) !== foldMatch(node.value || '');
+    }
+    case 'field_contains': {
+      const fKey = Object.keys(r.fields || {}).find(k => foldMatch(k) === foldMatch(node.field || ''));
+      if (!fKey) return false;
+      return foldMatch(r.fields[fKey]).includes(foldMatch(node.value || ''));
+    }
+    case 'field_num_cmp': {
+      const fKey = Object.keys(r.fields || {}).find(k => foldMatch(k) === foldMatch(node.field || ''));
+      if (!fKey) return false;
+      const num = parseFloat(String(r.fields[fKey]).replace(',', '.').replace(/[^\d.-]/g, ''));
+      return cmpNum(num, node);
+    }
+    case 'has_badge': {
+      const vals = toArr(node.values || node.value).map(v => foldMatch(v)).filter(Boolean);
+      const bNorm = (r.badges || []).map(x => foldMatch(x));
+      return vals.some(v => bNorm.some(bx => bx.includes(v)));
+    }
+    case 'forbids_badge': {
+      const vals = toArr(node.values || node.value).map(v => foldMatch(v)).filter(Boolean);
+      const bNorm = (r.badges || []).map(x => foldMatch(x));
+      return !vals.some(v => bNorm.some(bx => bx.includes(v)));
+    }
+    default:
+      return true;
+  }
+}
+function evaluateSingleRuleSet(records, rules) {
+  const validRules = (Array.isArray(rules) ? rules : []).filter(r => r && typeof r === 'object' && r.match);
+  if (!validRules.length) return { survivors: [], logs: [], rulePassSets: [] };
+  let active = records.map((_, i) => i);
+  const logs = [];
+  const rulePassSets = [];
+  for (let ri = 0; ri < validRules.length; ri++) {
+    const rule = validRules[ri];
+    const scope = normRuleOp(rule.scope || 'suspect');
+    const lbl = String(rule.label || `Règle ${ri + 1}${rule.clueIndex ? ` (Indice ${rule.clueIndex})` : ''}`);
+    const passSet = new Set();
+    if (scope === 'exclude_page_if_any_suspect' || scope === 'require_page_if_any_suspect') {
+      const hitPages = new Set();
+      for (let i = 0; i < records.length; i++) {
+        if (evalRuleMatch(rule.match, records[i], records)) hitPages.add(records[i].page_num);
+      }
+      const keepHit = scope === 'require_page_if_any_suspect';
+      for (let i = 0; i < records.length; i++) {
+        const has = hitPages.has(records[i].page_num);
+        if (keepHit ? has : !has) passSet.add(i);
+      }
+      const before = active.length;
+      active = active.filter(i => passSet.has(i));
+      logs.push(`${lbl} [${hitPages.size} page(s) ${keepHit ? 'retenue(s)' : 'éliminée(s)'}] : ${before} → ${active.length}`);
+    } else if (scope === 'exclude_line_if_any_suspect' || scope === 'require_line_if_any_suspect') {
+      const hitLines = new Set();
+      for (let i = 0; i < records.length; i++) {
+        if (evalRuleMatch(rule.match, records[i], records)) hitLines.add(`${records[i].page_num}_${records[i].line_num}`);
+      }
+      const keepHit = scope === 'require_line_if_any_suspect';
+      for (let i = 0; i < records.length; i++) {
+        const has = hitLines.has(`${records[i].page_num}_${records[i].line_num}`);
+        if (keepHit ? has : !has) passSet.add(i);
+      }
+      const before = active.length;
+      active = active.filter(i => passSet.has(i));
+      logs.push(`${lbl} [${hitLines.size} ligne(s) ${keepHit ? 'retenue(s)' : 'éliminée(s)'}] : ${before} → ${active.length}`);
+    } else {
+      const exclude = scope === 'exclude_suspect' || scope === 'exclude';
+      for (let i = 0; i < records.length; i++) {
+        const hit = evalRuleMatch(rule.match, records[i], records);
+        if (exclude ? !hit : hit) passSet.add(i);
+      }
+      const before = active.length;
+      active = active.filter(i => passSet.has(i));
+      logs.push(`${lbl} : ${before} → ${active.length}`);
+    }
+    rulePassSets.push({ lbl, passSet });
+  }
+  return { survivors: active.map(i => records[i]), logs, rulePassSets };
+}
+function cloneMutateRuleOp(rules, mutateFn) {
+  return JSON.parse(JSON.stringify(rules), (k, v) => {
+    if (v && typeof v === 'object' && !Array.isArray(v) && v.op) return mutateFn(v) || v;
+    return v;
+  });
+}
+function applyDeclarativeRules(records, rawRules) {
+  const baseRules = (Array.isArray(rawRules) ? rawRules : []).filter(r => r && typeof r === 'object' && r.match);
+  if (!baseRules.length) return { mode: 'none', survivors: [], logs: [] };
+
+  const strict = evaluateSingleRuleSet(records, baseRules);
+  if (strict.survivors.length >= 1 && strict.survivors.length <= 160) {
+    return { mode: 'strict', survivors: strict.survivors, logs: strict.logs };
+  }
+
+  // Si strict donne 0 ou trop large : tester des variantes sémantiques fréquentes (lettre double vs répétée, g/j/p/q/y minuscules vs toutes casses, voisin même page vs page suivante)
+  const variants = [];
+  const hasConsecOrRep = JSON.stringify(baseRules).includes('consecutive_double') || JSON.stringify(baseRules).includes('repeated_letter') || JSON.stringify(baseRules).includes('double_letter');
+  if (hasConsecOrRep) {
+    variants.push({
+      tag: 'variante « lettre répétée dans le prénom »',
+      rules: cloneMutateRuleOp(baseRules, n => {
+        const op = normRuleOp(n.op);
+        if (op === 'has_consecutive_double' || op === 'consecutive_double') return { ...n, op: 'has_repeated_letter' };
+        return n;
+      })
+    });
+    variants.push({
+      tag: 'variante « double consécutive stricte »',
+      rules: cloneMutateRuleOp(baseRules, n => {
+        const op = normRuleOp(n.op);
+        if (op === 'has_repeated_letter' || op === 'repeated_letter' || op === 'double_letter') return { ...n, op: 'has_consecutive_double' };
+        return n;
+      })
+    });
+  }
+  if (JSON.stringify(baseRules).includes('forbids_letters')) {
+    variants.push({
+      tag: 'variante « descendantes en minuscules uniquement »',
+      rules: cloneMutateRuleOp(baseRules, n => {
+        const op = normRuleOp(n.op);
+        if (op === 'forbids_letters' || op === 'forbids_letters_fold') return { ...n, op: 'forbids_lowercase_letters' };
+        return n;
+      })
+    });
+    if (hasConsecOrRep) {
+      variants.push({
+        tag: 'variante « lettre répétée + descendantes en minuscules »',
+        rules: cloneMutateRuleOp(baseRules, n => {
+          const op = normRuleOp(n.op);
+          if (op === 'has_consecutive_double' || op === 'consecutive_double') return { ...n, op: 'has_repeated_letter' };
+          if (op === 'forbids_letters' || op === 'forbids_letters_fold') return { ...n, op: 'forbids_lowercase_letters' };
+          return n;
+        })
+      });
+    }
+  }
+  if (JSON.stringify(baseRules).includes('compare_neighbor')) {
+    variants.push({
+      tag: 'variante « voisin sur page suivante inclus »',
+      rules: cloneMutateRuleOp(baseRules, n => {
+        if (normRuleOp(n.op) === 'compare_neighbor') return { ...n, samePage: false };
+        return n;
+      })
+    });
+  }
+
+  let bestVar = null;
+  for (const v of variants) {
+    const res = evaluateSingleRuleSet(records, v.rules);
+    if (res.survivors.length >= 1 && res.survivors.length <= 160) {
+      if (!bestVar || res.survivors.length < bestVar.survivors.length) {
+        bestVar = { mode: 'variant', tag: v.tag, survivors: res.survivors, logs: [`(${v.tag})`, ...res.logs] };
+      }
+    }
+  }
+  if (bestVar) return bestVar;
+
+  // Sinon, si strict === 0 : classer par nombre maximum de règles satisfaites (N-1, etc.)
+  if (strict.survivors.length === 0 && strict.rulePassSets.length > 1) {
+    const scores = new Int16Array(records.length);
+    for (const rp of strict.rulePassSets) {
+      for (const idx of rp.passSet) scores[idx]++;
+    }
+    let maxS = 0;
+    for (let i = 0; i < scores.length; i++) if (scores[i] > maxS) maxS = scores[i];
+    if (maxS > 0) {
+      const top = [];
+      for (let i = 0; i < scores.length; i++) {
+        if (scores[i] === maxS) top.push(records[i]);
+      }
+      const thresh = top.length < 3 ? Math.max(1, maxS - 1) : maxS;
+      const pool = [];
+      for (let i = 0; i < scores.length; i++) {
+        if (scores[i] >= thresh) pool.push(records[i]);
+        if (pool.length >= 60) break;
+      }
+      return {
+        mode: 'near_match',
+        survivors: pool,
+        logs: [...strict.logs, `Aucun suspect ne valide 100 % des règles ; sélection des ${pool.length} meilleur(s) candidat(s) (${thresh}/${strict.rulePassSets.length} règles validées).`]
+      };
+    }
+  }
+  return { mode: strict.survivors.length > 160 ? 'too_many' : 'none', survivors: strict.survivors, logs: strict.logs };
+}
 function solveDynBook(bookId, opts = {}) {
   const silent = opts.silent !== false;
   if (SOLVING_BOOKS.has(bookId)) return SOLVING_BOOKS.get(bookId);
@@ -1294,7 +1818,7 @@ function solveDynBook(bookId, opts = {}) {
       }
       const hasPortraits = dyn.suspects.some(s => !!(s && (s.img || s.image_locale)));
       const skipKeys = new Set(['id', 'index', 'page', 'page_num', 'ordre_page', 'nouvelle_ligne', 'nom', 'img', 'image_locale', 'badges', 'badgeGroups', 'champs']);
-      const MAX_IMG_B64_TOTAL = 10 * 1024 * 1024; // garde une marge sous la limite 15 Mo du Worker
+      const MAX_IMG_B64_TOTAL = 10 * 1024 * 1024;
       const MAX_IMAGES = 28;
       let totalImgB64 = 0;
       const images = [];
@@ -1315,13 +1839,14 @@ function solveDynBook(bookId, opts = {}) {
       };
       const titre = b.title || (dyn.meta && dyn.meta.titre) || 'Enquête';
       const reponseChamps = (dyn.meta && dyn.meta.reponse_champs) || suspectSchemaOf(b).fields || [];
-      const promptLines = [
+      const clueHeaderLines = [
         `ENQUÊTE : "${titre}"`,
-        `Suspects : ${dyn.suspects.length}${hasPortraits ? ' (portraits non joints)' : ' (aucun portrait photo : enquête textuelle/prénoms et positions uniquement)'}`,
+        `Suspects : ${dyn.suspects.length}${hasPortraits ? ' (portraits non joints)' : ' (aucun portrait photo : enquête textuelle/données uniquement)'}`,
         `Champs attendus pour valider le coupable : ${reponseChamps.length ? reponseChamps.join(' | ') : 'Prénom (et Numéro de page ou Code si présent)'}`,
         '',
         `=== INDICES (${totalCluesCount}) ===`
       ];
+      const clueBodyLines = [];
       let textCluesCount = 0;
       const cluePreviewRows = [];
       for (let i = 0; i < totalCluesCount; i++) {
@@ -1329,28 +1854,28 @@ function solveDynBook(bookId, opts = {}) {
         const bc = (ind.id != null ? bookClues.find(c => c && c.origId === ind.id) : null) || bookClues[i] || null;
         const indTitre = ind.titre || (bc && bc.titre) || `Indice ${i + 1}`;
         const indTexte = String((bc && bc.text && bc.text.trim()) || ind.texte || '').trim();
-        promptLines.push(`\n--- ${indTitre} ---`);
+        clueBodyLines.push(`\n--- ${indTitre} ---`);
         if (indTexte) {
-          promptLines.push(indTexte);
+          clueBodyLines.push(indTexte);
           textCluesCount++;
         }
         const notesMerged = [
           ...(Array.isArray(ind.notes) ? ind.notes : []),
           ...(bc && bc.note && String(bc.note).trim() ? [String(bc.note).trim()] : [])
         ].filter(Boolean);
-        if (notesMerged.length) promptLines.push('Notes: ' + [...new Set(notesMerged)].join(' | '));
+        if (notesMerged.length) clueBodyLines.push('Notes: ' + [...new Set(notesMerged)].join(' | '));
 
         let clueImgsAdded = 0;
         const visNum = await addImage(ind.visuel || (bc && bc.visuel) || (bc && bc.img), `indice_${i + 1}`);
         if (visNum) {
           clueImgsAdded++;
-          promptLines.push(`[Image jointe n°${visNum} : visuel de l’indice ${i + 1}]`);
+          clueBodyLines.push(`[Image jointe n°${visNum} : visuel de l’indice ${i + 1}]`);
         }
         if (bc && bc.img && bc.img !== ind.visuel) {
           const extraVisNum = await addImage(bc.img, `indice_${i + 1}_user`);
           if (extraVisNum) {
             clueImgsAdded++;
-            promptLines.push(`[Image jointe n°${extraVisNum} : image ajoutée à l’indice ${i + 1}]`);
+            clueBodyLines.push(`[Image jointe n°${extraVisNum} : image ajoutée à l’indice ${i + 1}]`);
           }
         }
         const indImgs = (Array.isArray(ind.images) && ind.images.length) ? ind.images : ((bc && Array.isArray(bc.items)) ? bc.items : []);
@@ -1366,16 +1891,16 @@ function solveDynBook(bookId, opts = {}) {
             const parts = [label, refTag].filter(Boolean).join(' ');
             itemLabels.push(`${parts || '?'}${im.actif ? ' [ACTIF/VALIDE]' : ''}`);
           }
-          if (itemLabels.length) promptLines.push('Éléments visuels: ' + itemLabels.join(', '));
+          if (itemLabels.length) clueBodyLines.push('Éléments visuels: ' + itemLabels.join(', '));
         }
         const cdp = ind.coup_de_pouce || (bc && bc.cdp) || null;
         if (cdp) {
-          promptLines.push('[Coup de pouce]');
-          if (cdp.texte) promptLines.push(String(cdp.texte));
+          clueBodyLines.push('[Coup de pouce]');
+          if (cdp.texte) clueBodyLines.push(String(cdp.texte));
           const cdpVisNum = await addImage(cdp.visuel || cdp.img, `cdp_${i + 1}`);
           if (cdpVisNum) {
             clueImgsAdded++;
-            promptLines.push(`[Image jointe n°${cdpVisNum} : visuel du coup de pouce ${i + 1}]`);
+            clueBodyLines.push(`[Image jointe n°${cdpVisNum} : visuel du coup de pouce ${i + 1}]`);
           }
           if (Array.isArray(cdp.images) && cdp.images.length) {
             const cdpLabels = [];
@@ -1389,22 +1914,25 @@ function solveDynBook(bookId, opts = {}) {
               const parts = [label, refTag].filter(Boolean).join(' ');
               cdpLabels.push(`${parts || '?'}${im.actif ? ' [ACTIF]' : ''}`);
             }
-            promptLines.push('Éléments coup de pouce: ' + cdpLabels.join(', '));
+            clueBodyLines.push('Éléments coup de pouce: ' + cdpLabels.join(', '));
           }
         }
         cluePreviewRows.push(`${indTitre}: ${indTexte ? indTexte.slice(0, 70).replace(/\s+/g, ' ') : '(sans texte)'}${clueImgsAdded ? ` [+${clueImgsAdded} img]` : ''}`);
       }
+
       const hasLineBreaks = hasDynLineBreaks(dyn);
       const hasRawPages = dynHasRawPages(dyn);
       const records = [];
-      const compactLines = [];
       const lineByPage = new Map();
       const colInLineByPage = new Map();
-      let hasAnyRichField = false;
+      const richKeysSet = new Set();
+      let minPage = Infinity, maxPage = 0;
       for (let k = 0; k < dyn.suspects.length; k++) {
         const s = dyn.suspects[k] || {};
         const sid = String(s.id != null ? s.id : `${s.page_num || 1}_${k + 1}`);
         const pageNum = s.page_num != null ? Number(s.page_num) : 1;
+        if (pageNum < minPage) minPage = pageNum;
+        if (pageNum > maxPage) maxPage = pageNum;
         let ln = lineByPage.get(pageNum) || 1;
         let col = (colInLineByPage.get(pageNum) || 0) + 1;
         if (s.nouvelle_ligne && lineByPage.has(pageNum)) {
@@ -1429,56 +1957,18 @@ function solveDynBook(bookId, opts = {}) {
           if (skipKeys.has(k2) || v2 == null || v2 === '' || Array.isArray(v2)) continue;
           fields[k2] = String(v2);
         }
+        for (const fk of Object.keys(fields)) richKeysSet.add(fk);
         const nomVal = String(
           s.nom || fields.Prénom || fields.Prenom || fields.Nom || fields.champ_1 || Object.values(fields).find(v => typeof v === 'string' && v.trim()) || ''
         ).trim();
         const badges = [...(s.badges || []), ...((s.badgeGroups || []).flat())]
           .filter(Boolean)
           .map(bg => baseName(String(bg)));
-        if (s.atelier || s.poste || s.code || s.anciennete != null || badges.length) hasAnyRichField = true;
         const ordrePage = s.ordre_page != null ? s.ordre_page : (k + 1);
         records.push({ sid, nom: nomVal, nomNorm: foldMatch(nomVal), page_num: pageNum, ordre_page: ordrePage, line_num: ln, col_line: col, fields, badges });
       }
-      for (const r of records) {
-        const lettersOnly = foldMatch(r.nom).replace(/[^a-z]/g, '');
-        const vCount = (lettersOnly.match(/[aeiouy]/g) || []).length;
-        const cCount = lettersOnly.length - vCount;
-        const hasAccent = /[À-ÿ]/i.test(r.nom);
-        const hasDash = /-/.test(r.nom);
-        const letterInfo = (!hasAnyRichField || records.length <= 300) && lettersOnly
-          ? ` [len=${lettersOnly.length},V=${vCount},C=${cCount}${/(.)\1/.test(lettersOnly) ? ',double' : ''}${hasAccent ? ',accent' : ''}${hasDash ? ',tiret' : ''}]`
-          : '';
-        const fieldStr = Object.entries(r.fields).map(([fk, fv]) => `${fk}=${fv}`).join(' ');
-        const badgeStr = r.badges.length ? ` badges=[${r.badges.join(',')}]` : '';
-        const posParts = [];
-        if (hasRawPages || r.page_num > 1) posParts.push(`p${r.page_num}`);
-        if (hasLineBreaks) posParts.push(`L${r.line_num} col${r.col_line}`);
-        posParts.push(`#${r.ordre_page}`);
-        compactLines.push(`[${r.sid}] ${r.nom} (${posParts.join(' ')})${letterInfo}${fieldStr ? ' ' + fieldStr : ''}${badgeStr}`);
-      }
-      promptLines.push(`\n=== LISTE DES SUSPECTS (${records.length}) ===`);
-      promptLines.push('Légende : (p=page, L=ligne sur la page, col=position sur la ligne, #=rang sur la page), len=nombre de lettres, V=voyelles, C=consonnes.');
-      promptLines.push(...compactLines);
-      const fullPrompt = promptLines.join('\n');
+      analyzeSuspectTraits(records);
       const indicesPreview = cluePreviewRows.join('\n');
-
-      const sysInstruction =
-        `Tu es un détective logicien expert chargé de résoudre une enquête du Club des Enquêteurs.\n` +
-        `Analyse TOUS les ${totalCluesCount} indices (textes, images jointes, coups de pouce, énigmes, chiffres, positions, lettres, badges) pour identifier l’UNIQUE suspect coupable.\n` +
-        (hasPortraits
-          ? `Des portraits existent dans l’enquête mais ne sont pas joints ici ; exploite d’abord tous les autres indices. Si un indice physique visuel est vraiment indispensable pour trancher entre plusieurs finalistes, explique exactement quels suspects restent en lice.\n`
-          : `Il n’y a AUCUN portrait caché dans cette enquête : toutes les informations nécessaires (prénoms, page p, ${hasLineBreaks ? 'ligne L, colonne col, ' : ''}rang #, nombre de lettres len/V/C, indices et images d’indices) sont fournies. La solution est 100 % déductible.\n`) +
-        `MÉTHODE OBLIGATOIRE EN 3 ÉTAPES (NE JAMAIS DEVINER AU HASARD) :\n` +
-        `1) Inventaire : passe en revue CHAQUE indice du n°1 au n°${totalCluesCount} (et chaque image jointe) sans en ignorer aucun.\n` +
-        `2) Filtrage progressif : applique l’indice 1 sur la liste pour réduire les candidats, puis l’indice 2 sur les survivants, etc. Quand il reste peu de candidats, cite-les et vérifie chaque lettre/position explicitement.\n` +
-        `3) CONTRÔLE BLOQUANT avant réponse : prends ton candidat finaliste et re-teste-le sur CHAQUE indice du n°1 au n°${totalCluesCount}. Si ce suspect échoue à UN SEUL indice, il est ÉLIMINÉ : interdiction absolue de le proposer !\n\n` +
-        `FORMAT DE RÉPONSE OBLIGATOIRE :\n` +
-        `- Écris d’abord en français une section "ANALYSE :" détaillant ton raisonnement indice par indice.\n` +
-        `- Termine par un unique bloc JSON valide contenant OBLIGATOIREMENT le champ "analyse" EN PREMIER (même résumé étape par étape, pour garantir la traçabilité même si le texte avant le JSON est coupé) :\n` +
-        "```json\n" +
-        `{\n  "analyse": "Indice 1 : ... (candidats retenus/éliminés) | Indice 2 : ... | Vérification finale sur le suspect : ...",\n  "solved": true,\n  "confidence": "high",\n  "culpritSid": "sid exact",\n  "culpritName": "nom exact",\n  "culpritValues": ["valeur 1", "valeur 2"],\n  "reason": "synthèse claire montrant comment ce suspect valide tous les indices"\n}\n` +
-        "```\n" +
-        `Si tu ne parviens vraiment pas à conclure sans deviner, mets "solved":false et explique clairement dans "analyse" et "reason" quel indice bloque et quels candidats restent en lice.`;
 
       const splitAnalysisAndJson = rawText => {
         const txt = String(rawText || '').trim();
@@ -1486,74 +1976,210 @@ function solveDynBook(bookId, opts = {}) {
         const parsed = parseJsonFromAiText(txt);
         let prose = txt.replace(/```(?:json)?[\s\S]*?```/ig, '').trim();
         const firstBrace = prose.lastIndexOf('{');
-        if (firstBrace >= 0 && /"(?:solved|analyse|culpritSid|culpritName)"/.test(prose.slice(firstBrace))) {
+        if (firstBrace >= 0 && /"(?:solved|analyse|culpritSid|culpritName|rules)"/.test(prose.slice(firstBrace))) {
           prose = prose.slice(0, firstBrace).trim();
         }
         return { prose, parsed };
       };
 
+      const callWorkerTextOrJson = async (modelId, sys, prm, imgs, jsonMode) => {
+        const res = await window.FB_SYNC.callAi({
+          model: modelId,
+          system: sys,
+          prompt: prm,
+          images: imgs,
+          jsonMode: !!jsonMode
+        });
+        if (res && res.ok === false) {
+          const errMsg = res.error || 'Impossible de résoudre cette enquête pour le moment.';
+          const rl = res.code === 'rate_limit' || isRateLimitMsg(errMsg);
+          if (rl) markModelRateLimited(modelId);
+          return { workerError: errMsg, rateLimited: rl, modelUsed: (res && res.model) || modelId, res };
+        }
+        clearModelRateLimited(modelId);
+        const modelUsed = (res && res.model) || modelId;
+        const textCandidate = res && (res.text || res.output || res.result || res.answer || res.raw || res.candidates?.[0]?.content?.parts?.[0]?.text);
+        const textStr = (typeof textCandidate === 'string') ? textCandidate.trim() : '';
+        const objCandidate = (res && typeof res.solution === 'object' && res.solution !== null)
+          ? res.solution
+          : ((res && typeof res === 'object' && (typeof res.solved === 'boolean' || Array.isArray(res.rules))) ? res : null);
+
+        let prose = '';
+        let parsed = objCandidate;
+        if (textStr) {
+          const split = splitAnalysisAndJson(textStr);
+          prose = split.prose || '';
+          if (!parsed || (split.parsed && !parsed.rules && split.parsed.rules)) parsed = split.parsed;
+        } else if (!parsed && typeof res?.solution === 'string') {
+          const split = splitAnalysisAndJson(res.solution);
+          prose = split.prose || '';
+          parsed = split.parsed;
+        }
+        return { res, modelUsed, textStr, prose, parsed };
+      };
+
       const runWithModel = async modelId => {
-        setProgress({ phase: `Analyse IA (${solverModelLabel(modelId)})…`, model: modelId });
         try {
-          const res = await window.FB_SYNC.callAi({
-            model: modelId,
-            system: sysInstruction,
-            prompt: fullPrompt,
-            images,
-            jsonMode: false
+          let candidateRecords = records;
+          let filterLogs = [];
+          let pass1Analyse = '';
+          let hybridUsed = false;
+
+          let p1Diag = '';
+          if (records.length > 60) {
+            setProgress({ phase: `Étape 1/2 : extraction des règles (${solverModelLabel(modelId)})…`, model: modelId });
+            const sampleLines = records.slice(0, 5).map(r => formatSuspectDetailedLine(r, records, hasLineBreaks, hasRawPages));
+            const richFieldsList = [...richKeysSet].slice(0, 12);
+            const rulesSys =
+              `Tu es un compilateur logique d’enquêtes. On te donne les ${totalCluesCount} indices d’une enquête contenant ${records.length} suspects.\n` +
+              `Un moteur JavaScript exact va filtrer les ${records.length} suspects (comptage exact de voyelles, lettres, accents, voisins, pages), puis tu vérifieras les survivants à l’étape 2.\n` +
+              `CONSIGNE CRITIQUE : N’invente JAMAIS une règle incertaine. Si un indice est sémantique (fleur, métier, animal, image à reconnaître visuellement) ou ambigu, laisse-le dans "unhandledClues" pour l’étape 2 plutôt que de risquer d’éliminer le coupable.\n\n` +
+              `SCOPES AUTORISÉS : "suspect" (garde si vrai), "exclude_suspect" (élimine si vrai), "exclude_page_if_any_suspect" (élimine TOUTE la page si au moins 1 suspect de cette page vérifie match), "require_page_if_any_suspect", "exclude_line_if_any_suspect", "require_line_if_any_suspect".\n\n` +
+              `OPÉRATEURS DSL POUR "match" (snake_case uniquement) :\n` +
+              `- Logique : {"op":"and","rules":[...]} | {"op":"or","rules":[...]} | {"op":"not","rule":{...}}\n` +
+              `- Prénoms/mots : {"op":"name_in_fold","values":["Neige","Blanche"]} | {"op":"name_not_in_fold","values":[...]} | {"op":"contains_raw_chars","chars":["ë"]} | {"op":"forbids_raw_chars","chars":[...]} | {"op":"contains_substring","value":"..."} | {"op":"regex_raw","pattern":"..."}\n` +
+              `- Initiale/finale : {"op":"starts_with_vowel","value":true} | {"op":"starts_with_consonant","value":true} | {"op":"starts_with_letters","letters":["a","b"]} | {"op":"ends_with_letters","letters":[...]} | {"op":"forbids_ends_with","letters":["a"]}\n` +
+              `- Longueur/voyelles/consonnes : {"op":"len_cmp","cmp":"gte|lte|eq|gt|lt|ne","value":7} | {"op":"vowels_cmp","cmp":"...","value":N} | {"op":"consonants_cmp","cmp":"...","value":N}\n` +
+              `- Lettres (sans accents) : {"op":"has_repeated_letter","value":true} (même lettre ≥2 fois, ex: c dans Lucrecia) | {"op":"has_consecutive_double","value":true} (2 lettres identiques côte à côte, ex: ll) | {"op":"contains_any_letter","letters":["h","u","g","o"]} | {"op":"contains_all_letters","letters":[...]} | {"op":"forbids_lowercase_letters","letters":["g","j","p","q","y"]} (minuscules uniquement !) | {"op":"forbids_letters","letters":[...]}\n` +
+              `- Voisin (ordre de lecture) : {"op":"compare_neighbor","offset":1,"samePage":true,"metric":"vowels|consonants|len|first_letter|last_letter","cmp":"eq|ne|gt|lt|gte|lte"}\n` +
+              `- Position/Champs/Badges : {"op":"page_in","values":[...]} | {"op":"page_not_in","values":[...]} | {"op":"page_parity","value":"even|odd"} | {"op":"ordre_cmp","cmp":"...","value":N} | {"op":"is_first_on_page","value":true} | {"op":"field_equals","field":"...","value":"..."} | {"op":"field_num_cmp","field":"...","cmp":"...","value":N} | {"op":"has_badge","values":[...]}\n\n` +
+              `Réponds STRICTEMENT en JSON valide avec "analyse_indices" EN PREMIER :\n` +
+              `{"analyse_indices":"Indice 1 : ... | Indice 2 : ...","unhandledClues":[],"rules":[{"clueIndex":1,"label":"Indice 1 : ...","scope":"suspect","match":{...}}]}`;
+
+            const rulesPrompt = [
+              ...clueHeaderLines,
+              ...clueBodyLines,
+              '',
+              `=== STRUCTURE DES SUSPECTS (${records.length}) ===`,
+              `Pages : ${minPage} à ${maxPage}. Champs disponibles : nom (prénom), page_num${hasLineBreaks ? ', line_num, col_line' : ''}, ordre_page${richFieldsList.length ? ', ' + richFieldsList.join(', ') : ''}.`,
+              'Exemples de suspects :',
+              ...sampleLines
+            ].join('\n');
+
+            const p1 = await callWorkerTextOrJson(modelId, rulesSys, rulesPrompt, images, true);
+            if (p1.workerError) return p1;
+            const p1Keys = p1.res && typeof p1.res === 'object' ? Object.keys(p1.res).join(',') : typeof p1.res;
+            const fromReason = (!p1.parsed || !Array.isArray(p1.parsed.rules)) ? parseJsonFromAiText(p1.parsed?.reason || p1.parsed?.analyse || '') : null;
+            const rulesObj = (p1.parsed && Array.isArray(p1.parsed.rules))
+              ? p1.parsed
+              : ((fromReason && Array.isArray(fromReason.rules)) ? fromReason : parseJsonFromAiText(p1.textStr || ''));
+            if (rulesObj && Array.isArray(rulesObj.rules) && rulesObj.rules.length) {
+              pass1Analyse = cleanAiPlainText(rulesObj.analyse_indices || '');
+              const evalRes = applyDeclarativeRules(records, rulesObj.rules);
+              filterLogs = evalRes.logs || [];
+              p1Diag = `ok(${rulesObj.rules.length} règles, mode=${evalRes.mode}, surv=${evalRes.survivors.length})`;
+              if (evalRes.survivors.length >= 1 && evalRes.survivors.length <= 160) {
+                candidateRecords = evalRes.survivors;
+                hybridUsed = true;
+              } else if (evalRes.survivors.length > 160 && evalRes.survivors.length < records.length * 0.45) {
+                candidateRecords = evalRes.survivors.slice(0, 200);
+                filterLogs.push(`Liste tronquée aux ${candidateRecords.length} premiers survivants sur ${evalRes.survivors.length}.`);
+                hybridUsed = true;
+              }
+            } else {
+              const p1Preview = (p1.textStr || (p1.parsed ? JSON.stringify(p1.parsed) : '')).slice(0, 180);
+              p1Diag = `no_rules(clés=${p1Keys}, aperçu=${p1Preview})`;
+            }
+          }
+
+          setProgress({
+            phase: hybridUsed
+              ? `Étape 2/2 : vérification sur ${candidateRecords.length} candidat(s) (${solverModelLabel(modelId)})…`
+              : `Analyse IA (${solverModelLabel(modelId)})…`,
+            model: modelId
           });
-          if (res && res.ok === false) {
-            const errMsg = res.error || 'Impossible de résoudre cette enquête pour le moment.';
-            const rl = res.code === 'rate_limit' || isRateLimitMsg(errMsg);
-            if (rl) markModelRateLimited(modelId);
-            return { workerError: errMsg, rateLimited: rl, modelUsed: (res && res.model) || modelId };
-          }
-          clearModelRateLimited(modelId);
-          const modelUsed = (res && res.model) || modelId;
-          const textCandidate = res && (res.text || res.output || res.result || res.answer || res.raw || res.candidates?.[0]?.content?.parts?.[0]?.text);
-          const textStr = (typeof textCandidate === 'string') ? textCandidate.trim() : '';
-          const objCandidate = (res && typeof res.solution === 'object' && res.solution !== null)
-            ? res.solution
-            : ((res && typeof res === 'object' && typeof res.solved === 'boolean') ? res : null);
 
-          let prose = '';
-          let parsed = objCandidate;
-          if (textStr) {
-            const split = splitAnalysisAndJson(textStr);
-            prose = split.prose || '';
-            if (!parsed) parsed = split.parsed;
-          } else if (!parsed && typeof res?.solution === 'string') {
-            const split = splitAnalysisAndJson(res.solution);
-            prose = split.prose || '';
-            parsed = split.parsed;
-          }
+          const isFocusedList = candidateRecords.length <= 200;
+          const sendRecords = candidateRecords;
+          const suspectLines = sendRecords.map(r => {
+            if (isFocusedList) return formatSuspectDetailedLine(r, records, hasLineBreaks, hasRawPages);
+            const posParts = [];
+            if (hasRawPages || r.page_num > 1) posParts.push(`p${r.page_num}`);
+            if (hasLineBreaks) posParts.push(`L${r.line_num} col${r.col_line}`);
+            posParts.push(`#${r.ordre_page}`);
+            const nxt = r.nextOnPageIdx >= 0 ? records[r.nextOnPageIdx] : (r.nextIdx >= 0 ? records[r.nextIdx] : null);
+            const letterInfo = r.len ? ` [len=${r.len},V=${r.vowelsCount},C=${r.consCount}${r.hasRepLetter ? ',rep' : ''}${r.hasConsecDouble ? ',consec' : ''}${r.lowerDesc.length ? ',desc' : ''}${nxt ? `,nxtV=${nxt.vowelsCount}` : ''}]` : '';
+            const fieldStr = Object.entries(r.fields).map(([fk, fv]) => `${fk}=${fv}`).join(' ');
+            return `[${r.sid}] ${r.nom} (${posParts.join(' ')})${letterInfo}${fieldStr ? ' ' + fieldStr : ''}`;
+          });
 
+          const finalPromptLines = [
+            ...clueHeaderLines,
+            ...clueBodyLines,
+            ''
+          ];
+          if (hybridUsed && filterLogs.length) {
+            finalPromptLines.push(`=== PRÉ-FILTRAGE EXACT JAVASCRIPT (${records.length} → ${candidateRecords.length}) ===`);
+            finalPromptLines.push(...filterLogs);
+            if (pass1Analyse) finalPromptLines.push(`Analyse des règles : ${pass1Analyse}`);
+            finalPromptLines.push('');
+          }
+          finalPromptLines.push(`=== ${hybridUsed ? `CANDIDATS SURVIVANTS (${sendRecords.length} sur ${records.length})` : `LISTE DES SUSPECTS (${sendRecords.length}${sendRecords.length < records.length ? ` affichés sur ${records.length}` : ''})`} ===`);
+          finalPromptLines.push('IMPORTANT : Les valeurs len, V (voyelles exactes), C, rep (lettres répétées), consec (doubles consécutives), desc_min (minuscules g/j/p/q/y) et suivant (V exact du suivant) sont calculées EXACTEMENT caractère par caractère : utilise-les sans les recalculer de tête.');
+          finalPromptLines.push(...suspectLines);
+
+          const fullPrompt = finalPromptLines.join('\n');
+          const sysInstruction =
+            `Tu es un détective logicien expert chargé de résoudre une enquête du Club des Enquêteurs.\n` +
+            `Analyse TOUS les ${totalCluesCount} indices (textes, images jointes, coups de pouce, énigmes, chiffres, positions, lettres, badges) pour identifier l’UNIQUE suspect coupable.\n` +
+            (hasPortraits
+              ? `Des portraits existent dans l’enquête mais ne sont pas joints ici ; exploite d’abord tous les autres indices.\n`
+              : `Toutes les données exactes (prénoms, page p, ${hasLineBreaks ? 'ligne L, colonne col, ' : ''}rang #, voyelles V, lettres répétées rep, consécutives consec, descendantes desc_min, suivant exact) sont fournies. La solution est 100 % déductible.\n`) +
+            `CONTRÔLE BLOQUANT AVANT RÉPONSE :\n` +
+            `- Vérifie ton finaliste contre CHAQUE indice du n°1 au n°${totalCluesCount} en t’appuyant STRICTEMENT sur les valeurs exactes (V, rep, consec, desc_min, suivant) écrites sur sa ligne.\n` +
+            `- N’invente JAMAIS une lettre double ou un nombre de voyelles différent de celui indiqué sur la ligne !\n\n` +
+            `FORMAT DE RÉPONSE OBLIGATOIRE :\n` +
+            `Réponds en texte clair SANS astérisques Markdown (pas de **).\n` +
+            `Écris d’abord une section "ANALYSE :" indice par indice, puis termine par un bloc JSON valide contenant "analyse" EN PREMIER et "reason" sur UNE SEULE phrase courte :\n` +
+            "```json\n" +
+            `{\n  "analyse": "Vérification indice 1..${totalCluesCount} sur les candidats restants...",\n  "solved": true,\n  "confidence": "high",\n  "culpritSid": "sid exact",\n  "culpritName": "nom exact",\n  "culpritValues": ["valeur 1", "valeur 2"],\n  "reason": "Une seule phrase courte résumant pourquoi ce suspect valide tous les indices."\n}\n` +
+            "```\n" +
+            `Si tu ne peux vraiment pas conclure sans deviner, mets "solved":false et explique pourquoi dans "analyse" et "reason".`;
+
+          const p2 = await callWorkerTextOrJson(modelId, sysInstruction, fullPrompt, images, false);
+          if (p2.workerError) return p2;
+
+          const { res, modelUsed, textStr, prose, parsed } = p2;
           const rawPreview = textStr || (parsed ? JSON.stringify(parsed) : (res ? JSON.stringify(res) : ''));
-          const jsonAnalyse = String(parsed?.analyse || parsed?.analysis || parsed?.raisonnement || parsed?.steps || '').trim();
-          const analyseTxt = [prose, jsonAnalyse && jsonAnalyse !== prose ? jsonAnalyse : ''].filter(Boolean).join('\n\n').trim();
+
+          const prelimNorm = normalizeReasonAndAnalyse(
+            [prose, String(parsed?.analyse || parsed?.analysis || parsed?.raisonnement || parsed?.steps || '')].filter(Boolean).join('\n\n'),
+            String(parsed?.reason || parsed?.explication || parsed?.summary || ''),
+            parsed?.culpritName || '',
+            null
+          );
+
+          const filterHeader = (hybridUsed && filterLogs.length)
+            ? `Filtrage exact (${records.length} → ${candidateRecords.length} candidats) :\n• ${filterLogs.join('\n• ')}`
+            : '';
+          const fullAnalyseTxt = [filterHeader, prelimNorm.analyse].filter(Boolean).join('\n\n').trim();
+
           const debugMeta = {
             indicesCount: totalCluesCount,
             textCluesCount,
             imagesCount: images.length,
             suspectsCount: records.length,
+            filteredCandidatesCount: hybridUsed ? candidateRecords.length : records.length,
+            hybridUsed,
+            p1Diag,
             promptChars: fullPrompt.length,
             resKeys: res && typeof res === 'object' ? Object.keys(res) : [typeof res],
             rawTextLen: rawPreview.length,
             hadAnalyseProse: !!prose,
-            hadAnalyseJson: !!jsonAnalyse,
+            hadAnalyseJson: !!(parsed?.analyse || parsed?.analysis),
             indicesPreview,
-            rawPreview: rawPreview.slice(0, 1200)
+            rawPreview: (p1Diag ? `[Pass1: ${p1Diag}]\n` : '') + rawPreview.slice(0, 1100)
           };
 
           if (!parsed || !parsed.solved) {
-            const finalAnalyse = analyseTxt || (!parsed && rawPreview ? rawPreview.slice(0, 1500) : '');
-            const reasonTxt = String(parsed?.reason || parsed?.explication || (finalAnalyse ? finalAnalyse.split('\n').filter(Boolean).slice(-1)[0].slice(0, 260) : '') || 'Impossible de conclure avec certitude.').trim();
+            const fallbackAnalyse = fullAnalyseTxt || (!parsed && rawPreview ? cleanAiPlainText(rawPreview.slice(0, 1500)) : '');
+            const reasonTxt = prelimNorm.reason || (fallbackAnalyse ? fallbackAnalyse.split('\n').filter(Boolean).slice(-1)[0].slice(0, 220) : '') || 'Impossible de conclure avec certitude.';
             return {
               solution: {
                 solved: false,
                 confidence: parsed?.confidence || 'low',
                 reason: reasonTxt,
-                analyse: finalAnalyse,
+                analyse: fallbackAnalyse,
                 modelUsed,
                 debugMeta
               }
@@ -1569,13 +2195,14 @@ function solveDynBook(bookId, opts = {}) {
               solution: {
                 solved: false,
                 confidence: 'low',
-                reason: parsed.reason ? `Suspect « ${parsed.culpritName || parsed.culpritSid || '?'} » introuvable dans la liste (${parsed.reason}).` : 'Le suspect trouvé ne correspond pas exactement à la liste.',
-                analyse: analyseTxt,
+                reason: prelimNorm.reason ? `Suspect « ${parsed.culpritName || parsed.culpritSid || '?'} » introuvable dans la liste (${prelimNorm.reason}).` : 'Le suspect trouvé ne correspond pas exactement à la liste.',
+                analyse: fullAnalyseTxt,
                 modelUsed,
                 debugMeta
               }
             };
           }
+          const finalNorm = normalizeReasonAndAnalyse(fullAnalyseTxt, prelimNorm.reason, rec.nom, rec.page_num);
           const buildExpectedValues = () => {
             if (!reponseChamps.length) {
               if (Array.isArray(parsed.culpritValues) && parsed.culpritValues.length) return parsed.culpritValues.map(String);
@@ -1602,8 +2229,8 @@ function solveDynBook(bookId, opts = {}) {
               ordrePage: rec.ordre_page,
               values: buildExpectedValues(),
               fields: rec.fields,
-              reason: String(parsed.reason || ''),
-              analyse: analyseTxt,
+              reason: finalNorm.reason,
+              analyse: finalNorm.analyse,
               modelUsed,
               debugMeta
             }
@@ -2465,20 +3092,24 @@ function doesGuessMatchSolution(vals, sol, dyn, sc) {
 function formatAiStatsLine(sol) {
   if (!sol || !sol.debugMeta) return sol && sol.modelUsed ? `Modèle : ${solverModelLabel(sol.modelUsed)}` : '';
   const dm = sol.debugMeta;
-  return `${solverModelLabel(sol.modelUsed)} · ${dm.indicesCount ?? '?'} indice(s) · ${dm.imagesCount ?? 0} image(s) · ${dm.suspectsCount ?? '?'} suspect(s)`;
+  const filt = dm.hybridUsed && dm.filteredCandidatesCount != null ? ` → ${dm.filteredCandidatesCount} candidat(s)` : '';
+  return `${solverModelLabel(sol.modelUsed)} · ${dm.indicesCount ?? '?'} indice(s) · ${dm.imagesCount ?? 0} image(s) · ${dm.suspectsCount ?? '?'} suspect(s)${filt}`;
 }
 function renderAiDiagDetails(sol, opts = {}) {
   if (!sol) return null;
   const dm = sol.debugMeta || {};
   const showCulprit = !!(opts.includeCulprit !== false && sol.solved);
+  const norm = normalizeReasonAndAnalyse(sol.analyse || '', sol.reason || '', showCulprit ? (sol.name || '') : '', showCulprit ? sol.pageNum : null);
+  const cleanAnalyse = norm.analyse;
+  const cleanReason = norm.reason;
   const diagText = [
     `Modèle : ${sol.modelUsed || '?'}`,
     `Statut : solved=${!!sol.solved} | confiance=${sol.confidence || '?'}`,
-    dm.indicesCount != null ? `Envoyé : ${dm.indicesCount} indices (${dm.textCluesCount ?? '?'} texte), ${dm.imagesCount ?? 0} image(s), ${dm.suspectsCount ?? '?'} suspects, ${dm.promptChars ?? '?'} car.` : '',
+    dm.indicesCount != null ? `Envoyé : ${dm.indicesCount} indices (${dm.textCluesCount ?? '?'} texte), ${dm.imagesCount ?? 0} image(s), ${dm.suspectsCount ?? '?'} suspects${dm.hybridUsed ? ` (pré-filtrés à ${dm.filteredCandidatesCount})` : ''}, ${dm.promptChars ?? '?'} car.` : '',
     dm.resKeys ? `Réponse Worker (clés) : ${Array.isArray(dm.resKeys) ? dm.resKeys.join(', ') : dm.resKeys} (${dm.rawTextLen ?? 0} car.)` : '',
     showCulprit ? `Suspect retenu : ${sol.name || '?'}${sol.pageNum != null ? ` (Page ${sol.pageNum})` : ''}` : '',
-    sol.reason ? `Résumé : ${sol.reason}` : '',
-    sol.analyse ? `\n=== Raisonnement détaillé ===\n${sol.analyse}` : '\n=== Raisonnement détaillé ===\n(aucun)',
+    cleanReason ? `Résumé : ${cleanReason}` : '',
+    cleanAnalyse ? `\n=== Raisonnement détaillé ===\n${cleanAnalyse}` : '\n=== Raisonnement détaillé ===\n(aucun)',
     dm.indicesPreview ? `\n=== Indices envoyés ===\n${dm.indicesPreview}` : '',
     dm.rawPreview ? `\n=== Réponse brute ===\n${dm.rawPreview}` : ''
   ].filter(Boolean).join('\n');
@@ -2488,14 +3119,14 @@ function renderAiDiagDetails(sol, opts = {}) {
     h('summary', { style: 'font-size:13px;font-weight:700;cursor:pointer;color:var(--accent)' }, opts.summaryLabel || 'Voir le raisonnement de l’IA et le diagnostic'),
     h('div', { style: 'margin-top:8px;display:flex;flex-direction:column;gap:6px;font-size:12px' },
       showCulprit ? h('div', { style: 'font-weight:700;color:#fff' }, `Suspect retenu par l’IA : ${sol.name || '?'}${sol.pageNum != null ? ` (Page ${sol.pageNum})` : ''}`) : null,
-      sol.reason ? h('div', { style: 'color:var(--mut)' }, `Résumé : ${sol.reason}`) : null,
-      sol.analyse
-        ? h('div', { class: 'aid-res', style: 'margin:0;font-size:12px;line-height:1.45;white-space:pre-wrap;max-height:220px;overflow:auto;font-weight:400;background:#161922;border:1px solid var(--line)' }, sol.analyse)
+      cleanReason ? h('div', { style: 'color:var(--mut);line-height:1.4' }, `Résumé : ${cleanReason}`) : null,
+      cleanAnalyse
+        ? h('div', { class: 'aid-res', style: 'margin:0;font-size:12px;line-height:1.45;white-space:pre-wrap;max-height:240px;overflow:auto;font-weight:400;background:#161922;border:1px solid var(--line)' }, cleanAnalyse)
         : h('div', { class: 'aid-res warn', style: 'margin:0;font-size:12px;font-weight:500' }, 'Aucun raisonnement détaillé renvoyé par le serveur IA (voir réponse brute ci-dessous).'),
       dm.indicesCount != null ? h('div', { class: 'hint', style: 'margin:0' },
-        `Données transmises : ${dm.indicesCount} indice(s) (${dm.textCluesCount ?? '?'} avec texte), ${dm.imagesCount ?? 0} image(s) jointe(s), ${dm.suspectsCount ?? '?'} suspect(s) (${dm.promptChars ?? '?'} car.). Clés serveur : ${Array.isArray(dm.resKeys) ? dm.resKeys.join(', ') : (dm.resKeys || '?')}.`) : null,
+        `Données transmises : ${dm.indicesCount} indice(s) (${dm.textCluesCount ?? '?'} avec texte), ${dm.imagesCount ?? 0} image(s) jointe(s), ${dm.suspectsCount ?? '?'} suspect(s)${dm.hybridUsed ? ` → ${dm.filteredCandidatesCount} survivant(s) JS` : ''} (${dm.promptChars ?? '?'} car.). Clés serveur : ${Array.isArray(dm.resKeys) ? dm.resKeys.join(', ') : (dm.resKeys || '?')}.`) : null,
       dm.indicesPreview ? h('div', { style: 'white-space:pre-wrap;color:var(--mut);background:#0f1117;border:1px solid var(--line);border-radius:8px;padding:6px 8px;max-height:110px;overflow:auto' }, `Indices envoyés :\n${dm.indicesPreview}`) : null,
-      (!sol.analyse || opts.showRaw !== false) && dm.rawPreview
+      (!cleanAnalyse || opts.showRaw !== false) && dm.rawPreview
         ? h('div', { style: 'white-space:pre-wrap;color:var(--mut);background:#0f1117;border:1px solid var(--line);border-radius:8px;padding:6px 8px;max-height:110px;overflow:auto' }, `Réponse brute serveur :\n${dm.rawPreview}`)
         : null,
       h('div', { style: 'display:flex;justify-content:flex-end' }, cpBtn)));
