@@ -1137,20 +1137,56 @@ function hydrateDynClues(book, dyn) {
             images: Array.isArray(rawCdp.images)
               ? rawCdp.images.map(im => ({
                   fichier: im.fichier || '',
-                  src: im.src || (resolve && im.fichier ? resolve(dyn, im.fichier) : '') || '',
+                  src: (im.src && resolve ? resolve(dyn, im.src) : im.src) || (resolve && im.fichier ? resolve(dyn, im.fichier) : '') || '',
                   label: im.label || '',
                   actif: !!im.actif
                 }))
               : []
           };
+        } else {
+          if (!c.cdp.texte && rawCdp.texte) c.cdp.texte = String(rawCdp.texte).trim();
+          if (!c.cdp.visuel && rawCdp.visuel) c.cdp.visuel = rawCdp.visuel;
+          if (!c.cdp.img && c.cdp.visuel && resolve) c.cdp.img = resolve(dyn, c.cdp.visuel) || c.cdp.img || '';
+          if (Array.isArray(rawCdp.images) && rawCdp.images.length) {
+            if (!Array.isArray(c.cdp.images) || !c.cdp.images.length) {
+              c.cdp.images = rawCdp.images.map(im => ({
+                fichier: im.fichier || '',
+                src: (im.src && resolve ? resolve(dyn, im.src) : im.src) || (resolve && im.fichier ? resolve(dyn, im.fichier) : '') || '',
+                label: im.label || '',
+                actif: !!im.actif
+              }));
+            } else {
+              c.cdp.images.forEach((im, j) => {
+                const rawIm = rawCdp.images[j];
+                if (!im.fichier && rawIm?.fichier) im.fichier = rawIm.fichier;
+                if (!im.src) im.src = (rawIm?.src && resolve ? resolve(dyn, rawIm.src) : rawIm?.src) || (resolve && im.fichier ? resolve(dyn, im.fichier) : '') || '';
+                if (!im.label && rawIm?.label) im.label = rawIm.label;
+              });
+              for (let j = c.cdp.images.length; j < rawCdp.images.length; j++) {
+                const rawIm = rawCdp.images[j];
+                c.cdp.images.push({
+                  fichier: rawIm?.fichier || '',
+                  src: (rawIm?.src && resolve ? resolve(dyn, rawIm.src) : rawIm?.src) || (resolve && rawIm?.fichier ? resolve(dyn, rawIm.fichier) : '') || '',
+                  label: rawIm?.label || '',
+                  actif: !!rawIm?.actif
+                });
+              }
+            }
+          }
         }
       }
     }
     if (c.visuel && !c.img && resolve) c.img = resolve(dyn, c.visuel) || c.img;
-    (c.items || []).forEach(it => { if (it.fichier && !it.src && resolve) it.src = resolve(dyn, it.fichier) || it.src; });
+    (c.items || []).forEach(it => {
+      if (!it.src && resolve) it.src = (it.fichier && resolve(dyn, it.fichier)) || it.src;
+      else if (it.src && resolve && !/^(data:|blob:|https?:)/i.test(it.src)) it.src = resolve(dyn, it.src) || it.src;
+    });
     if (c.cdp) {
       if (c.cdp.visuel && !c.cdp.img && resolve) c.cdp.img = resolve(dyn, c.cdp.visuel) || c.cdp.img;
-      (c.cdp.images || []).forEach(im => { if (im.fichier && !im.src && resolve) im.src = resolve(dyn, im.fichier) || im.src; });
+      (c.cdp.images || []).forEach(im => {
+        if (!im.src && resolve) im.src = (im.fichier && resolve(dyn, im.fichier)) || im.src;
+        else if (im.src && resolve && !/^(data:|blob:|https?:)/i.test(im.src)) im.src = resolve(dyn, im.src) || im.src;
+      });
     }
   });
 }

@@ -516,7 +516,7 @@ function openCloudSyncModal() {
   if (window.FB_SYNC) unsub = window.FB_SYNC.subscribe(() => draw());
   openModal('Synchro Google Drive', body, [{ label: 'Fermer', cls: 'pri', value: 1 }], { onclose: () => { unsub && unsub(); } });
 }
-const EXT_VER = '1.0.14';
+const EXT_VER = '1.0.15';
 function hasScannerExt() {
   return document.documentElement.dataset.enqueteScanner === '1';
 }
@@ -1064,23 +1064,33 @@ function dynCluesFromIndices(indices, dyn) {
   return (indices || []).map((ind, i) => {
     const rawVis = ind.visuel || null;
     const visResolved = rawVis ? dynAssetUrl(dyn, rawVis) : '';
-    const items = (ind.images || []).map(im => ({
-      fichier: im.fichier || '',
-      src: im.src || dynAssetUrl(dyn, im.fichier) || '',
-      label: im.label || '',
-      actif: !!im.actif
-    })).filter(im => im.label || im.src || im.fichier);
+    const items = (ind.images || []).map(im => {
+      const f = im.fichier || '';
+      const rawS = im.src || '';
+      const src = (rawS && (dynAssetUrl(dyn, rawS) || rawS)) || (f && dynAssetUrl(dyn, f)) || '';
+      return {
+        fichier: f,
+        src,
+        label: im.label || '',
+        actif: !!im.actif
+      };
+    }).filter(im => im.label || im.src || im.fichier);
     const cdpRaw = ind.coup_de_pouce;
     const cdp = cdpRaw ? {
       texte: (cdpRaw.texte || '').trim(),
       visuel: cdpRaw.visuel || null,
       img: cdpRaw.visuel ? dynAssetUrl(dyn, cdpRaw.visuel) : '',
-      images: (cdpRaw.images || []).map(im => ({
-        fichier: im.fichier || '',
-        src: im.src || dynAssetUrl(dyn, im.fichier) || '',
-        label: im.label || '',
-        actif: !!im.actif
-      })).filter(im => im.label || im.src || im.fichier)
+      images: (cdpRaw.images || []).map(im => {
+        const f = im.fichier || '';
+        const rawS = im.src || '';
+        const src = (rawS && (dynAssetUrl(dyn, rawS) || rawS)) || (f && dynAssetUrl(dyn, f)) || '';
+        return {
+          fichier: f,
+          src,
+          label: im.label || '',
+          actif: !!im.actif
+        };
+      }).filter(im => im.label || im.src || im.fichier)
     } : null;
     const origNum = ind.id != null && /^\d+$/.test(String(ind.id).trim()) ? parseInt(String(ind.id).trim(), 10) : (i + 1);
     return {
@@ -3301,6 +3311,7 @@ async function openBook(id) {
       book.lastOpened = Date.now(); book.numPages = dynPageCount(dyn);
       $('#home').classList.add('hidden'); $('#reader').classList.remove('hidden');
       ensureSecretClueOrder(book, dyn);
+      hydrateBookCluesFromDyn(book, dyn);
       buildReader(); await V.loadDynamic(book, dyn); setClue(book.clueIdx || 0, true); setSave('saved'); changed(true);
       $('#toast') && ($('#toast').style.display = 'none');
       if (!S.settings.tutoReader) { await startTuto('reader'); S.settings.tutoReader = true; saveSettings(); }
@@ -3576,17 +3587,146 @@ function renderClueText(el, c, onTap) {
     el.append(sp);
   }
 }
+function findDynSourceIndice(c, idx, dyn = S.dyn) {
+  if (!dyn || !Array.isArray(dyn.indices)) return null;
+  const srcs = dyn.indices;
+  if (c && c.origId != null) {
+    const hit = srcs.find(x => x && x.id === c.origId);
+    if (hit) return hit;
+  }
+  if (c && c.origNum != null) {
+    const hit = srcs.find(x => x && (x.id === c.origNum || x.id === String(c.origNum)));
+    if (hit) return hit;
+  }
+  if (typeof idx === 'number' && idx >= 0 && srcs[idx]) return srcs[idx];
+  return null;
+}
+function resolveAssetRef(dyn, src, fichier) {
+  const s = src ? (dyn ? (dynAssetUrl(dyn, src) || src) : src) : '';
+  if (s) return s;
+  return (fichier && dyn) ? (dynAssetUrl(dyn, fichier) || '') : '';
+}
+function hydrateBookCluesFromDyn(book, dyn) {
+  if (!book || book.kind !== 'dynamic' || !dyn || !Array.isArray(book.clues)) return;
+  book.clues.forEach((c, idx) => {
+    const ind = findDynSourceIndice(c, idx, dyn);
+    if (ind) {
+      if (!c.visuel && ind.visuel) c.visuel = ind.visuel;
+      if (!c.img && (c.visuel || ind.visuel)) c.img = dynAssetUrl(dyn, c.visuel || ind.visuel) || c.img || '';
+      if (Array.isArray(ind.images) && ind.images.length) {
+        if (!Array.isArray(c.items) || !c.items.length) {
+          c.items = ind.images.map(im => ({
+            fichier: im.fichier || '',
+            src: resolveAssetRef(dyn, im.src, im.fichier),
+            label: im.label || '',
+            actif: !!im.actif
+          }));
+        } else {
+          c.items.forEach((it, j) => {
+            const rawIm = ind.images[j];
+            if (!it.fichier && rawIm && rawIm.fichier) it.fichier = rawIm.fichier;
+            const resolved = resolveAssetRef(dyn, it.src || (rawIm && rawIm.src), it.fichier);
+            if (resolved) it.src = resolved;
+          });
+        }
+      }
+      if (ind.coup_de_pouce) {
+        const rawCdp = ind.coup_de_pouce;
+        if (!c.cdp) {
+          c.cdp = {
+            texte: (rawCdp.texte || '').trim(),
+            visuel: rawCdp.visuel || null,
+            img: rawCdp.visuel ? dynAssetUrl(dyn, rawCdp.visuel) : '',
+            images: Array.isArray(rawCdp.images) ? rawCdp.images.map(im => ({
+              fichier: im.fichier || '',
+              src: resolveAssetRef(dyn, im.src, im.fichier),
+              label: im.label || '',
+              actif: !!im.actif
+            })) : []
+          };
+        } else {
+          if (!c.cdp.texte && rawCdp.texte) c.cdp.texte = String(rawCdp.texte).trim();
+          if (!c.cdp.visuel && rawCdp.visuel) c.cdp.visuel = rawCdp.visuel;
+          if (!c.cdp.img && c.cdp.visuel) c.cdp.img = dynAssetUrl(dyn, c.cdp.visuel) || '';
+          if (Array.isArray(rawCdp.images) && rawCdp.images.length) {
+            if (!Array.isArray(c.cdp.images) || !c.cdp.images.length) {
+              c.cdp.images = rawCdp.images.map(im => ({
+                fichier: im.fichier || '',
+                src: resolveAssetRef(dyn, im.src, im.fichier),
+                label: im.label || '',
+                actif: !!im.actif
+              }));
+            } else {
+              c.cdp.images.forEach((im, j) => {
+                const rawIm = rawCdp.images[j];
+                if (!im.fichier && rawIm && rawIm.fichier) im.fichier = rawIm.fichier;
+                const resolved = resolveAssetRef(dyn, im.src || (rawIm && rawIm.src), im.fichier);
+                if (resolved) im.src = resolved;
+                if (!im.label && rawIm && rawIm.label) im.label = rawIm.label;
+              });
+              for (let j = c.cdp.images.length; j < rawCdp.images.length; j++) {
+                const rawIm = rawCdp.images[j];
+                c.cdp.images.push({
+                  fichier: (rawIm && rawIm.fichier) || '',
+                  src: resolveAssetRef(dyn, rawIm && rawIm.src, rawIm && rawIm.fichier),
+                  label: (rawIm && rawIm.label) || '',
+                  actif: !!(rawIm && rawIm.actif)
+                });
+              }
+            }
+          }
+        }
+      }
+    }
+    if (c.visuel && !c.img) c.img = dynAssetUrl(dyn, c.visuel) || c.img;
+    (c.items || []).forEach(it => { const r = resolveAssetRef(dyn, it.src, it.fichier); if (r) it.src = r; });
+    if (c.cdp) {
+      if (c.cdp.visuel && !c.cdp.img) c.cdp.img = dynAssetUrl(dyn, c.cdp.visuel) || c.cdp.img;
+      (c.cdp.images || []).forEach(im => { const r = resolveAssetRef(dyn, im.src, im.fichier); if (r) im.src = r; });
+    }
+  });
+}
+function resolveDynClueCdp(c, idx, dyn = S.dyn) {
+  const ind = findDynSourceIndice(c, idx, dyn);
+  const raw = ind && ind.coup_de_pouce ? ind.coup_de_pouce : null;
+  const cur = c && c.cdp ? c.cdp : null;
+  if (!cur && !raw) return null;
+  const texte = ((cur && cur.texte) || (raw && raw.texte) || '').trim();
+  const visuel = (cur && cur.visuel) || (raw && raw.visuel) || null;
+  const imgSrc = (cur && cur.img) || (visuel && resolveAssetRef(dyn, visuel, visuel)) || '';
+  const curImgs = (cur && Array.isArray(cur.images)) ? cur.images : [];
+  const rawImgs = (raw && Array.isArray(raw.images)) ? raw.images : [];
+  const maxLen = Math.max(curImgs.length, rawImgs.length);
+  const images = [];
+  for (let i = 0; i < maxLen; i++) {
+    const a = curImgs[i] || {};
+    const b = rawImgs[i] || {};
+    const fichier = a.fichier || b.fichier || '';
+    const src = resolveAssetRef(dyn, a.src || b.src, fichier);
+    const label = a.label || b.label || '';
+    const actif = a.actif !== undefined ? !!a.actif : !!b.actif;
+    if (src || label || fichier) images.push({ fichier, src, label, actif });
+  }
+  if (!texte && !imgSrc && !images.length) return null;
+  return { texte, visuel, imgSrc, images };
+}
 function openCdpModal(c, idx) {
-  const cdp = c && c.cdp; if (!cdp) return;
-  const imgSrc = cdp.img || (cdp.visuel && dynAssetUrl(S.dyn, cdp.visuel)) || '';
+  const cdp = resolveDynClueCdp(c, idx); if (!cdp) return;
+  const imgSrc = cdp.imgSrc || '';
   const body = h('div', {},
     h('div', { class: 'qn-ctx' }, h('span', { class: 'd', style: 'background:' + c.color }), h('div', {}, c.titre || `Indice ${idx + 1}`)),
     cdp.texte ? h('p', { style: 'margin:0 0 10px;white-space:pre-wrap;font-size:15px;line-height:1.4' }, cdp.texte) : null,
-    imgSrc ? h('img', { src: imgSrc, alt: 'Coup de pouce', style: 'display:block;width:100%;border-radius:10px;margin:8px 0;background:#fff' }) : null,
+    imgSrc ? h('img', {
+      class: 'cdp-hero-img',
+      src: imgSrc,
+      alt: 'Coup de pouce',
+      title: 'Toucher pour agrandir',
+      onclick: () => openImgViewer({ img: imgSrc })
+    }) : null,
     (cdp.images && cdp.images.length) ? h('div', { class: 'citems cdp' }, cdp.images.map(im => {
-      const s = im.src || dynAssetUrl(S.dyn, im.fichier);
+      const s = im.src || resolveAssetRef(S.dyn, '', im.fichier);
       return h('div', { class: 'citem' + (im.actif ? ' on' : '') },
-        s ? h('img', { src: s, alt: im.label || '' }) : null,
+        s ? h('img', { src: s, alt: im.label || '', title: 'Toucher pour agrandir', onclick: () => openImgViewer({ img: s }) }) : null,
         im.label ? h('span', {}, im.label) : null);
     })) : null);
   openModal('💡 Coup de pouce', body, [{ label: 'Fermer', cls: 'pri', value: 1 }]);
@@ -3605,13 +3745,17 @@ function setClue(i, silent) {
   dot.style.background = c.color; tx.className = c.done ? 'isdone' : '';
   const nAct = b.clues.filter(x => !x.done).length;
   const sp = suspectProgress(b);
-  const cImgSrc = c.img || (c.visuel && dynAssetUrl(S.dyn, c.visuel)) || '';
-  const hasItems = !!(c.items && c.items.length);
+  const cdpResolved = resolveDynClueCdp(c, b.clueIdx);
+  const indSrc = S.dyn ? findDynSourceIndice(c, b.clueIdx, S.dyn) : null;
+  const cImgSrc = c.img || resolveAssetRef(S.dyn, c.visuel || (indSrc && indSrc.visuel), c.visuel || (indSrc && indSrc.visuel)) || '';
+  const rawItems = (c.items && c.items.length) ? c.items : ((indSrc && Array.isArray(indSrc.images)) ? indSrc.images : []);
+  const hasItems = !!(rawItems && rawItems.length);
   const hasVis = !!(cImgSrc || hasItems);
   put(ct,
     h('span', { class: 'ctl' }, `Indice ${b.clueIdx + 1} / ${n}`, c.done ? ' · validé' : (nAct < n ? ` · ${nAct} actif${nAct > 1 ? 's' : ''}` : '')),
     h('span', { id: 'csus', class: 'csus', style: sp ? '' : 'display:none' }, sp ? `${sp.crossed}/${sp.tot} · ${sp.pct}%` : ''),
     h('span', { style: 'flex:1' }),
+    cdpResolved ? h('button', { type: 'button', class: 'cvalid cdp-btn cdp-btn-inline', 'aria-label': 'Afficher le coup de pouce', onclick: () => openCdpModal(c, b.clueIdx) }, '💡 Aide') : null,
     hasVis ? (() => { const bt = h('button', { id: 'cimg', class: 'cvalid' + (c.imgOn ? ' on' : '') + (c.imgOn && c.imgReplace ? ' rep' : ''), 'aria-label': 'Image de l’indice : appui simple = afficher ou masquer, appui long = remplacer l’indice' }, ic('img', 14), c.imgOn && c.imgReplace ? 'Image ◼' : 'Image'); longBtn(bt, () => toggleClueImg(b.clueIdx), () => { if (cImgSrc) replaceClueImg(b.clueIdx); else toggleClueImg(b.clueIdx); }); return bt; })() : null,
     h('button', { id: 'cvalid', class: 'cvalid' + (c.done ? ' on' : ''), 'aria-label': c.done ? 'Réactiver l’indice' : 'Marquer l’indice comme validé', onclick: () => toggleDone(b.clueIdx) }, ic('check', 14), c.done ? 'Validé' : 'Valider'));
   const showImg = !!(hasVis && c.imgOn); cm.classList.toggle('showimg', showImg);
@@ -3623,9 +3767,9 @@ function setClue(i, silent) {
       tx.append(im);
     }
     if (hasItems) {
-      tx.append(h('div', { class: 'citems' }, c.items.map(it => {
-        const s = it.src || dynAssetUrl(S.dyn, it.fichier);
-        return h('div', { class: 'citem' + (it.actif ? ' on' : '') }, s ? h('img', { src: s, alt: it.label || '' }) : null, it.label ? h('span', {}, it.label) : null);
+      tx.append(h('div', { class: 'citems' }, rawItems.map(it => {
+        const s = resolveAssetRef(S.dyn, it.src, it.fichier);
+        return h('div', { class: 'citem' + (it.actif ? ' on' : '') }, s ? h('img', { src: s, alt: it.label || '', onclick: () => openImgViewer({ img: s }) }) : null, it.label ? h('span', {}, it.label) : null);
       })));
     }
   }
@@ -3700,7 +3844,7 @@ function openClueList() {
     b.clues.forEach((c, i) => {
       const tx = h('div', { class: 'tx' }); renderClueText(tx, c, null);
       if (c.note && c.note.trim()) tx.append(h('div', { class: 'cnote' }, c.note));
-      if (c.cdp && (c.cdp.texte || c.cdp.img || c.cdp.visuel || (c.cdp.images && c.cdp.images.length))) {
+      if (resolveDynClueCdp(c, i)) {
         tx.append(h('div', { class: 'cl-cdp' },
           h('button', { type: 'button', class: 'cvalid cdp-btn', onclick: e => { e.stopPropagation(); openCdpModal(c, i); } }, '💡 Aide')));
       }
@@ -3790,9 +3934,20 @@ function addAnn(a) {
   const before = snap(); a.id = uid(); a.clue = (curClue() || {}).id || null; if (!a.clue) a.color = S.lastCol;
   S.cur.ann.push(a); pushUndo(before);
   if (S.cur.status === 'new') S.cur.status = 'doing';
-  V.drawPage(a.page); updateSuspectBadge(); updatePageStrip(); changed(); return a;
+  if (S.dyn && a.sid != null && V.redrawDynAll) V.redrawDynAll({ sids: [String(a.sid)] });
+  else V.drawPage(a.page);
+  updateSuspectBadge(); updatePageStrip(); changed(); return a;
 }
-function removeAnn(id) { const before = snap(); const a = S.cur.ann.find(x => x.id === id); S.cur.ann = S.cur.ann.filter(x => x.id !== id); pushUndo(before); if (S.sel === id) S.sel = null; if (a) V.drawPage(a.page); updateToolUI(); updateSuspectBadge(); updatePageStrip(); changed(); }
+function removeAnn(id) {
+  const before = snap(); const a = S.cur.ann.find(x => x.id === id);
+  S.cur.ann = S.cur.ann.filter(x => x.id !== id); pushUndo(before);
+  if (S.sel === id) S.sel = null;
+  if (a) {
+    if (S.dyn && a.sid != null && V.redrawDynAll) V.redrawDynAll({ sids: [String(a.sid)] });
+    else V.drawPage(a.page);
+  }
+  updateToolUI(); updateSuspectBadge(); updatePageStrip(); changed();
+}
 
 /* tiroir */
 function applyFieldStrip(val, strip) {
@@ -4048,7 +4203,7 @@ function autoFreePositions(items) {
   }
   texts.forEach((it, idx) => {
     const y = texts.length === 1 ? (hasMedia ? 64 : 46) : (curY + idx * step);
-    posMap.set(it.key, { x: 50, y: +clamp(y, 8, 92).toFixed(1), ax: 'c', size: it.style === 'title' ? 1.05 : 1 });
+    posMap.set(it.key, { x: 50, y: +clamp(y, 5, 93).toFixed(1), ax: 'c', size: it.style === 'title' ? 1.05 : 1 });
   });
   if (hasBadges) {
     posMap.set('badges', { x: 50, y: 92, ax: 'c', size: 1 });
@@ -4083,8 +4238,8 @@ function getDynCardLayout(book, dynData) {
         showLabel: typeof it.showLabel === 'boolean' ? it.showLabel : meta.defaultShowLabel,
         strip: typeof it.strip === 'string' ? it.strip.trim() : '',
         style: ['title', 'normal', 'band', 'code', 'media', 'badges'].includes(it.style) ? it.style : meta.defaultStyle,
-        x: typeof it.x === 'number' && !isNaN(it.x) ? clamp(it.x, 2, 98) : null,
-        y: typeof it.y === 'number' && !isNaN(it.y) ? clamp(it.y, 3, 97) : null,
+        x: typeof it.x === 'number' && !isNaN(it.x) ? clamp(it.x, 1, 99) : null,
+        y: typeof it.y === 'number' && !isNaN(it.y) ? clamp(it.y, 1.5, 98.5) : null,
         ax: it.ax === 'l' || it.ax === 'r' ? it.ax : 'c',
         ta: ['l', 'c', 'r', 'j'].includes(it.ta) ? it.ta : '',
         wrap: !!it.wrap,
@@ -4550,7 +4705,7 @@ function openCardLayoutModal() {
         const x0 = lead.x != null ? lead.x : 50, y0 = lead.y != null ? lead.y : 50;
         const groupSet = new Set(groupItems.map(g => g.key));
         const snapXs = [5, 6, 50, 94, 95];
-        const snapYs = [10, 50, 90];
+        const snapYs = [5, 10, 50, 90, 95];
         for (const o of lay.items) {
           if (o.show && !groupSet.has(o.key)) {
             if (o.x != null) snapXs.push(o.x);
@@ -4583,8 +4738,8 @@ function openCardLayoutModal() {
             cardEl.classList.add('is-dragging');
             dragEl.classList.add('is-moving');
           }
-          let nx = clamp(x0 + rx * invW, 3, 97);
-          let ny = clamp(y0 + ry * invH, 4, 96);
+          let nx = clamp(x0 + rx * invW, 1.5, 98.5);
+          let ny = clamp(y0 + ry * invH, 1.5, 98.5);
           let sgx = null, sgy = null;
           for (let i = 0; i < snapXs.length; i++) { const sx = snapXs[i]; if (Math.abs(nx - sx) < 2.6) { nx = sx; sgx = sx; break; } }
           for (let i = 0; i < snapYs.length; i++) { const sy = snapYs[i]; if (Math.abs(ny - sy) < 2.6) { ny = sy; sgy = sy; break; } }
@@ -6191,8 +6346,9 @@ async function getGray(i) {
 const V = (() => {
   let vp, stage, doc, book, dynData = null, dynStageEl = null, dynCardMap = new Map(), pages = [], TW = 0, TH = 0, s = 1, tx = 0, ty = 0, GAP = 8, M = 8, MAXZ = 6;
   let ready = false, laid = false, userMoved = false, snapT = 0, crispScale = 1;
-  let dynNativePaged = false, dynSourceEntries = [], dynSig = '', isRebuildingDyn = false;
+  let dynNativePaged = false, dynSourceEntries = [], dynSig = '', isRebuildingDyn = false, dynAllMeta = [];
   let ptrs = new Map(), gest = null, raf = 0, vis = 0, hiT = 0, posT = 0, pinchUntil = 0, lastTap = { t: 0, x: 0, y: 0 }, docGen = 0, lastDynSid = null, lastDynRefSid = null;
+  const CARD_BATCH = 36;
   const dpr = Math.min(window.devicePixelRatio || 1, 3);
   const api = { curPage: 0 };
   const NS = 'http://www.w3.org/2000/svg';
@@ -6232,7 +6388,7 @@ const V = (() => {
     api.goTo(p, false);
   };
   api.unload = () => {
-    exitCrisp(); ready = false; laid = false; docGen++; pages = []; dynData = null; dynStageEl = null; dynCardMap.clear(); lastDynSid = null; lastDynRefSid = null;
+    exitCrisp(); ready = false; laid = false; docGen++; pages = []; dynData = null; dynStageEl = null; dynCardMap.clear(); dynAllMeta = []; lastDynSid = null; lastDynRefSid = null;
     dynNativePaged = false; dynSourceEntries = []; dynSig = '';
     if (stage) stage.innerHTML = ''; doc = null; grayCache.clear();
     const zr = $('#zrst'); if (zr) zr.classList.add('hidden');
@@ -6587,8 +6743,8 @@ const V = (() => {
     gridEl.style.removeProperty('width');
     gridEl.style.removeProperty('height');
   }
-  function fitFreeCardsInPage(pgEl) {
-    const cards = pgEl.querySelectorAll('.dcard.is-free');
+  function fitFreeCardsInPage(pgEl, onlyCards = null) {
+    const cards = onlyCards || pgEl.querySelectorAll('.dcard.is-free');
     if (!cards.length) return;
     // Pass 1: reset prior runtime auto-fit & apply proportional editor->live aspect-ratio conversion
     const activeCards = [];
@@ -6677,9 +6833,8 @@ const V = (() => {
       const sx = cw / cr.width;
       const sy = ch / cr.height;
       const padX = Math.max(3, cw * 0.028);
-      const padY = Math.max(2, ch * 0.02);
+      const padY = Math.max(1.5, ch * 0.015);
       const availW = Math.max(18, cw - 2 * padX);
-      const pinBottom = Math.min(ch * 0.12, 10);
 
       const nodes = card.querySelectorAll('.df-item');
       const entries = [];
@@ -6836,11 +6991,7 @@ const V = (() => {
         bd.t += d; bd.b += d; bd.cy += d;
         for (const it of bd.items) shiftY(it, d);
       };
-      const bandMinTop = bd => {
-        if (bd.isMedia) return padY;
-        const nearPin = bd.l < cw * 0.58 && bd.r > cw * 0.42;
-        return nearPin ? Math.max(padY, pinBottom) : padY;
-      };
+      const bandMinTop = () => padY;
       for (const bd of bands) {
         if (bd.isMedia) continue;
         const minTop = bandMinTop(bd);
@@ -6932,7 +7083,7 @@ const V = (() => {
     }
   }
   function fitDynCards(pgEl, vh = 0, hzCfg = null) {
-    if (!dynData || !pgEl || pgEl.style.display === 'none') return;
+    if (!dynData || !pgEl || pgEl.style.display === 'none' || pgEl.dataset.unmounted === '1') return;
     const gridEl = pgEl.querySelector('.dgrid');
     if (!gridEl) return;
     const hz = horiz();
@@ -6983,6 +7134,8 @@ const V = (() => {
       const edRatio = String(layout.ratio || 0.82);
       const card = h('div', { class: 'dcard is-free', 'data-sid': sid, 'data-ed-ar': edRatio }, h('span', { class: 'dpin', 'aria-hidden': 'true' }));
       card.style.setProperty('--free-ar', edRatio);
+      mkSvg.setAttribute('class', 'dmark');
+      let mediaHost = null;
       const renderGroups = buildFreeRenderGroups(layout.items);
       for (const g of renderGroups) {
         const lead = g.items[0];
@@ -6995,6 +7148,7 @@ const V = (() => {
                 imgUrl ? h('img', { class: 'dphoto', src: imgUrl, alt: s.nom || '', loading: 'lazy', decoding: 'async' })
                   : h('div', { class: 'dnoimg' }, h('span', {}, initialsOf(s.nom))));
               mEl.style.setProperty('--fw', String(item.fw || 44));
+              if (!mediaHost) { mEl.append(mkSvg); mediaHost = mEl; }
               children.push(mEl);
             } else if (item.key === 'badges') {
               if (!badgeList.length) continue;
@@ -7027,6 +7181,7 @@ const V = (() => {
             imgUrl ? h('img', { class: 'dphoto', src: imgUrl, alt: s.nom || '', loading: 'lazy', decoding: 'async' })
               : h('div', { class: 'dnoimg' }, h('span', {}, initialsOf(s.nom))));
           el.style.setProperty('--fw', String(item.fw || 44));
+          if (!mediaHost) { el.append(mkSvg); mediaHost = el; }
         } else if (item.key === 'badges') {
           if (!badgeList.length) continue;
           el = h('div', { class: `df-item df-badges ${axCls}` }, badgeList.map(bg => mkBadgeEl(bg, dynData)));
@@ -7044,7 +7199,10 @@ const V = (() => {
         el.style.setProperty('--fy', String(item.y != null ? item.y : 50));
         card.append(el);
       }
-      card.append(mkSvg);
+      if (!mediaHost) {
+        mkSvg.setAttribute('class', 'dmark dmark-free');
+        card.append(mkSvg);
+      }
       return card;
     }
 
@@ -7079,28 +7237,263 @@ const V = (() => {
       h('span', { class: 'dpin', 'aria-hidden': 'true' }),
       ...ordered);
   }
-  function paintDynMarks() {
+  function paintDynMarks(onlySids = null) {
     if (!dynData || !book) return;
+    const op = clamp(S.settings.hlOp != null ? S.settings.hlOp : 0.5, 0.2, 0.9);
+    const sh = S.settings.shape || 'cross';
+    const fastSids = (Array.isArray(onlySids) && onlySids.length > 0 && onlySids.length <= 6)
+      ? onlySids.map(x => String(x))
+      : null;
     const xMap = new Map(), hMap = new Map();
+    const fastSet = fastSids ? new Set(fastSids) : null;
     for (const a of (book.ann || [])) {
       if (a.sid == null) continue;
       const k = String(a.sid);
+      if (fastSet && !fastSet.has(k)) continue;
       if (a.t === 'x') xMap.set(k, a);
       else if (a.t === 'h') hMap.set(k, a);
     }
-    const op = clamp(S.settings.hlOp != null ? S.settings.hlOp : 0.5, 0.2, 0.9);
-    for (const [sid, entry] of dynCardMap.entries()) {
+    const iter = fastSids
+      ? fastSids.map(sid => [sid, dynCardMap.get(sid)]).filter(([, e]) => !!e)
+      : dynCardMap.entries();
+    for (const [sid, entry] of iter) {
       const xa = xMap.get(sid) || null, ha = hMap.get(sid) || null;
+      const xc = xa ? colorOf(xa) : '';
+      const hc = ha ? colorOf(ha) : '';
+      const markSig = `${xc}|${hc}|${ha ? op : ''}|${xa ? sh : ''}`;
+      if (entry.markSig === markSig) continue;
+      entry.markSig = markSig;
       const el = entry.el;
       el.classList.toggle('is-x', !!xa);
       el.classList.toggle('is-h', !!ha);
-      const xc = xa ? colorOf(xa) : '';
-      const hc = ha ? colorOf(ha) : '';
       if (xc) el.style.setProperty('--xc', xc); else el.style.removeProperty('--xc');
       if (hc) { el.style.setProperty('--hc', hc); el.style.setProperty('--hop', String(op)); }
       else { el.style.removeProperty('--hc'); }
-      const mkSvg = el.querySelector(entry.isChip ? '.dcmark' : '.dmark');
-      if (mkSvg) mkSvg.innerHTML = xa ? dynCrossSvg(xc, entry.isChip ? 8 : 13) : '';
+      const xSig = `${xc}|${xa ? sh : ''}`;
+      if (entry.xSig !== xSig) {
+        entry.xSig = xSig;
+        const mkSvg = entry.mkSvg || el.querySelector(entry.isChip ? '.dcmark' : '.dmark');
+        if (mkSvg) {
+          entry.mkSvg = mkSvg;
+          mkSvg.innerHTML = xa ? dynCrossSvg(xc, entry.isChip ? 8 : 13) : '';
+        }
+      }
+    }
+  }
+  function updateDynMoreBar(p) {
+    if (!p || !p.chunked || !p.chunkItems) return;
+    const total = p.chunkItems.length, shown = p.renderedCount;
+    if (shown >= total) {
+      if (p.moreBar) { p.moreBar.remove(); p.moreBar = null; }
+      return;
+    }
+    if (!p.moreBar) {
+      const infoEl = h('span', { class: 'dmb-info' });
+      const bMore = h('button', {
+        type: 'button',
+        class: 'btn sm pri',
+        onclick: () => { appendCardChunk(p, CARD_BATCH, true); clampT(); applyT(); }
+      }, `+${CARD_BATCH}`);
+      const bAll = h('button', {
+        type: 'button',
+        class: 'btn sm',
+        onclick: () => { appendCardChunk(p, p.chunkItems.length - p.renderedCount, true); clampT(); applyT(); }
+      }, 'Tout afficher');
+      p.moreBar = h('div', { class: 'dyn-more-bar' }, infoEl, h('div', { class: 'dmb-acts' }, bMore, bAll));
+      p.el.append(p.moreBar);
+    }
+    const rem = total - shown;
+    const infoEl = p.moreBar.querySelector('.dmb-info');
+    if (infoEl) infoEl.textContent = `${shown} / ${total} suspects affichés`;
+    const btnMore = p.moreBar.querySelector('.btn.pri');
+    if (btnMore) btnMore.textContent = `Charger +${Math.min(CARD_BATCH, rem)}`;
+  }
+  function appendCardChunk(p, addCount, fitNow = true, layoutArg = null, hasImgsArg = null) {
+    if (!p || !p.chunked || !p.gridEl || !p.chunkItems) return [];
+    const start = p.renderedCount;
+    const end = Math.min(p.chunkItems.length, start + Math.max(0, addCount));
+    if (end <= start) { updateDynMoreBar(p); return []; }
+    const layout = layoutArg || getDynCardLayout(book, dynData);
+    const hasImgsMeta = hasImgsArg != null ? hasImgsArg : !!(dynData.meta && dynData.meta.avec_images);
+    const frag = document.createDocumentFragment();
+    const addedCards = [];
+    const addedSids = [];
+    for (let i = start; i < end; i++) {
+      const it = p.chunkItems[i];
+      const card = buildCardNode(it.s, it.sid, hasImgsMeta, layout);
+      frag.append(card);
+      addedCards.push(card);
+      addedSids.push(it.sid);
+      dynCardMap.set(it.sid, { el: card, s: it.s, pIdx: p.pIdx, idx: it.idx, isChip: false });
+    }
+    p.gridEl.append(frag);
+    p.renderedCount = end;
+    paintDynMarks(addedSids);
+    updateDynMoreBar(p);
+    if (fitNow) {
+      fitFreeCardsInPage(p.el, addedCards);
+      p.h = p.el.offsetHeight || p.h;
+      if (dynStageEl && vp) {
+        TH = Math.max(vp.clientHeight || 0, dynStageEl.scrollHeight || 0);
+        stage.style.height = TH + 'px';
+      }
+    }
+    return addedCards;
+  }
+  function mountDynPage(pIdx, opts = {}) {
+    const p = pages[pIdx];
+    if (!p || p.mounted || !p.mountSpec) return false;
+    const spec = p.mountSpec;
+    p.mounted = true;
+    delete p.el.dataset.unmounted;
+    delete p.el.dataset.fitSig;
+    p.el.style.minHeight = '';
+    p.el.innerHTML = '';
+
+    const vw = (vp && vp.clientWidth) || window.innerWidth || 375;
+    const vh = (vp && vp.clientHeight) || window.innerHeight || 600;
+    const hz = horiz();
+    const hasImgsMeta = !!(dynData && dynData.meta && dynData.meta.avec_images);
+    const layout = spec.layout || getDynCardLayout(book, dynData);
+
+    if (spec.kind === 'hzCards') {
+      const cfg = spec.hzCfg || computeHzCardGrid(vw, vh, hasImgsMeta, layout);
+      const gridEl = h('div', { class: 'dgrid cols-' + cfg.cols + spec.alignCls });
+      applyHzFixedGridStyle(gridEl, cfg);
+      const frag = document.createDocumentFragment();
+      for (const it of spec.enriched) {
+        const card = buildCardNode(it.s, it.sid, hasImgsMeta, layout);
+        frag.append(card);
+        dynCardMap.set(it.sid, { el: card, s: it.s, pIdx, idx: it.idx, isChip: false });
+      }
+      gridEl.append(frag);
+      p.el.append(gridEl);
+      p.gridEl = gridEl;
+    } else if (spec.kind === 'chips') {
+      const { locked, pref, cols } = dynColsValue(vw);
+      const useFlow = !spec.hasLines && pref === 0;
+      const chipsEl = h('div', { class: 'dchips' + (locked ? ' fit-lines' : (pref > 0 ? ' forced cols-' + cols : (useFlow ? ' flow' : ''))) });
+      if (useFlow) {
+        const frag = document.createDocumentFragment();
+        for (const it of spec.enriched) {
+          const chip = buildChipNode(it.s, it.sid);
+          frag.append(chip);
+          dynCardMap.set(it.sid, { el: chip, s: it.s, pIdx, idx: it.idx, isChip: true });
+        }
+        chipsEl.append(frag);
+      } else {
+        let curLine = h('div', { class: 'dline' });
+        spec.enriched.forEach((it, k) => {
+          if (k > 0 && (spec.hasLines ? it.s.nouvelle_ligne : (pref > 0 && (k % cols === 0)))) {
+            if (curLine.children.length) chipsEl.append(curLine);
+            curLine = h('div', { class: 'dline' });
+          }
+          const chip = buildChipNode(it.s, it.sid);
+          curLine.append(chip);
+          dynCardMap.set(it.sid, { el: chip, s: it.s, pIdx, idx: it.idx, isChip: true });
+        });
+        if (curLine.children.length) chipsEl.append(curLine);
+      }
+      p.el.append(h('div', { class: 'dparchment' }, chipsEl));
+    } else {
+      const hzCfg = hz ? (spec.hzCfg || computeHzCardGrid(vw, vh, hasImgsMeta, layout)) : null;
+      const effCardCols = hzCfg ? hzCfg.cols : dynColsValue(vw).cols;
+      const gridEl = h('div', { class: 'dgrid cols-' + effCardCols + spec.alignCls });
+      if (hz && hzCfg) applyHzFixedGridStyle(gridEl, hzCfg);
+      p.gridEl = gridEl;
+      p.el.append(gridEl);
+      const canChunk = !hz && pages.length <= 3 && spec.enriched.length > 44;
+      if (canChunk) {
+        const hideFree = !!book.hideHl && !dynOrderMatters(book, dynData);
+        const markedSet = new Set();
+        if (hideFree) {
+          for (const a of (book.ann || [])) {
+            if (a.sid != null && (a.t === 'x' || a.t === 'h')) markedSet.add(String(a.sid));
+          }
+        }
+        p.chunked = true;
+        p.chunkItems = hideFree ? spec.enriched.filter(it => !markedSet.has(it.sid)) : spec.enriched;
+        p.renderedCount = 0;
+        let initCount = CARD_BATCH;
+        if (opts.targetSid) {
+          const idxHit = p.chunkItems.findIndex(it => it.sid === String(opts.targetSid));
+          if (idxHit >= 0) initCount = Math.max(initCount, idxHit + 18);
+        } else if (opts.posFrac > 0) {
+          initCount = Math.max(initCount, Math.ceil(p.chunkItems.length * opts.posFrac) + 18);
+        }
+        appendCardChunk(p, initCount, false, layout, hasImgsMeta);
+      } else {
+        p.chunked = false;
+        p.chunkItems = null;
+        const frag = document.createDocumentFragment();
+        for (const it of spec.enriched) {
+          const card = buildCardNode(it.s, it.sid, hasImgsMeta, layout);
+          frag.append(card);
+          dynCardMap.set(it.sid, { el: card, s: it.s, pIdx, idx: it.idx, isChip: false });
+        }
+        gridEl.append(frag);
+      }
+    }
+
+    paintDynMarks(p.sids);
+    if (!opts.skipLayout) {
+      fitParchmentFont(p.el, vh, !dynNativePaged && !hz);
+      fitDynCards(p.el, vh, spec.hzCfg || null);
+      p.left = p.el.offsetLeft; p.top = p.el.offsetTop; p.w = p.el.offsetWidth || vw; p.h = p.el.offsetHeight || vh;
+    }
+    return true;
+  }
+  function unmountDynPage(pIdx) {
+    const p = pages[pIdx];
+    if (!p || !p.mounted || !p.mountSpec || p.chunked) return false;
+    const prevH = p.el.offsetHeight || p.h || p.estH || 0;
+    if (!horiz() && prevH > 20) p.el.style.minHeight = prevH + 'px';
+    for (const sid of (p.sids || [])) dynCardMap.delete(sid);
+    p.el.innerHTML = '';
+    p.el.dataset.unmounted = '1';
+    delete p.el.dataset.fitSig;
+    p.mounted = false;
+    p.gridEl = null;
+    p.moreBar = null;
+    p.renderedCount = 0;
+    return true;
+  }
+  function syncDynPageWindow(centerIdx) {
+    if (!dynData || !pages.length) return;
+    const hz = horiz();
+    const curPg = pages[api.curPage];
+    const anchorOldTop = (!hz && curPg && curPg.mounted && curPg.el) ? curPg.el.getBoundingClientRect().top : null;
+    let changedDom = false;
+    const minKeep = Math.max(0, centerIdx - 1), maxKeep = Math.min(pages.length - 1, centerIdx + 1);
+    for (let i = minKeep; i <= maxKeep; i++) {
+      if (pages[i] && !pages[i].hidden && !pages[i].mounted && pages[i].mountSpec) {
+        if (mountDynPage(i)) changedDom = true;
+      }
+    }
+    if (pages.length > 10 && s <= 1.05) {
+      for (let i = 0; i < pages.length; i++) {
+        if (Math.abs(i - centerIdx) > 5 && pages[i] && pages[i].mounted && pages[i].mountSpec) {
+          if (unmountDynPage(i)) changedDom = true;
+        }
+      }
+    }
+    if (changedDom && dynStageEl && vp) {
+      const vw = vp.clientWidth || 375, vh = vp.clientHeight || 600;
+      for (const p of pages) {
+        if (p.hidden) continue;
+        p.left = p.el.offsetLeft; p.top = p.el.offsetTop; p.w = p.el.offsetWidth || vw; p.h = p.el.offsetHeight || vh;
+      }
+      TW = hz ? Math.max(vw, dynStageEl.scrollWidth || vw) : vw;
+      TH = hz ? vh : Math.max(vh, dynStageEl.scrollHeight || vh);
+      stage.style.width = TW + 'px'; stage.style.height = TH + 'px';
+      if (!hz && anchorOldTop != null && curPg && curPg.mounted && curPg.el) {
+        const newTop = curPg.el.getBoundingClientRect().top;
+        if (Math.abs(anchorOldTop - newTop) > 1) {
+          ty += (anchorOldTop - newTop);
+        }
+      }
+      clampT();
+      stage.style.transform = s <= 1.005 ? `translate(${tx}px,${ty}px)` : `translate(${tx}px,${ty}px) scale(${s})`;
     }
   }
   function rebuildDynDom(preserveAnchor = true) {
@@ -7123,6 +7516,7 @@ const V = (() => {
       dynSig = `${hz ? 'h' : 'v'}|${cols}|${pref}|${Math.round(vw / 4)}|${Math.round(vh / 4)}|${hideFree ? 1 : 0}|${laySig}`;
       pages = [];
       dynCardMap.clear();
+      dynAllMeta = [];
       stage.innerHTML = '';
       dynStageEl = h('div', { id: 'dynstage' });
       dynStageEl.classList.toggle('hz', hz);
@@ -7148,58 +7542,53 @@ const V = (() => {
       }
 
       if (dynNativePaged || !hz) {
-        dynSourceEntries.forEach(([pLabel, items], pIdx) => {
-          const pgEl = h('section', { class: 'dyn-page', 'data-pidx': String(pIdx) });
+        let initIdx = (book.pos && book.pos.v === 3 && book.pos.page != null) ? clamp(book.pos.page, 0, Math.max(0, dynSourceEntries.length - 1)) : 0;
+        const prepared = dynSourceEntries.map(([pLabel, items], pIdx) => {
+          const enriched = items.map(({ s, idx }, k) => {
+            const sid = String(s.id != null ? s.id : `${pLabel}_${k + 1}`);
+            dynAllMeta.push({ sid, pIdx, idx });
+            if (anchorSid && sid === String(anchorSid)) initIdx = pIdx;
+            return { s, idx, sid };
+          });
           const rawList = items.map(x => x.s);
-          const pageSids = [];
-          if (isChipsList(rawList)) {
-            pgEl.classList.add('is-names');
-            const hasLines = hasDynLineBreaks(dynData) || items.some(({ s }, k) => k > 0 && s.nouvelle_ligne);
-            const useFlow = !hasLines && pref === 0;
-            const chipsEl = h('div', { class: 'dchips' + (locked ? ' fit-lines' : (pref > 0 ? ' forced cols-' + cols : (useFlow ? ' flow' : ''))) });
-            if (useFlow) {
-              items.forEach(({ s, idx }, k) => {
-                const sid = String(s.id != null ? s.id : `${pLabel}_${k + 1}`);
-                pageSids.push(sid);
-                const chip = buildChipNode(s, sid);
-                chipsEl.append(chip);
-                dynCardMap.set(sid, { el: chip, s, pIdx, idx, isChip: true });
-              });
-            } else {
-              let curLine = h('div', { class: 'dline' });
-              items.forEach(({ s, idx }, k) => {
-                const sid = String(s.id != null ? s.id : `${pLabel}_${k + 1}`);
-                pageSids.push(sid);
-                if (k > 0 && (hasLines ? s.nouvelle_ligne : (pref > 0 && (k % cols === 0)))) {
-                  if (curLine.children.length) chipsEl.append(curLine);
-                  curLine = h('div', { class: 'dline' });
-                }
-                const chip = buildChipNode(s, sid);
-                curLine.append(chip);
-                dynCardMap.set(sid, { el: chip, s, pIdx, idx, isChip: true });
-              });
-              if (curLine.children.length) chipsEl.append(curLine);
-            }
-            const hasVis = pageSids.some(sid => !markedSids.has(sid));
-            if (hideFree && !hasVis) pgEl.classList.add('is-empty-page');
-            pgEl.append(h('div', { class: 'dparchment' }, chipsEl));
-          } else {
-            pgEl.classList.add('is-cards');
-            const gridEl = h('div', { class: 'dgrid cols-' + effCardCols + alignCls });
-            if (hz && hzCardCfg) applyHzFixedGridStyle(gridEl, hzCardCfg);
-            items.forEach(({ s, idx }, k) => {
-              const sid = String(s.id != null ? s.id : `${pLabel}_${k + 1}`);
-              pageSids.push(sid);
-              const card = buildCardNode(s, sid, hasImgsMeta, layout);
-              gridEl.append(card);
-              dynCardMap.set(sid, { el: card, s, pIdx, idx, isChip: false });
-            });
-            const hasVis = pageSids.some(sid => !markedSids.has(sid));
-            if (hideFree && !hasVis) pgEl.classList.add('is-empty-page');
-            pgEl.append(gridEl);
-          }
+          const isNames = isChipsList(rawList);
+          const hasLines = isNames && (hasDynLineBreaks(dynData) || items.some(({ s }, k) => k > 0 && s.nouvelle_ligne));
+          const pageSids = enriched.map(it => it.sid);
+          return { pLabel, pIdx, enriched, isNames, hasLines, pageSids };
+        });
+
+        const useLazyPages = prepared.length > 3;
+        prepared.forEach(({ pLabel, pIdx, enriched, isNames, hasLines, pageSids }) => {
+          const pgEl = h('section', { class: 'dyn-page ' + (isNames ? 'is-names' : 'is-cards'), 'data-pidx': String(pIdx) });
+          const hasVis = pageSids.some(sid => !markedSids.has(sid));
+          if (hideFree && !hasVis) pgEl.classList.add('is-empty-page');
+
+          const rowsEst = isNames ? 1 : Math.max(1, Math.ceil(enriched.length / Math.max(1, effCardCols)));
+          const estCardH = Math.max(94, Math.round((vw / Math.max(1, effCardCols)) / Math.max(0.5, layout.ratio || 0.82)));
+          const estH = isNames ? Math.max(180, Math.min(vh * 0.9, 60 + enriched.length * 14)) : (rowsEst * (estCardH + 10) + 28);
+
+          const spec = {
+            kind: isNames ? 'chips' : 'cards',
+            pLabel, enriched, hasLines, alignCls,
+            hzCfg: hzCardCfg, layout
+          };
+          const pageObj = {
+            el: pgEl, pIdx, pageNum: pLabel, sids: pageSids,
+            hidden: false, top: 0, left: 0, w: 1, h: 1,
+            mounted: false, mountSpec: spec, chunked: false, chunkItems: null,
+            renderedCount: 0, moreBar: null, gridEl: null, estH
+          };
           dynStageEl.append(pgEl);
-          pages.push({ el: pgEl, pageNum: pLabel, sids: pageSids, hidden: false, top: 0, left: 0, w: 1, h: 1 });
+          pages.push(pageObj);
+
+          const shouldMount = !useLazyPages || Math.abs(pIdx - initIdx) <= 1;
+          if (shouldMount) {
+            const posFrac = (!preserveAnchor && !hz && book.pos && book.pos.v === 3 && book.pos.page === pIdx) ? (book.pos.frac || 0) : 0;
+            mountDynPage(pIdx, { skipLayout: true, targetSid: anchorSid, posFrac });
+          } else {
+            pgEl.dataset.unmounted = '1';
+            if (!hz) pgEl.style.minHeight = estH + 'px';
+          }
         });
       } else {
         // Virtual auto-pagination for non-paged investigation in Horizontal mode
@@ -7223,7 +7612,7 @@ const V = (() => {
             pgEl.append(gEl);
           }
           dynStageEl.append(pgEl);
-          pages.push({ el: pgEl, pageNum: 1, sids: [], hidden: false, top: 0, left: 0, w: 1, h: 1 });
+          pages.push({ el: pgEl, pIdx: 0, pageNum: 1, sids: [], hidden: false, top: 0, left: 0, w: 1, h: 1, mounted: true });
         } else if (isChipsList(rawList)) {
           const hasLines = hasDynLineBreaks(dynData) || allItems.some(({ s }, k) => k > 0 && s.nouvelle_ligne);
           const useFlow = !hasLines && pref === 0;
@@ -7318,6 +7707,7 @@ const V = (() => {
                   chipsEl.append(ch);
                   pageSids.push(it.sid);
                   dynCardMap.set(it.sid, { el: ch, s: it.s, pIdx, idx: it.idx, isChip: true });
+                  dynAllMeta.push({ sid: it.sid, pIdx, idx: it.idx });
                 });
               } else {
                 chipsEl.append(lnEl);
@@ -7325,6 +7715,7 @@ const V = (() => {
                   const ch = chipEls[grp.indexOf(it)];
                   pageSids.push(it.sid);
                   dynCardMap.set(it.sid, { el: ch, s: it.s, pIdx, idx: it.idx, isChip: true });
+                  dynAllMeta.push({ sid: it.sid, pIdx, idx: it.idx });
                 });
               }
             });
@@ -7332,29 +7723,40 @@ const V = (() => {
             if (hideFree && !hasVis) pgEl.classList.add('is-empty-page');
             pgEl.append(h('div', { class: 'dparchment' }, chipsEl));
             dynStageEl.append(pgEl);
-            pages.push({ el: pgEl, pageNum: pIdx + 1, sids: pageSids, hidden: false, top: 0, left: 0, w: 1, h: 1 });
+            pages.push({ el: pgEl, pIdx, pageNum: pIdx + 1, sids: pageSids, hidden: false, top: 0, left: 0, w: 1, h: 1, mounted: true });
           });
         } else {
-          // Cards in horizontal mode: strictly locked fixed cols × rows across all screens so hiding cards never zooms
+          // Cards in horizontal mode: strictly locked fixed cols × rows + lazy mounting for large decks
           const cfg = hzCardCfg || { cols, rows: 2, gap: 8, zoom: 1 };
           const perPage = Math.max(1, cfg.cols * cfg.rows);
+          const totalHzPages = Math.max(1, Math.ceil(active.length / perPage));
+          const useLazyHz = totalHzPages > 3;
+          let initHzIdx = (book.pos && book.pos.v === 3 && book.pos.page != null) ? clamp(book.pos.page, 0, totalHzPages - 1) : 0;
+          if (anchorSid) {
+            const aIdx = active.findIndex(it => it.sid === String(anchorSid));
+            if (aIdx >= 0) initHzIdx = Math.floor(aIdx / perPage);
+          }
           for (let start = 0, pIdx = 0; start < active.length; start += perPage, pIdx++) {
             const slice = active.slice(start, start + perPage);
             const pgEl = h('section', { class: 'dyn-page is-cards', 'data-pidx': String(pIdx) });
-            const gridEl = h('div', { class: 'dgrid cols-' + cfg.cols + alignCls });
-            applyHzFixedGridStyle(gridEl, cfg);
-            const pageSids = [];
-            slice.forEach(it => {
-              const card = buildCardNode(it.s, it.sid, hasImgsMeta, layout);
-              gridEl.append(card);
-              pageSids.push(it.sid);
-              dynCardMap.set(it.sid, { el: card, s: it.s, pIdx, idx: it.idx, isChip: false });
+            const pageSids = slice.map(it => {
+              dynAllMeta.push({ sid: it.sid, pIdx, idx: it.idx });
+              return it.sid;
             });
             const hasVis = pageSids.some(sid => !markedSids.has(sid));
             if (hideFree && !hasVis) pgEl.classList.add('is-empty-page');
-            pgEl.append(gridEl);
             dynStageEl.append(pgEl);
-            pages.push({ el: pgEl, pageNum: pIdx + 1, sids: pageSids, hidden: false, top: 0, left: 0, w: 1, h: 1 });
+            const pageObj = {
+              el: pgEl, pIdx, pageNum: pIdx + 1, sids: pageSids, hidden: false,
+              top: 0, left: 0, w: 1, h: 1, mounted: false,
+              mountSpec: { kind: 'hzCards', enriched: slice, alignCls, hzCfg: cfg, layout }
+            };
+            pages.push(pageObj);
+            if (!useLazyHz || Math.abs(pIdx - initHzIdx) <= 1) {
+              mountDynPage(pIdx, { skipLayout: true });
+            } else {
+              pgEl.dataset.unmounted = '1';
+            }
           }
         }
         dynStageEl.style.width = '';
@@ -7370,9 +7772,9 @@ const V = (() => {
       doLayout(true, false, hzCardCfg);
 
       let targetPage = visIdx(clamp(api.curPage, 0, Math.max(0, pages.length - 1)));
-      if (anchorSid && dynCardMap.has(String(anchorSid))) {
-        const entry = dynCardMap.get(String(anchorSid));
-        if (entry && pages[entry.pIdx] && !pages[entry.pIdx].hidden) targetPage = entry.pIdx;
+      if (anchorSid) {
+        const metaHit = dynAllMeta.find(m => m.sid === String(anchorSid));
+        if (metaHit && pages[metaHit.pIdx] && !pages[metaHit.pIdx].hidden) targetPage = metaHit.pIdx;
       }
       api.goTo(targetPage, false);
       if (anchorSid && dynCardMap.has(String(anchorSid)) && !hz && !dynNativePaged) {
@@ -7393,7 +7795,7 @@ const V = (() => {
   api.setDynOrderMatters = val => {
     if (!dynData || !book || !dynStageEl) return;
     book.orderMatters = !!val;
-    if (!dynNativePaged && horiz()) {
+    if ((!dynNativePaged && horiz()) || pages.some(pg => pg.chunked || !pg.mounted)) {
       rebuildDynDom(true);
     } else {
       const anchor = findAnchorCandidates();
@@ -7408,7 +7810,7 @@ const V = (() => {
   api.setDynHideHl = on => {
     if (!dynData || !book || !dynStageEl) return;
     book.hideHl = !!on;
-    if (!dynNativePaged && horiz()) {
+    if ((!dynNativePaged && horiz()) || pages.some(pg => pg.chunked || !pg.mounted)) {
       rebuildDynDom(true);
     } else {
       const anchor = findAnchorCandidates();
@@ -7457,15 +7859,33 @@ const V = (() => {
     const prevCurHidden = !!(pages[api.curPage] && pages[api.curPage].hidden);
     const prevHiddenArr = pages.map(p => p.hidden);
     const freeHidden = ready && !!book.hideHl && !dynOrderMatters(book, dynData);
+    if (opts && opts.isUndo && freeHidden && pages.some(pg => pg.chunked && pg.chunkItems && pg.chunkItems.length < pg.sids.length)) {
+      const markedNow = new Set();
+      for (const a of (book.ann || [])) if (a.sid != null && (a.t === 'x' || a.t === 'h')) markedNow.add(String(a.sid));
+      const needRebuild = pages.some(pg => pg.chunked && pg.sids.some(sid => !markedNow.has(sid) && !dynCardMap.has(sid)));
+      if (needRebuild) { rebuildDynDom(true); return; }
+    }
+    const fastSids = (opts && Array.isArray(opts.sids) && opts.sids.length && !freeHidden) ? opts.sids : null;
     const anchor = freeHidden ? findAnchorCandidates(opts) : null;
-    paintDynMarks();
+    paintDynMarks(fastSids);
     syncDynStageMode();
     api.refreshHidden(false);
     const curJustHidden = ready && !prevCurHidden && !!(pages[api.curPage] && pages[api.curPage].hidden);
     const unhiddenIdx = ready ? pages.findIndex((p, i) => prevHiddenArr[i] && !p.hidden) : -1;
     const hiddenChanged = pages.some((p, i) => p.hidden !== prevHiddenArr[i]);
-    syncDynEmptyPages();
+    if (!fastSids || hiddenChanged || freeHidden) syncDynEmptyPages();
     syncDynAllDoneBox();
+    if (freeHidden) {
+      for (const p of pages) {
+        if (!p.chunked || !p.chunkItems || p.renderedCount >= p.chunkItems.length) continue;
+        let visCount = 0;
+        for (let k = 0; k < p.renderedCount; k++) {
+          const entry = dynCardMap.get(p.chunkItems[k].sid);
+          if (entry && !entry.el.classList.contains('is-h') && !entry.el.classList.contains('is-x')) visCount++;
+        }
+        if (visCount < 18) appendCardChunk(p, CARD_BATCH, true);
+      }
+    }
     if (hiddenChanged || freeHidden) {
       const completedPageNum = api.curPage + 1;
       doLayout(false, !!(freeHidden && anchor));
@@ -7488,7 +7908,7 @@ const V = (() => {
   };
 
   api.loadDynamic = async (b, dyn) => {
-    ready = false; laid = false; docGen++; doc = null; dynData = dyn; book = b; pages = []; dynCardMap.clear();
+    ready = false; laid = false; docGen++; doc = null; dynData = dyn; book = b; pages = []; dynCardMap.clear(); dynAllMeta = [];
     stage.innerHTML = ''; grayCache.clear(); api.curPage = 0;
     const keepPages = b.keepPages !== false;
     const byPage = new Map();
@@ -7512,7 +7932,7 @@ const V = (() => {
   };
 
   api.load = async (d, b) => {
-    exitCrisp(); ready = false; laid = false; docGen++; doc = d; dynData = null; dynStageEl = null; dynCardMap.clear(); dynNativePaged = d.numPages > 1; dynSourceEntries = []; dynSig = ''; book = b; pages = []; stage.innerHTML = ''; grayCache.clear(); api.curPage = 0;
+    exitCrisp(); ready = false; laid = false; docGen++; doc = d; dynData = null; dynStageEl = null; dynCardMap.clear(); dynAllMeta = []; dynNativePaged = d.numPages > 1; dynSourceEntries = []; dynSig = ''; book = b; pages = []; stage.innerHTML = ''; grayCache.clear(); api.curPage = 0;
     for (let i = 1; i <= d.numPages; i++) {
       const pg = await d.getPage(i); const v = pg.getViewport({ scale: 1 }); const ratio = v.height / v.width;
       const el = h('div', { class: 'pg' }); const cv = document.createElement('canvas'); cv.width = 2; cv.height = 2;
@@ -7577,7 +7997,7 @@ const V = (() => {
       const hzCfg = hzCfgOverride || ((hz && !allNames) ? computeHzCardGrid(vw, vh, hasImgsMeta) : null);
       const fitNamesWidthOnly = !dynNativePaged && !hz;
       pages.forEach(p => {
-        if (p.hidden) return;
+        if (p.hidden || !p.mounted) return;
         fitParchmentFont(p.el, vh, fitNamesWidthOnly);
         fitDynCards(p.el, vh, hzCfg);
       });
@@ -7675,7 +8095,20 @@ const V = (() => {
   function updateVisible(force) {
     if ((!doc && !dynData) || !pages.length) return;
     const cp = pageAt(refLine()); if (cp !== api.curPage || force === undefined) { api.curPage = cp; api.refreshNum(); updatePageStrip(); }
-    if (dynData) return;
+    if (dynData) {
+      syncDynPageWindow(cp);
+      if (!horiz() && vp) {
+        const vh = vp.clientHeight || 600;
+        const viewB = (-ty + vh) / s;
+        const p = pages[cp];
+        if (p && p.chunked && !p.hidden && p.renderedCount < p.chunkItems.length) {
+          if (viewB > (p.top + p.h) - Math.max(420, vh * 1.4)) {
+            appendCardChunk(p, CARD_BATCH, true);
+          }
+        }
+      }
+      return;
+    }
     const vw = vp.clientWidth, vh = vp.clientHeight;
     const L = -tx / s, T = -ty / s, R = L + vw / s, B = T + vh / s, mx = (R - L) * 0.5, my = (B - T) * 0.5;
     pages.forEach((p, i) => {
@@ -7709,8 +8142,10 @@ const V = (() => {
       stage.classList.remove('snapping');
     }
     if (dynData) {
-      if (horiz()) { tx = (vp.clientWidth - p.w * s) / 2 - p.left * s; if (s <= 1.02) ty = 0; }
-      else ty = -Math.max(0, p.top - 8) * s;
+      syncDynPageWindow(i);
+      const tp = pages[i];
+      if (horiz()) { tx = (vp.clientWidth - tp.w * s) / 2 - tp.left * s; if (s <= 1.02) ty = 0; }
+      else ty = -Math.max(0, tp.top - 8) * s;
       api.curPage = i;
       clampT(); applyT(); api.refreshNum(); updatePageStrip(); return;
     }
@@ -7777,7 +8212,7 @@ const V = (() => {
       const before = snap();
       book.ann = book.ann.filter(a => String(a.sid) !== sid);
       pushUndo(before); if (book.status === 'new') book.status = 'doing';
-      api.redrawDynAll(); updateSuspectBadge(); updatePageStrip(); changed();
+      api.redrawDynAll({ sids: [sid] }); updateSuspectBadge(); updatePageStrip(); changed();
     }
   }
 
@@ -7800,7 +8235,9 @@ const V = (() => {
   };
 
   function onDown(e) {
-    if (!doc && !dynData) return; userMoved = true; cancelAnimationFrame(raf);
+    if (!doc && !dynData) return;
+    if (e.target && e.target.closest && e.target.closest('.dyn-more-bar button, .dyn-all-done button')) return;
+    userMoved = true; cancelAnimationFrame(raf);
     clearTimeout(snapT); stage.classList.remove('snapping');
     const dynHit = dynData && e.target && e.target.closest ? e.target.closest('[data-sid]') : null;
     const dynPgEl = dynData && e.target && e.target.closest ? e.target.closest('.dyn-page') : null;
@@ -8083,7 +8520,7 @@ const V = (() => {
   api.getDynAidMeta = () => ({
     isNativePaged: dynNativePaged,
     pages: pages.map((p, i) => ({ idx: i, pageNum: p.pageNum, sids: p.sids || [], hidden: !!p.hidden })),
-    cardMap: [...dynCardMap.entries()].map(([sid, v]) => ({ sid, pIdx: v.pIdx, idx: v.idx }))
+    cardMap: dynAllMeta.length ? dynAllMeta : [...dynCardMap.entries()].map(([sid, v]) => ({ sid, pIdx: v.pIdx, idx: v.idx }))
   });
   api.repackDyn = () => { if (dynData && !dynNativePaged && horiz()) rebuildDynDom(true); };
   api.isChipsOnly = () => !!(dynData && Array.isArray(dynData.suspects) && dynData.suspects.length && isChipsList(dynData.suspects));

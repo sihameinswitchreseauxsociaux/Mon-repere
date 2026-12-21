@@ -730,9 +730,10 @@
     if (titleEl) { let c = titleEl; while (c.parentElement && c.parentElement !== bloc) c = c.parentElement; if (c.parentElement === bloc) headerChild = c; }
 
     const clickables = Array.from(bloc.querySelectorAll('button, [role="button"], summary, a'));
+    const isCdpLbl = t => /^(?:💡\s*)?coup\s+de\s+pouce(?:\s*\d*)?(?:\s*[:\-–—])?$/i.test(t);
     const hasHideBtn = clickables.some(b =>
       b !== bloc && !(headerChild && headerChild.contains(b)) && isVisible(b) &&
-      /^(masquer|cacher|fermer|réduire)(?:\s+le\s+coup\s+de\s+pouce)?$/i.test(normTxt(b.innerText || b.textContent))
+      /^(?:✕\s*)?(masquer|cacher|fermer|réduire)(?:\s+le\s+coup\s+de\s+pouce)?$/i.test(normTxt(b.innerText || b.textContent))
     );
     const hasOpenLabel = Array.from(bloc.querySelectorAll('*')).some(el => {
       if ((headerChild && headerChild.contains(el)) || !isVisible(el)) return false;
@@ -740,8 +741,8 @@
       if (cb && cb !== bloc) return false;
       if (el.querySelector('button, [role="button"], summary, a')) return false;
       const t = normTxt(el.innerText || el.textContent);
-      if (!/^coup\s+de\s+pouce(?:\s*\d*)?$/i.test(t)) return false;
-      return !Array.from(el.children).some(ch => /^coup\s+de\s+pouce(?:\s*\d*)?$/i.test(normTxt(ch.innerText || ch.textContent)));
+      if (!isCdpLbl(t)) return false;
+      return !Array.from(el.children).some(ch => isCdpLbl(normTxt(ch.innerText || ch.textContent)));
     });
     if (hasHideBtn || hasOpenLabel) return { status: 'already_open' };
 
@@ -754,7 +755,7 @@
       const t = normTxt(b.innerText || b.textContent);
       const aria = normTxt(b.getAttribute('aria-label') || b.getAttribute('title') || '');
       if (/^(masquer|cacher|fermer|réduire|hide|cliquer pour surligner|✓?\s*surligneur actif|\d+)$/i.test(t)) return false;
-      if (/^(?:voir\s+(?:le\s+)?|afficher\s+(?:le\s+)?|ouvrir\s+(?:le\s+)?)?coup\s+de\s+pouce(?:\s*\d*)?$/i.test(t)) return true;
+      if (/^(?:💡\s*)?(?:voir\s+(?:le\s+)?|afficher\s+(?:le\s+)?|ouvrir\s+(?:le\s+)?)?coup\s+de\s+pouce(?:\s*\d*)?$/i.test(t)) return true;
       if (/coup\s+de\s+pouce/i.test(t) && t.length <= 45 && !/masquer|cacher|fermer/i.test(t)) return true;
       if (/coup\s+de\s+pouce/i.test(aria) && !/masquer|cacher|fermer/i.test(aria)) return true;
       return /^help$/i.test(act) || (/c2hb|help|pouce|hint/i.test(cls) && !/\d/.test(t) && (t === '' || /coup|pouce|aide|hint|help|\?/i.test(t)));
@@ -798,6 +799,7 @@
       return !btns.some(b => /c2col|clueColor|c2vb|chkAsk/i.test(b.className || '') || /clueColor|chkAsk/i.test(b.getAttribute('data-act') || '') || /^\s*\d+\s*$/.test(b.innerText || ''));
     };
 
+    const isCdpLbl = t => /^(?:💡\s*)?coup\s+de\s+pouce(?:\s*\d*)?(?:\s*[:\-–—])?$/i.test(t);
     let cdpBox = null;
     const cdpHeading = Array.from(bloc.querySelectorAll('*')).find(el => {
       if ((headerChild && headerChild.contains(el)) || !isVisible(el)) return false;
@@ -805,12 +807,12 @@
       if (cb && cb !== bloc) return false;
       if (el.querySelector('button, [role="button"], summary, a')) return false;
       const t = normTxt(el.innerText || el.textContent);
-      if (!/^coup\s+de\s+pouce(?:\s*\d*)?$/i.test(t)) return false;
-      return !Array.from(el.children).some(ch => /^coup\s+de\s+pouce(?:\s*\d*)?$/i.test(normTxt(ch.innerText || ch.textContent)));
+      if (!isCdpLbl(t)) return false;
+      return !Array.from(el.children).some(ch => isCdpLbl(normTxt(ch.innerText || ch.textContent)));
     });
     const hideBtn = Array.from(bloc.querySelectorAll('button, [role="button"], summary, a')).find(b =>
       b !== bloc && !(headerChild && headerChild.contains(b)) && isVisible(b) &&
-      /^(masquer|cacher|fermer|réduire)(?:\s+le\s+coup\s+de\s+pouce)?$/i.test(normTxt(b.innerText || b.textContent))
+      /^(?:✕\s*)?(masquer|cacher|fermer|réduire)(?:\s+le\s+coup\s+de\s+pouce)?$/i.test(normTxt(b.innerText || b.textContent))
     );
 
     if (cdpHeading && hideBtn) {
@@ -922,7 +924,7 @@
       for (const root of roots) {
         for (const img of (root.tagName === 'IMG' ? [root] : Array.from(root.querySelectorAll('img')))) {
           if (ignorerFn(img) || seen.has(img)) continue;
-          const url = img.currentSrc || img.src;
+          const url = img.currentSrc || img.src || img.getAttribute('data-src') || img.getAttribute('data-lazy-src') || '';
           if (url) { seen.add(img); visuals.push({ node: img, kind: 'img', url, pos: null, size: null }); }
         }
         for (const el of [root, ...Array.from(root.querySelectorAll('*'))]) {
@@ -1018,18 +1020,19 @@
 
     let coupDePouce = null;
     if (cdpRoots.length > 0) {
+      const isCdpLbl = t => /^(?:💡\s*)?coup\s+de\s+pouce(?:\s*\d*)?(?:\s*[:\-–—])?$/i.test(t);
       const cdpHeading = Array.from(bloc.querySelectorAll('*')).find(el => {
         if (!dansCdp(el) || estCache(el)) return false;
         const cb = el.closest('button, [role="button"], summary, a');
         if (cb && cb !== bloc) return false;
         if (el.querySelector('button, [role="button"], summary, a')) return false;
         const t = normTxt(el.innerText || el.textContent);
-        return /^coup\s+de\s+pouce(?:\s*\d*)?$/i.test(t) && !Array.from(el.children).some(ch => /^coup\s+de\s+pouce(?:\s*\d*)?$/i.test(normTxt(ch.innerText || ch.textContent)));
+        return isCdpLbl(t) && !Array.from(el.children).some(ch => isCdpLbl(normTxt(ch.innerText || ch.textContent)));
       });
       const cdpIgnore = el => {
         const btn = el.closest('button,[role=button]');
         if (btn && btn !== bloc && !cdpRoots.includes(btn) && (!btn.querySelector('img,svg,canvas') || /c2hb|c2col|help|clueColor|c2vb|chkAsk/i.test(btn.className || ''))) return true;
-        return /^coup\s+de\s+pouce(?:\s*\d*)?$/i.test(normTxt(el.innerText || el.textContent)) && !el.querySelector('img,svg,canvas');
+        return isCdpLbl(normTxt(el.innerText || el.textContent)) && !el.querySelector('img,svg,canvas');
       };
       const cdpStop = cdpBox || bloc;
       const cdpVis = await collecterVisuels(cdpRoots, cdpStop, cdpIgnore, 'data-extract-cdp-visuel', 'data-extract-cdp-item', `indice_${bi}_cdp`, [cdpHeading], true);
@@ -1123,40 +1126,112 @@
     return out;
   }
 
+  async function waitImgsReady(nodes, maxMs = 1400) {
+    const imgs = [];
+    for (const n of nodes) {
+      if (!n) continue;
+      if (n.tagName === 'IMG') imgs.push(n);
+      else if (n.querySelectorAll) imgs.push(...n.querySelectorAll('img'));
+    }
+    if (!imgs.length) return;
+    const t0 = Date.now();
+    while (Date.now() - t0 < maxMs) {
+      if (imgs.every(im => im.complete || !(im.currentSrc || im.src))) break;
+      await sleep(80);
+    }
+  }
+
   async function captureVisualBlockToAssets(attrVis, attrItem, tagVal, fileName, assets) {
     if (!tagVal) return null;
     const selVis = `[${attrVis}="${tagVal}"]`;
     let el = document.querySelector(selVis);
-    let rect = null;
-    if (el) {
-      el.scrollIntoView({ block: 'center', inline: 'nearest' });
-      await sleep(160);
-      const r = el.getBoundingClientRect();
-      if (r.width >= 40 && r.height >= 30) {
-        const x = Math.max(0, r.left), y = Math.max(0, r.top);
-        const w = Math.min(window.innerWidth - x, r.right - x), h = Math.min(window.innerHeight - y, r.bottom - y);
-        if (w >= 40 && h >= 30) rect = { left: x, top: y, width: w, height: h };
-      }
-    }
-    if (!rect) {
-      const els = Array.from(document.querySelectorAll(`[${attrItem}="${tagVal}"]`));
-      if (els.length) {
-        els[0].scrollIntoView({ block: 'center', inline: 'nearest' });
-        await sleep(160);
-        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-        for (const node of els) {
-          const r = node.getBoundingClientRect();
-          if (r.width > 0 && r.height > 0) { x0 = Math.min(x0, r.left); y0 = Math.min(y0, r.top); x1 = Math.max(x1, r.right); y1 = Math.max(y1, r.bottom); }
-        }
-        if (isFinite(x0)) {
-          const x = Math.max(0, x0 - 8), y = Math.max(0, y0 - 8);
-          const w = Math.min(window.innerWidth - x, (x1 - x0) + 16), h = Math.min(window.innerHeight - y, (y1 - y0) + 16);
-          if (w >= 40 && h >= 30) rect = { left: x, top: y, width: w, height: h };
+    const itemEls = Array.from(document.querySelectorAll(`[${attrItem}="${tagVal}"]`));
+    const targets = el ? [el] : itemEls;
+    if (!targets.length) return null;
+
+    targets[0].scrollIntoView({ block: 'center', inline: 'nearest' });
+    await sleep(160);
+    await waitImgsReady(targets, 1400);
+
+    const measureTarget = () => {
+      if (el) {
+        const r = el.getBoundingClientRect();
+        if (r.width >= 40 && r.height >= 30) {
+          return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
         }
       }
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (const node of itemEls) {
+        const r = node.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) { x0 = Math.min(x0, r.left); y0 = Math.min(y0, r.top); x1 = Math.max(x1, r.right); y1 = Math.max(y1, r.bottom); }
+      }
+      if (!isFinite(x0)) return null;
+      return { left: x0 - 8, top: y0 - 8, right: x1 + 8, bottom: y1 + 8, width: (x1 - x0) + 16, height: (y1 - y0) + 16 };
+    };
+
+    const fullBox = measureTarget();
+    if (!fullBox || fullBox.width < 40 || fullBox.height < 30) return null;
+
+    let du = null;
+    const maxCapH = Math.min(fullBox.height, 2400);
+    if (fullBox.height <= window.innerHeight - 16 && fullBox.top >= 0 && fullBox.bottom <= window.innerHeight) {
+      const x = Math.max(0, fullBox.left);
+      const y = Math.max(0, fullBox.top);
+      const w = Math.min(window.innerWidth - x, fullBox.right - x);
+      const h = Math.min(window.innerHeight - y, fullBox.bottom - y);
+      if (w >= 40 && h >= 30) du = await captureViewportRect({ left: x, top: y, width: w, height: h }, 960, 1400, 'image/png', 0.92);
+    } else {
+      // Capture and stitch vertical slices when visual block exceeds viewport height
+      targets[0].scrollIntoView({ block: 'start', inline: 'nearest' });
+      await sleep(140);
+      const slices = [];
+      let capturedH = 0;
+      let guard = 0;
+      while (capturedH < maxCapH - 4 && guard < 8) {
+        guard++;
+        const curBox = measureTarget();
+        if (!curBox) break;
+        const visTop = Math.max(0, curBox.top + capturedH - (curBox.top < 0 ? 0 : capturedH));
+        const sliceTopScreen = Math.max(0, curBox.top + capturedH);
+        const sliceLeft = Math.max(0, curBox.left);
+        const sliceW = Math.min(window.innerWidth - sliceLeft, curBox.width);
+        const sliceH = Math.min(window.innerHeight - sliceTopScreen, maxCapH - capturedH);
+        if (sliceW < 30 || sliceH < 12) break;
+        const sUrl = await captureViewportRect({ left: sliceLeft, top: sliceTopScreen, width: sliceW, height: sliceH }, 0, 0, 'image/png', 0.92);
+        if (!sUrl) break;
+        slices.push(await loadImage(sUrl));
+        capturedH += sliceH;
+        if (capturedH >= maxCapH - 4) break;
+        const prevY = window.scrollY;
+        window.scrollBy(0, Math.max(40, sliceH - 4));
+        await sleep(140);
+        if (Math.abs(window.scrollY - prevY) < 4) break;
+      }
+      if (slices.length === 1) {
+        const im = slices[0];
+        const scale = im.naturalWidth > 960 ? 960 / im.naturalWidth : 1;
+        const c = document.createElement('canvas');
+        c.width = Math.round(im.naturalWidth * scale);
+        c.height = Math.round(im.naturalHeight * scale);
+        c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+        du = c.toDataURL('image/png', 0.92);
+      } else if (slices.length > 1) {
+        const rawW = slices[0].naturalWidth;
+        const rawH = slices.reduce((s, im) => s + im.naturalHeight, 0);
+        const scale = rawW > 960 ? 960 / rawW : 1;
+        const c = document.createElement('canvas');
+        c.width = Math.max(1, Math.round(rawW * scale));
+        c.height = Math.max(1, Math.round(rawH * scale));
+        const ctx = c.getContext('2d');
+        let dy = 0;
+        for (const im of slices) {
+          const dh = Math.round(im.naturalHeight * scale);
+          ctx.drawImage(im, 0, 0, im.naturalWidth, im.naturalHeight, 0, dy, c.width, dh);
+          dy += dh;
+        }
+        du = c.toDataURL('image/png', 0.92);
+      }
     }
-    if (!rect) return null;
-    const du = await captureViewportRect(rect, 900, 900, 'image/png', 0.92);
     if (!du) return null;
     const key = `images_indices/${fileName}`;
     assets[key] = du;
@@ -1697,14 +1772,10 @@
               prep.btn.scrollIntoView({ block: 'center', inline: 'nearest' });
               prep.btn.click();
               await sleep(250);
-              const t0 = Date.now();
-              while (Date.now() - t0 < 2000) {
-                const curB = document.querySelectorAll(clueBlocSel)[bi];
-                if (!curB || Array.from(curB.querySelectorAll('img')).every(im => im.complete)) break;
-                await sleep(100);
-              }
             } catch (_) { }
           }
+          const curBloc = document.querySelectorAll(clueBlocSel)[bi];
+          if (curBloc) await waitImgsReady([curBloc], 2000);
           marquerCdpBloc(clueBlocSel, bi, clueInfo.titre, clueInfo.contenu);
           const b = await lireIndiceBloc(clueBlocSel, bi, clueInfo.titre, clueInfo.contenu);
           if (!b) continue;
@@ -1714,7 +1785,7 @@
           const indImages = await saveClueImagesToAssets(b.images, `indice_${numero}`, assets);
 
           let visuelComplet = null;
-          if (indImages.length >= 2 || b.visuel_elargi || b.images.some(im => ['bg', 'svg', 'canvas'].includes(im.kind))) {
+          if (indImages.length >= 2 || indImages.some(im => !im.fichier) || b.visuel_elargi || b.images.some(im => ['bg', 'svg', 'canvas'].includes(im.kind))) {
             visuelComplet = await captureVisualBlockToAssets('data-extract-ind-visuel', 'data-extract-ind-item', b.visuel_attr, `indice_${numero}_visuel.png`, assets);
           }
 
@@ -1724,7 +1795,7 @@
             const rawCdp = b.coup_de_pouce;
             const cdpImages = await saveClueImagesToAssets(rawCdp.images, `indice_${numero}_cdp`, assets);
             let cdpVis = null;
-            if (cdpImages.length >= 2 || rawCdp.visuel_elargi || rawCdp.images.some(im => ['bg', 'svg', 'canvas'].includes(im.kind)) || rawCdp.a_cartes_html) {
+            if (cdpImages.length >= 2 || cdpImages.some(im => !im.fichier) || rawCdp.visuel_elargi || rawCdp.images.some(im => ['bg', 'svg', 'canvas'].includes(im.kind)) || rawCdp.a_cartes_html) {
               cdpVis = await captureVisualBlockToAssets('data-extract-cdp-visuel', 'data-extract-cdp-item', rawCdp.visuel_attr, `indice_${numero}_cdp_visuel.png`, assets);
             }
             const cdpLabels = new Set();
