@@ -246,13 +246,9 @@ function applyUI() {
   const cb = r.querySelector('#cluebar'); if (cb) { cb.classList.toggle('ctl-left', !!u.ctlLeft); cb.classList.toggle('side-right', !!u.sideRight); }
   if (S.dyn && typeof V !== 'undefined' && V.applyDynCols) V.applyDynCols();
 }
-function applyHide() {
-  applyUI();
-  const hd = S.uiEdit ? {} : S.settings.hide, cl = document.body.classList;
-  for (const k of HIDE_KEYS) cl.toggle('h-' + k, !!hd[k]);
-  cl.toggle('h-tools', ['hl', 'col', 'cross', 'brush', 'erase', 'undo'].every(k => hd[k]));
-  cl.toggle('h-side', !!hd.notes && !!hd.pgoff);
+function syncBarMerge() {
   const bar = document.querySelector('#bar'); if (!bar) return;
+  const hd = S.uiEdit ? {} : (S.settings && S.settings.hide) || {};
   /* si la rangée du bas se vide (page masquée), Menu et Enregistrer montent sur la rangée des outils quand il y a la place */
   const ra = bar.querySelector('.row.a'), rb = bar.querySelector('.row.b'), mb = document.querySelector('#mbtn'), sv = document.querySelector('#sv');
   const nT = ['hl', 'col', 'cross', 'brush', 'erase', 'undo'].filter(k => !hd[k]).length;
@@ -260,6 +256,14 @@ function applyHide() {
   const hasSc = !!(scEl && !scEl.classList.contains('hidden'));
   const merge = !!hd.page && !hasSc && nT > 0 && nT + (hd.save ? 0 : 1) + 1 <= 6;
   if (mb && sv && ra && rb) { if (merge) ra.append(sv, mb); else { rb.prepend(sv); rb.append(mb); } mb.classList.toggle('tb', merge); rb.style.display = merge ? 'none' : ''; }
+}
+function applyHide() {
+  applyUI();
+  const hd = S.uiEdit ? {} : S.settings.hide, cl = document.body.classList;
+  for (const k of HIDE_KEYS) cl.toggle('h-' + k, !!hd[k]);
+  cl.toggle('h-tools', ['hl', 'col', 'cross', 'brush', 'erase', 'undo'].every(k => hd[k]));
+  cl.toggle('h-side', !!hd.notes && !!hd.pgoff);
+  syncBarMerge();
   if (S.cur) {
     if (S.tool && hd[S.tool]) { S.tool = null; S.optsOpen = false; S.sel = null; V.redrawAll(); updateToolUI(); }
     V.refreshHidden(); pagesUI();
@@ -8236,7 +8240,7 @@ const V = (() => {
     const vw = vp.clientWidth || 0, vh = vp.clientHeight || 0;
     const canScroll = !!((dynData && (pages.length > 1 || TH * s > vh + 12 || TW * s > vw + 12 || !dynNativePaged)) || pages.length > 1 || TH * s > vh + 12 || TW * s > vw + 12);
     sc.classList.toggle('hidden', !canScroll);
-    if (S.settings) applyHide();
+    syncBarMerge();
   }
   function clampT() {
     const vw = vp.clientWidth, vh = vp.clientHeight, cw = TW * s, ch = TH * s;
