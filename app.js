@@ -6534,15 +6534,24 @@ const V = (() => {
       return { vr, el: refEl, top: r.top, fallbacks };
     };
 
-    // On Undo/Redo, keep locking onto the exact same immobile reference card so hidden suspects reappear around it
+    // On Undo/Redo, keep locking onto the exact same immobile visible reference card so hidden suspects reappear around it
     if (opts && opts.isUndo && lastDynRefSid) {
       const prevRef = elements.find(el => el.dataset.sid === lastDynRefSid);
       if (prevRef) {
-        return makeResult(prevRef, elements.slice(0, 6));
+        const pr = prevRef.getBoundingClientRect();
+        if (pr.bottom > vr.top - 40 && pr.top < vr.bottom + 40 && (!hz || (pr.right > vr.left - 40 && pr.left < vr.right + 40))) {
+          return makeResult(prevRef, elements.slice(0, 6));
+        }
       }
     }
 
-    let targetEl = lastDynSid ? elements.find(el => el.dataset.sid === lastDynSid) : null;
+    let targetEl = (!opts.preferVisible && lastDynSid) ? elements.find(el => el.dataset.sid === lastDynSid) : null;
+    if (targetEl) {
+      const tr = targetEl.getBoundingClientRect();
+      if (tr.bottom <= vr.top + 4 || tr.top >= vr.bottom - 4 || (hz && (tr.right <= vr.left + 4 || tr.left >= vr.right - 4))) {
+        targetEl = null;
+      }
+    }
     let targetRowIdx = -1;
     let targetItemIdx = -1;
 
@@ -6575,6 +6584,14 @@ const V = (() => {
         extra = row.items.map(x => x.el);
       }
       lastDynRefSid = refEl ? refEl.dataset.sid : null;
+    } else if (hz) {
+      const visItems = [];
+      for (const row of rows) for (const it of row.items) if (it.r.right > vr.left + 8 && it.r.left < vr.right - 8) visItems.push(it);
+      const midX = vr.left + vr.width * 0.5, midY = vr.top + vr.height * 0.5;
+      visItems.sort((a, b) => Math.hypot((a.r.left + a.r.right) * 0.5 - midX, (a.r.top + a.r.bottom) * 0.5 - midY) - Math.hypot((b.r.left + b.r.right) * 0.5 - midX, (b.r.top + b.r.bottom) * 0.5 - midY));
+      refEl = (visItems[0] && visItems[0].el) || rows[0].items[0].el;
+      extra = visItems.slice(1, 6).map(x => x.el);
+      if (!opts || !opts.isUndo) lastDynRefSid = refEl.dataset.sid;
     } else {
       // Fallback: pick first card of the row currently closest to viewport top (never off-screen top-left)
       const visRow = rows.find(row => row.items[0].r.bottom > vr.top + 8) || rows[0];
@@ -7650,11 +7667,16 @@ const V = (() => {
       const hideFree = !!book.hideHl && !dynOrderMatters(book, dynData);
       const allNames = dynSourceEntries.length > 0 && dynSourceEntries.every(([, items]) => isChipsList(items.map(x => x.s)));
       let anchorSid = null;
+      let anchorTopRel = 0.25;
       if (preserveAnchor && laid) {
         const cand = findAnchorCandidates();
         anchorSid = (cand && cand.el && cand.el.dataset && cand.el.dataset.sid) || lastDynSid || null;
+        if (cand && cand.vr && cand.vr.height > 0) {
+          anchorTopRel = clamp((cand.top - cand.vr.top) / cand.vr.height, 0.02, 0.72);
+        }
       } else if (!preserveAnchor && book.pos && book.pos.v === 3 && book.pos.sid != null) {
         anchorSid = String(book.pos.sid);
+        if (book.pos.sidTopRel != null) anchorTopRel = clamp(book.pos.sidTopRel, 0.02, 0.72);
       }
       dynSig = `${hz ? 'h' : 'v'}|${cols}|${pref}|${Math.round(vw / 4)}|${Math.round(vh / 4)}|${hideFree ? 1 : 0}|${laySig}`;
       pages = [];
@@ -7920,11 +7942,11 @@ const V = (() => {
         if (metaHit && pages[metaHit.pIdx] && !pages[metaHit.pIdx].hidden) targetPage = metaHit.pIdx;
       }
       api.goTo(targetPage, false);
-      if (anchorSid && dynCardMap.has(String(anchorSid)) && !hz && !dynNativePaged) {
+      if (anchorSid && dynCardMap.has(String(anchorSid)) && !hz) {
         const el = dynCardMap.get(String(anchorSid)).el;
-        if (el) {
+        if (el && el.offsetHeight > 0) {
           const er = el.getBoundingClientRect(), vr = vp.getBoundingClientRect();
-          ty += (vr.top + vr.height * 0.25) - er.top;
+          ty += (vr.top + vr.height * anchorTopRel) - er.top;
           clampT(); applyT();
         }
       }
@@ -7970,13 +7992,25 @@ const V = (() => {
     if (!dynData || !dynStageEl || !vp) return;
     const hz = horiz();
     if (hz) {
-      if (relayout && ready) rebuildDynDom(true);
+      if (relayout && ready) {
+        rebuildDynDom(true);
+        api.savePos();
+      }
       return;
     }
     const vw = vp.clientWidth || window.innerWidth || 375;
+    const vh = vp.clientHeight || window.innerHeight || 600;
     const { locked, pref, cols } = dynColsValue(vw);
     const layout = getDynCardLayout(book, dynData);
     const alignCls = cardAlignClass(layout.align);
+    const hideFree = !!book.hideHl && !dynOrderMatters(book, dynData);
+    const wantSig = `v|${cols}|${pref}|${Math.round(vw / 4)}|${Math.round(vh / 4)}|${hideFree ? 1 : 0}|${dynCardLayoutSig(book, dynData, layout)}`;
+    if (relayout && ready && !dynNativePaged && wantSig !== dynSig) {
+      rebuildDynDom(true);
+      api.savePos();
+      return;
+    }
+    const anchor = (relayout && ready) ? findAnchorCandidates() : null;
     const prevCol = dynStageEl.style.getPropertyValue('--dcol');
     dynStageEl.style.setProperty('--dcol', String(cols));
     let anyChanged = prevCol !== String(cols);
@@ -7999,8 +8033,12 @@ const V = (() => {
       if (c.className !== wantChipCls) anyChanged = true;
       c.className = wantChipCls;
     });
-    if (anyChanged || relayout) dynStageEl.querySelectorAll('.dyn-page').forEach(p => { delete p.dataset.fitSig; });
-    if (relayout && ready) requestAnimationFrame(() => doLayout());
+    if (anyChanged) dynStageEl.querySelectorAll('.dyn-page').forEach(p => { delete p.dataset.fitSig; });
+    if (relayout && ready && anyChanged) {
+      doLayout(false, !!anchor);
+      if (anchor) applyAnchor(anchor);
+      api.savePos();
+    }
   };
 
   api.redrawDynAll = (opts = {}) => {
@@ -8241,8 +8279,10 @@ const V = (() => {
   function syncScnav() {
     const sc = $('#scnav'); if (!sc || !vp) return;
     const vw = vp.clientWidth || 0, vh = vp.clientHeight || 0;
-    const canScroll = !!((dynData && (pages.length > 1 || TH * s > vh + 12 || TW * s > vw + 12 || !dynNativePaged)) || pages.length > 1 || TH * s > vh + 12 || TW * s > vw + 12);
-    sc.classList.toggle('hidden', !canScroll);
+    const rEl = $('#reader');
+    const pnavShown = !!(!document.body.classList.contains('h-page') && !(rEl && rEl.classList.contains('is-dyn-1p')));
+    const canScroll = !!((dynData && (!dynNativePaged || TH * s > vh + 12 || TW * s > vw + 12)) || TH * s > vh + 12 || TW * s > vw + 12);
+    sc.classList.toggle('hidden', pnavShown || !canScroll);
     syncBarMerge();
   }
   function clampT() {

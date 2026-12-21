@@ -480,6 +480,7 @@ body #cmain.showimg{max-height:min(55vh,460px)}
 
 #reader.is-dyn [data-k=hl],#reader.is-dyn [data-k=cross],#reader.is-dyn [data-k=brush]{display:none!important}
 #reader.is-dyn-1p #pnav{display:none!important}
+body:not(.h-page) #reader:not(.is-dyn-1p) #scnav{display:none!important}
 #zrst{height:34px;padding:0 10px;border-radius:17px;background:var(--bar2);border:1px solid var(--accent);color:var(--accent);font-size:12px;font-weight:700;flex:none}
 
 #dynstage{display:flex;flex-direction:column;gap:22px;padding:10px 10px 20px;background:var(--dyn-wood-bg,repeating-linear-gradient(180deg,#3b2718 0,#3b2718 76px,#322013 76px,#322013 78px));min-height:100%;box-sizing:border-box}
