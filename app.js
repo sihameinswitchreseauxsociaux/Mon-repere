@@ -30,6 +30,7 @@ const IC = {
   menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
   list: '<path d="M9 6h12M9 12h12M9 18h12M4 6h.01M4 12h.01M4 18h.01"/>',
   up: '<path d="M6 15l6-6 6 6"/>', down: '<path d="M6 9l6 6 6-6"/>',
+  toTop: '<path d="M5 4h14M12 20V8M7 13l5-5 5 5"/>', toBot: '<path d="M5 20h14M12 4v12M7 11l5 5 5-5"/>',
   left: '<path d="M15 6l-6 6 6 6"/>', right: '<path d="M9 6l6 6-6 6"/>',
   hl: '<path d="M14.5 4.5l5 5-8.5 8.5H6v-5z"/><path d="M4 21h16"/>',
   cross: '<path d="M5 5l14 14M19 5L5 19"/>',
@@ -255,7 +256,9 @@ function applyHide() {
   /* si la rangée du bas se vide (page masquée), Menu et Enregistrer montent sur la rangée des outils quand il y a la place */
   const ra = bar.querySelector('.row.a'), rb = bar.querySelector('.row.b'), mb = document.querySelector('#mbtn'), sv = document.querySelector('#sv');
   const nT = ['hl', 'col', 'cross', 'brush', 'erase', 'undo'].filter(k => !hd[k]).length;
-  const merge = !!hd.page && nT > 0 && nT + (hd.save ? 0 : 1) + 1 <= 6;
+  const scEl = document.querySelector('#scnav');
+  const hasSc = !!(scEl && !scEl.classList.contains('hidden'));
+  const merge = !!hd.page && !hasSc && nT > 0 && nT + (hd.save ? 0 : 1) + 1 <= 6;
   if (mb && sv && ra && rb) { if (merge) ra.append(sv, mb); else { rb.prepend(sv); rb.append(mb); } mb.classList.toggle('tb', merge); rb.style.display = merge ? 'none' : ''; }
   if (S.cur) {
     if (S.tool && hd[S.tool]) { S.tool = null; S.optsOpen = false; S.sel = null; V.redrawAll(); updateToolUI(); }
@@ -293,9 +296,14 @@ async function doSave(silent) {
   catch (e) { console.error(e); setSave('error'); return false; }
 }
 async function manualSave() { const ok = await doSave(); toast(ok ? 'Progression enregistrée ✓' : 'Échec de l’enregistrement – réessayez ou exportez une sauvegarde'); }
-function flushNow() { if (S.cur && S.settings && S.settings.autosave && (SV.state === 'saving' || SV.timer)) doSave(true); }
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { V.savePos(); flushNow(); } });
-addEventListener('pagehide', () => { V.savePos(); flushNow(); });
+function flushNow(forcePos = false) {
+  if (!S.cur) return;
+  if (V && V.savePos) V.savePos();
+  if (S.settings && S.settings.autosave && (forcePos || SV.state === 'saving' || SV.timer)) doSave(true);
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushNow(true); });
+addEventListener('pagehide', () => flushNow(true));
+addEventListener('beforeunload', () => flushNow(true));
 
 /* ---------------------------------------------------------------- utilitaires PDF */
 async function hashBuf(buf) {
@@ -3350,6 +3358,30 @@ function longBtn(btn, onTap, onLong) {
   btn.addEventListener('pointerleave', () => { clearTimeout(t); down = false; }); btn.addEventListener('pointercancel', () => { clearTimeout(t); down = false; });
   btn.addEventListener('contextmenu', e => e.preventDefault());
 }
+function longOnlyBtn(btn, onLong, hintMsg = 'Appui long requis') {
+  let t = null, fired = false, down = false;
+  const clearHold = () => { clearTimeout(t); btn.classList.remove('holding'); };
+  btn.addEventListener('pointerdown', e => {
+    if (e.button && e.button !== 0) return;
+    fired = false; down = true;
+    clearTimeout(t);
+    btn.classList.add('holding');
+    t = setTimeout(() => {
+      fired = true; down = false;
+      btn.classList.remove('holding');
+      navigator.vibrate && navigator.vibrate(14);
+      onLong();
+    }, 480);
+  });
+  btn.addEventListener('pointerup', () => {
+    clearHold();
+    if (down && !fired && hintMsg) toast(hintMsg, 1500);
+    down = false;
+  });
+  btn.addEventListener('pointerleave', () => { clearHold(); down = false; });
+  btn.addEventListener('pointercancel', () => { clearHold(); down = false; });
+  btn.addEventListener('contextmenu', e => e.preventDefault());
+}
 function toggleZen(force) {
   S.zen = force !== undefined ? !!force : !S.zen;
   const r = $('#reader'); if (!r) return;
@@ -3417,6 +3449,11 @@ function buildReader() {
       onblur: e => { const n = parseInt(e.target.value); const np = V.pageCount ? V.pageCount() : S.cur.numPages; if (n) V.goTo(clamp(n - 1, 0, np - 1)); V.refreshNum(); } }),
     h('span', { id: 'ptot' }, '/ ' + S.cur.numPages));
   longBtn(pbox, () => { const pin = $('#pin'); if (pin && document.activeElement !== pin) pin.focus(); }, () => { const pin = $('#pin'); pin && pin.blur(); togglePageStrip(); });
+  const scTop = h('button', { class: 'ar has-long scbtn', type: 'button', 'aria-label': 'Aller tout en haut (appui long)' }, ic('toTop'));
+  const scBot = h('button', { class: 'ar has-long scbtn', type: 'button', 'aria-label': 'Aller tout en bas (appui long)' }, ic('toBot'));
+  longOnlyBtn(scTop, () => V.jumpTop && V.jumpTop(), 'Maintenez appuyé pour aller tout en haut');
+  longOnlyBtn(scBot, () => V.jumpBottom && V.jumpBottom(), 'Maintenez appuyé pour aller tout en bas');
+  const scnav = h('div', { id: 'scnav' }, scTop, scBot);
   const txEl = h('div', { id: 'ctext', onscroll: updateClueScrollHint });
   r.append(
     h('div', { id: 'cluebar' },
@@ -3441,6 +3478,7 @@ function buildReader() {
         h('div', { id: 'pnav' }, h('button', { class: 'ar', onclick: () => V.step(-1), 'aria-label': 'Page précédente' }, ic('left')),
           pbox,
           h('button', { class: 'ar', onclick: () => V.step(1), 'aria-label': 'Page suivante' }, ic('right'))),
+        scnav,
         h('button', { id: 'zrst', class: 'zrst hidden', onclick: () => V.resetZoom(), 'aria-label': 'Réinitialiser le zoom' }, '100 %'),
         h('button', { id: 'zenbtn', onclick: () => toggleZen(true), 'aria-label': 'Plein écran' }, ic('expand', 18)),
         h('button', { id: 'mbtn', onclick: openDrawer }, ic('menu'), h('span', {}, 'Menu')))));
@@ -3905,8 +3943,24 @@ function applySnap(raw) {
   const prevDis = S.cur.disabled || [];
   const ann = Array.isArray(st) ? st : (st.ann || []);
   const dis = Array.isArray(st) ? prevDis : (st.dis || []);
+  const prevMap = new Map();
+  for (const a of (S.cur.ann || [])) if (a && a.sid != null) {
+    const k = String(a.sid);
+    prevMap.set(k, (prevMap.get(k) || '') + `${a.t}:${a.clue || ''}:${a.color || ''}|`);
+  }
+  const nextMap = new Map();
+  for (const a of ann) if (a && a.sid != null) {
+    const k = String(a.sid);
+    nextMap.set(k, (nextMap.get(k) || '') + `${a.t}:${a.clue || ''}:${a.color || ''}|`);
+  }
+  const changedSids = [];
+  const seenSids = new Set();
+  for (const k of prevMap.keys()) { seenSids.add(k); if (prevMap.get(k) !== nextMap.get(k)) changedSids.push(k); }
+  for (const k of nextMap.keys()) { if (!seenSids.has(k)) changedSids.push(k); }
+
   const disChanged = JSON.stringify(prevDis) !== JSON.stringify(dis);
   const newlyShown = disChanged ? prevDis.find(p => !dis.includes(p)) : null;
+  if (V && V.cancelMotion) V.cancelMotion();
   S.cur.ann = ann;
   S.cur.disabled = dis;
   if (S.sel && !S.cur.ann.find(a => a.id === S.sel)) S.sel = null;
@@ -3915,7 +3969,7 @@ function applySnap(raw) {
     V.goTo(newlyShown != null ? newlyShown : V.curPage);
     pagesUI();
   }
-  if (S.dyn && V.redrawDynAll) V.redrawDynAll({ isUndo: true });
+  if (S.dyn && V.redrawDynAll) V.redrawDynAll({ isUndo: true, sids: changedSids });
   else V.redrawAll();
   updateToolUI(); updateSuspectBadge(); updatePageStrip(); changed();
 }
@@ -6377,12 +6431,24 @@ const V = (() => {
     }, { passive: false });
     new ResizeObserver(() => api.layout()).observe(vp);
   };
+  api.cancelMotion = () => {
+    if (raf) { cancelAnimationFrame(raf); raf = 0; }
+  };
   api.setScrollMode = () => {
+    let keepSid = null;
+    if (dynData && ready) {
+      const cand = findAnchorCandidates();
+      keepSid = (cand && cand.el && cand.el.dataset && cand.el.dataset.sid) || lastDynSid || null;
+      if (keepSid) lastDynSid = keepSid;
+    }
     const p = api.curPage;
     s = 1; tx = 0; ty = 0;
-    if (dynData && !dynNativePaged) {
-      rebuildDynDom(true);
-      return;
+    if (dynData) {
+      if (keepSid && book) book.pos = { ...(book.pos || { v: 3 }), v: 3, page: p, sid: keepSid, zoom: 1 };
+      if (!dynNativePaged) {
+        rebuildDynDom(true);
+        return;
+      }
     }
     doLayout();
     api.goTo(p, false);
@@ -6410,20 +6476,37 @@ const V = (() => {
 
   function findAnchorCandidates(opts = {}) {
     if (!dynData || !vp || !pages[api.curPage]) return null;
-    const pgEl = pages[api.curPage].el;
+    const curPgObj = pages[api.curPage];
+    const pgEl = curPgObj.el;
     if (!pgEl || pgEl.style.display === 'none') return null;
     const vr = vp.getBoundingClientRect();
-    const elements = [...pgEl.querySelectorAll('[data-sid]')].filter(el => {
-      const cs = getComputedStyle(el);
-      return cs.display !== 'none' && cs.visibility !== 'hidden';
-    });
+    const freeHide = !!(dynStageEl && dynStageEl.classList.contains('dyn-free') && dynStageEl.classList.contains('hide-hl'));
+    const hz = horiz();
+    const viewTop = vr.top - 220, viewBot = vr.bottom + 220;
+    const pool = (curPgObj.sids && curPgObj.sids.length)
+      ? curPgObj.sids.map(sid => { const e = dynCardMap.get(sid); return e ? e.el : null; }).filter(Boolean)
+      : [...pgEl.querySelectorAll('[data-sid]')];
+    const elements = [];
+    for (let i = 0; i < pool.length; i++) {
+      const el = pool[i];
+      if (freeHide && (el.classList.contains('is-h') || el.classList.contains('is-x'))) continue;
+      if (el.offsetWidth <= 0 || el.offsetHeight <= 0) continue;
+      elements.push(el);
+    }
     if (!elements.length) return null;
 
-    // Group visible suspects into visual rows (sorted top -> bottom, left -> right)
+    // Group visible suspects near viewport into visual rows (sorted top -> bottom, left -> right)
     const rows = [];
-    elements.forEach(el => {
+    const nearEls = [];
+    for (let i = 0; i < elements.length; i++) {
+      const el = elements[i];
       const r = el.getBoundingClientRect();
-      if (r.width <= 0 || r.height <= 0) return;
+      if (r.width <= 0 || r.height <= 0) continue;
+      if (!hz && elements.length > 36 && (r.bottom < viewTop || r.top > viewBot)) continue;
+      nearEls.push({ el, r });
+    }
+    const chosenList = nearEls.length ? nearEls : elements.slice(0, 24).map(el => ({ el, r: el.getBoundingClientRect() })).filter(x => x.r.width > 0 && x.r.height > 0);
+    chosenList.forEach(({ el, r }) => {
       const existingRow = rows.find(row => Math.abs(row.top - r.top) < 16);
       if (existingRow) existingRow.items.push({ el, r });
       else rows.push({ top: r.top, items: [{ el, r }] });
@@ -6544,9 +6627,14 @@ const V = (() => {
   function syncDynEmptyPages() {
     if (!dynData || !book) return;
     const hideFree = !!book.hideHl && !dynOrderMatters(book, dynData);
+    let marked = null;
+    if (hideFree && pages.length <= 1) {
+      marked = new Set();
+      for (const a of (book.ann || [])) if (a.sid != null && (a.t === 'x' || a.t === 'h')) marked.add(String(a.sid));
+    }
     for (const p of pages) {
-      const items = [...p.el.querySelectorAll('[data-sid]')];
-      const allHidden = !p.hidden && hideFree && pages.length <= 1 && (items.length === 0 || items.every(el => el.classList.contains('is-h') || el.classList.contains('is-x')));
+      const sids = p.sids || [];
+      const allHidden = !p.hidden && hideFree && pages.length <= 1 && (sids.length === 0 || sids.every(sid => marked.has(sid)));
       let msg = p.el.querySelector('.dyn-empty-msg');
       if (allHidden && !msg) {
         msg = h('div', { class: 'dyn-empty-msg' }, 'Tous les suspects sont marqués. Désactivez « Masquer les surlignés / barrés » dans Menu ≡ pour les revoir.');
@@ -6746,11 +6834,18 @@ const V = (() => {
   function fitFreeCardsInPage(pgEl, onlyCards = null) {
     const cards = onlyCards || pgEl.querySelectorAll('.dcard.is-free');
     if (!cards.length) return;
-    // Pass 1: reset prior runtime auto-fit & apply proportional editor->live aspect-ratio conversion
+    const laySig = dynData && book ? dynCardLayoutSig(book, dynData) : '';
+    // Pass 1: skip cards whose geometry already matches cached afGeom, else reset & re-fit
     const activeCards = [];
     for (let i = 0; i < cards.length; i++) {
       const card = cards[i];
       if (card.style.display === 'none' || card.classList.contains('is-hidden')) continue;
+      const cw0 = card.offsetWidth;
+      const ch0 = card.offsetHeight;
+      if (cw0 < 32 || ch0 < 32) continue;
+      const gSig = `${cw0}|${ch0}|${pgEl.dataset.fitSig || laySig}`;
+      if (!onlyCards && card.dataset.afGeom === gSig) continue;
+      card.dataset.afGeom = gSig;
       if (card.dataset.afApplied) {
         card.style.removeProperty('--af-ar-s');
         const els = card.querySelectorAll('.df-item');
@@ -7311,15 +7406,23 @@ const V = (() => {
   function appendCardChunk(p, addCount, fitNow = true, layoutArg = null, hasImgsArg = null) {
     if (!p || !p.chunked || !p.gridEl || !p.chunkItems) return [];
     const start = p.renderedCount;
-    const end = Math.min(p.chunkItems.length, start + Math.max(0, addCount));
-    if (end <= start) { updateDynMoreBar(p); return []; }
+    const targetVis = Math.max(0, addCount);
+    if (start >= p.chunkItems.length || targetVis <= 0) { updateDynMoreBar(p); return []; }
     const layout = layoutArg || getDynCardLayout(book, dynData);
     const hasImgsMeta = hasImgsArg != null ? hasImgsArg : !!(dynData.meta && dynData.meta.avec_images);
+    const hideFree = !!(book && book.hideHl && !dynOrderMatters(book, dynData));
+    let markedSet = null;
+    if (hideFree) {
+      markedSet = new Set();
+      for (const a of (book.ann || [])) if (a.sid != null && (a.t === 'x' || a.t === 'h')) markedSet.add(String(a.sid));
+    }
     const frag = document.createDocumentFragment();
     const addedCards = [];
     const addedSids = [];
-    for (let i = start; i < end; i++) {
-      const it = p.chunkItems[i];
+    let end = start;
+    while (end < p.chunkItems.length && addedCards.length < targetVis) {
+      const it = p.chunkItems[end++];
+      if (markedSet && markedSet.has(it.sid)) continue;
       const card = buildCardNode(it.s, it.sid, hasImgsMeta, layout);
       frag.append(card);
       addedCards.push(card);
@@ -7328,17 +7431,42 @@ const V = (() => {
     }
     p.gridEl.append(frag);
     p.renderedCount = end;
-    paintDynMarks(addedSids);
+    if (addedSids.length) paintDynMarks(addedSids);
     updateDynMoreBar(p);
-    if (fitNow) {
+    if (fitNow && addedCards.length) {
       fitFreeCardsInPage(p.el, addedCards);
       p.h = p.el.offsetHeight || p.h;
       if (dynStageEl && vp) {
         TH = Math.max(vp.clientHeight || 0, dynStageEl.scrollHeight || 0);
         stage.style.height = TH + 'px';
       }
+    } else if (fitNow) {
+      p.h = p.el.offsetHeight || p.h;
     }
     return addedCards;
+  }
+  function insertSingleChunkCard(p, sid) {
+    if (!p || !p.chunked || !p.gridEl || !p.chunkItems || dynCardMap.has(sid)) return null;
+    const idxInPage = p.chunkItems.findIndex(it => it.sid === sid);
+    if (idxInPage < 0) return null;
+    if (idxInPage >= p.renderedCount) p.renderedCount = idxInPage + 1;
+    const it = p.chunkItems[idxInPage];
+    const hasImgsMeta = !!(dynData && dynData.meta && dynData.meta.avec_images);
+    const layout = (p.mountSpec && p.mountSpec.layout) || getDynCardLayout(book, dynData);
+    const card = buildCardNode(it.s, it.sid, hasImgsMeta, layout);
+    let nextEl = null;
+    for (let j = idxInPage + 1; j < p.renderedCount; j++) {
+      const nextEntry = dynCardMap.get(p.chunkItems[j].sid);
+      if (nextEntry && nextEntry.el && nextEntry.el.parentNode === p.gridEl) { nextEl = nextEntry.el; break; }
+    }
+    if (nextEl) p.gridEl.insertBefore(card, nextEl);
+    else p.gridEl.append(card);
+    dynCardMap.set(it.sid, { el: card, s: it.s, pIdx: p.pIdx, idx: it.idx, isChip: false });
+    paintDynMarks([it.sid]);
+    updateDynMoreBar(p);
+    fitFreeCardsInPage(p.el, [card]);
+    p.h = p.el.offsetHeight || p.h;
+    return card;
   }
   function mountDynPage(pIdx, opts = {}) {
     const p = pages[pIdx];
@@ -7402,22 +7530,26 @@ const V = (() => {
       if (hz && hzCfg) applyHzFixedGridStyle(gridEl, hzCfg);
       p.gridEl = gridEl;
       p.el.append(gridEl);
-      const canChunk = !hz && pages.length <= 3 && spec.enriched.length > 44;
+      const canChunk = !hz && spec.enriched.length > 44;
       if (canChunk) {
-        const hideFree = !!book.hideHl && !dynOrderMatters(book, dynData);
-        const markedSet = new Set();
-        if (hideFree) {
-          for (const a of (book.ann || [])) {
-            if (a.sid != null && (a.t === 'x' || a.t === 'h')) markedSet.add(String(a.sid));
-          }
-        }
         p.chunked = true;
-        p.chunkItems = hideFree ? spec.enriched.filter(it => !markedSet.has(it.sid)) : spec.enriched;
+        p.chunkItems = spec.enriched;
         p.renderedCount = 0;
         let initCount = CARD_BATCH;
         if (opts.targetSid) {
           const idxHit = p.chunkItems.findIndex(it => it.sid === String(opts.targetSid));
-          if (idxHit >= 0) initCount = Math.max(initCount, idxHit + 18);
+          if (idxHit >= 0) {
+            const hideFree = !!(book && book.hideHl && !dynOrderMatters(book, dynData));
+            if (hideFree) {
+              const markedSet = new Set();
+              for (const a of (book.ann || [])) if (a.sid != null && (a.t === 'x' || a.t === 'h')) markedSet.add(String(a.sid));
+              let visBefore = 0;
+              for (let i = 0; i <= idxHit; i++) if (!markedSet.has(p.chunkItems[i].sid)) visBefore++;
+              initCount = Math.max(initCount, visBefore + 18);
+            } else {
+              initCount = Math.max(initCount, idxHit + 18);
+            }
+          }
         } else if (opts.posFrac > 0) {
           initCount = Math.max(initCount, Math.ceil(p.chunkItems.length * opts.posFrac) + 18);
         }
@@ -7445,7 +7577,7 @@ const V = (() => {
   }
   function unmountDynPage(pIdx) {
     const p = pages[pIdx];
-    if (!p || !p.mounted || !p.mountSpec || p.chunked) return false;
+    if (!p || !p.mounted || !p.mountSpec || (p.chunked && pages.length <= 5)) return false;
     const prevH = p.el.offsetHeight || p.h || p.estH || 0;
     if (!horiz() && prevH > 20) p.el.style.minHeight = prevH + 'px';
     for (const sid of (p.sids || [])) dynCardMap.delete(sid);
@@ -7453,6 +7585,8 @@ const V = (() => {
     p.el.dataset.unmounted = '1';
     delete p.el.dataset.fitSig;
     p.mounted = false;
+    p.chunked = false;
+    p.chunkItems = null;
     p.gridEl = null;
     p.moreBar = null;
     p.renderedCount = 0;
@@ -7511,7 +7645,9 @@ const V = (() => {
       let anchorSid = null;
       if (preserveAnchor && laid) {
         const cand = findAnchorCandidates();
-        anchorSid = (cand && cand.list && cand.list[0] && cand.list[0].sid) || lastDynSid || null;
+        anchorSid = (cand && cand.el && cand.el.dataset && cand.el.dataset.sid) || lastDynSid || null;
+      } else if (!preserveAnchor && book.pos && book.pos.v === 3 && book.pos.sid != null) {
+        anchorSid = String(book.pos.sid);
       }
       dynSig = `${hz ? 'h' : 'v'}|${cols}|${pref}|${Math.round(vw / 4)}|${Math.round(vh / 4)}|${hideFree ? 1 : 0}|${laySig}`;
       pages = [];
@@ -7834,9 +7970,12 @@ const V = (() => {
     const { locked, pref, cols } = dynColsValue(vw);
     const layout = getDynCardLayout(book, dynData);
     const alignCls = cardAlignClass(layout.align);
+    const prevCol = dynStageEl.style.getPropertyValue('--dcol');
     dynStageEl.style.setProperty('--dcol', String(cols));
-    dynStageEl.querySelectorAll('.dyn-page').forEach(p => { delete p.dataset.fitSig; });
+    let anyChanged = prevCol !== String(cols);
+    const wantGridCls = 'dgrid cols-' + cols + alignCls;
     dynStageEl.querySelectorAll('.dgrid').forEach(g => {
+      if (g.classList.contains('hz-fixed') || g.className !== wantGridCls) anyChanged = true;
       g.classList.remove('hz-fixed');
       g.style.removeProperty('--dcol');
       g.style.removeProperty('--drow');
@@ -7845,12 +7984,15 @@ const V = (() => {
       g.style.removeProperty('zoom');
       g.style.removeProperty('width');
       g.style.removeProperty('height');
-      g.className = 'dgrid cols-' + cols + alignCls;
+      g.className = wantGridCls;
     });
     dynStageEl.querySelectorAll('.dchips').forEach(c => {
       const useFlow = !locked && pref === 0 && !c.querySelector('.dline');
-      c.className = 'dchips' + (locked ? ' fit-lines' : (pref > 0 ? ' forced cols-' + cols : (useFlow ? ' flow' : '')));
+      const wantChipCls = 'dchips' + (locked ? ' fit-lines' : (pref > 0 ? ' forced cols-' + cols : (useFlow ? ' flow' : '')));
+      if (c.className !== wantChipCls) anyChanged = true;
+      c.className = wantChipCls;
     });
+    if (anyChanged || relayout) dynStageEl.querySelectorAll('.dyn-page').forEach(p => { delete p.dataset.fitSig; });
     if (relayout && ready) requestAnimationFrame(() => doLayout());
   };
 
@@ -7859,15 +8001,19 @@ const V = (() => {
     const prevCurHidden = !!(pages[api.curPage] && pages[api.curPage].hidden);
     const prevHiddenArr = pages.map(p => p.hidden);
     const freeHidden = ready && !!book.hideHl && !dynOrderMatters(book, dynData);
-    if (opts && opts.isUndo && freeHidden && pages.some(pg => pg.chunked && pg.chunkItems && pg.chunkItems.length < pg.sids.length)) {
+    if (freeHidden && opts && opts.isUndo && Array.isArray(opts.sids) && opts.sids.length) {
       const markedNow = new Set();
       for (const a of (book.ann || [])) if (a.sid != null && (a.t === 'x' || a.t === 'h')) markedNow.add(String(a.sid));
-      const needRebuild = pages.some(pg => pg.chunked && pg.sids.some(sid => !markedNow.has(sid) && !dynCardMap.has(sid)));
-      if (needRebuild) { rebuildDynDom(true); return; }
+      for (const sid of opts.sids) {
+        if (markedNow.has(sid) || dynCardMap.has(sid)) continue;
+        const hitMeta = dynAllMeta.find(m => m.sid === sid);
+        const pg = hitMeta ? pages[hitMeta.pIdx] : null;
+        if (pg && pg.mounted && pg.chunked) insertSingleChunkCard(pg, sid);
+      }
     }
     const fastSids = (opts && Array.isArray(opts.sids) && opts.sids.length && !freeHidden) ? opts.sids : null;
     const anchor = freeHidden ? findAnchorCandidates(opts) : null;
-    paintDynMarks(fastSids);
+    paintDynMarks(fastSids || (opts && Array.isArray(opts.sids) && opts.sids.length ? opts.sids : null));
     syncDynStageMode();
     api.refreshHidden(false);
     const curJustHidden = ready && !prevCurHidden && !!(pages[api.curPage] && pages[api.curPage].hidden);
@@ -7923,12 +8069,50 @@ const V = (() => {
 
     rebuildDynDom(false);
     const p0 = b.pos;
-    if (p0 && p0.v === 3 && pages[p0.page]) {
-      s = clamp(p0.zoom || 1, 1, MAXZ); const pg = pages[p0.page];
-      if (horiz() || pg.hidden || s <= 1.02) api.goTo(p0.page);
-      else { const ref = pg.top + (p0.frac || 0) * pg.h; ty = -(ref - vp.clientHeight * 0.3 / s) * s; tx = (p0.txn || 0) * vp.clientWidth; api.curPage = p0.page; }
-    } else api.goTo(visIdx(0));
-    clampT(); ready = true; applyT(); api.redrawAll(); api.refreshNum(); pagesUI(); updatePageStrip(); vp.scrollTop = 0; vp.scrollLeft = 0;
+    if (p0 && p0.v === 3) {
+      let targetIdx = (p0.page != null && pages[p0.page]) ? p0.page : 0;
+      const sidStr = p0.sid != null ? String(p0.sid) : null;
+      const sidMeta = sidStr ? dynAllMeta.find(m => m.sid === sidStr) : null;
+      if (sidMeta && pages[sidMeta.pIdx] && !pages[sidMeta.pIdx].hidden) targetIdx = sidMeta.pIdx;
+      targetIdx = visIdx(clamp(targetIdx, 0, Math.max(0, pages.length - 1)));
+      s = clamp(p0.zoom || 1, 1, MAXZ);
+      const pg = pages[targetIdx];
+      syncDynPageWindow(targetIdx);
+      if (!pg || pg.hidden || p0.atTop) {
+        api.goTo(targetIdx);
+      } else if (horiz() && s <= 1.02) {
+        api.goTo(targetIdx);
+      } else if (horiz()) {
+        const ref = pg.left + (p0.frac || 0) * pg.w;
+        tx = vp.clientWidth * 0.5 - ref * s;
+        const cardEntry = sidStr ? dynCardMap.get(sidStr) : null;
+        if (cardEntry && cardEntry.el && cardEntry.el.offsetHeight > 0 && vp) {
+          const er = cardEntry.el.getBoundingClientRect(), vr = vp.getBoundingClientRect();
+          tx += (vr.left + vr.width * (p0.sidLeftRel != null ? clamp(p0.sidLeftRel, 0.05, 0.8) : 0.45)) - er.left;
+          ty += (vr.top + vr.height * (p0.sidTopRel != null ? clamp(p0.sidTopRel, 0.05, 0.8) : 0.45)) - er.top;
+        } else if (p0.tyn != null) {
+          ty = p0.tyn * vp.clientHeight;
+        }
+        api.curPage = targetIdx;
+      } else {
+        api.goTo(targetIdx);
+        const cardEntry = sidStr ? dynCardMap.get(sidStr) : null;
+        if (cardEntry && cardEntry.el && cardEntry.el.offsetHeight > 0 && vp) {
+          const er = cardEntry.el.getBoundingClientRect(), vr = vp.getBoundingClientRect();
+          const wantRel = p0.sidTopRel != null ? clamp(p0.sidTopRel, 0.03, 0.72) : 0.25;
+          ty += (vr.top + vr.height * wantRel) - er.top;
+          if (s > 1.02 && p0.txn != null) tx = p0.txn * vp.clientWidth;
+        } else if (p0.frac > 0) {
+          const ref = pg.top + p0.frac * pg.h;
+          ty = -(ref - (vp.clientHeight * 0.3) / s) * s;
+          if (s > 1.02 && p0.txn != null) tx = p0.txn * vp.clientWidth;
+        }
+        api.curPage = targetIdx;
+      }
+    } else {
+      api.goTo(visIdx(0));
+    }
+    clampT(); ready = true; applyT(); api.redrawAll(); api.refreshNum(); pagesUI(); updatePageStrip(); syncScnav(); vp.scrollTop = 0; vp.scrollLeft = 0;
   };
 
   api.load = async (d, b) => {
@@ -7944,10 +8128,20 @@ const V = (() => {
     const p0 = b.pos;
     if (p0 && p0.v === 2 && pages[p0.page]) {
       s = clamp(p0.zoom || 1, 1, MAXZ); const pg = pages[p0.page];
-      if (horiz() || pg.hidden || s <= 1.02) api.goTo(p0.page);
-      else { const ref = pg.top + p0.frac * pg.h; ty = -(ref - vp.clientHeight * 0.3 / s) * s; tx = (p0.txn || 0) * vp.clientWidth; }
+      if (pg.hidden || p0.atTop || (horiz() && s <= 1.02)) api.goTo(p0.page);
+      else if (horiz()) {
+        const ref = pg.left + (p0.frac || 0) * pg.w;
+        tx = vp.clientWidth * 0.5 - ref * s;
+        if (p0.tyn != null) ty = p0.tyn * vp.clientHeight;
+        api.curPage = p0.page;
+      } else {
+        const ref = pg.top + (p0.frac || 0) * pg.h;
+        ty = -(ref - (vp.clientHeight * 0.3) / s) * s;
+        if (s > 1.02 && p0.txn != null) tx = p0.txn * vp.clientWidth;
+        api.curPage = p0.page;
+      }
     } else api.goTo(0);
-    clampT(); ready = true; applyT(); api.redrawAll(); vp.scrollTop = 0; vp.scrollLeft = 0;
+    clampT(); ready = true; applyT(); api.redrawAll(); api.refreshNum(); syncScnav(); vp.scrollTop = 0; vp.scrollLeft = 0;
     if (!(p0 && p0.v === 2)) { setTimeout(() => { if (ready && !userMoved) api.goTo(0); }, 400); }
   };
 
@@ -8011,7 +8205,7 @@ const V = (() => {
       api.curPage = visIdx(clamp(api.curPage, 0, pages.length - 1));
       if (!skipAnchor && anchor) { const pp = pages[anchor.i]; if (pp && !pp.hidden) { if (hz) tx = vp.clientWidth * 0.5 - (pp.left + anchor.f * pp.w) * s; else if (s > 1.02) ty = vp.clientHeight * 0.3 - (pp.top + anchor.f * pp.h) * s; else if (dynNativePaged) ty = -Math.max(0, pp.top - 8); } }
       if (hz && s <= 1.02) ty = 0;
-      laid = true; clampT(); applyT(); return;
+      laid = true; clampT(); applyT(); syncScnav(); return;
     }
     const visPages = pages.filter(p => !p.hidden);
     let pos = M;
@@ -8035,7 +8229,14 @@ const V = (() => {
     stage.style.width = TW + 'px'; stage.style.height = TH + 'px';
     if (anchor) { const pp = pages[anchor.i]; if (hz) tx = vp.clientWidth * 0.5 - (pp.left + anchor.f * pp.w) * s; else ty = vp.clientHeight * 0.3 - (pp.top + anchor.f * pp.h) * s; }
     if (hz && s <= 1.02) ty = 0;
-    laid = true; clampT(); applyT();
+    laid = true; clampT(); applyT(); syncScnav();
+  }
+  function syncScnav() {
+    const sc = $('#scnav'); if (!sc || !vp) return;
+    const vw = vp.clientWidth || 0, vh = vp.clientHeight || 0;
+    const canScroll = !!((dynData && (pages.length > 1 || TH * s > vh + 12 || TW * s > vw + 12 || !dynNativePaged)) || pages.length > 1 || TH * s > vh + 12 || TW * s > vw + 12);
+    sc.classList.toggle('hidden', !canScroll);
+    if (S.settings) applyHide();
   }
   function clampT() {
     const vw = vp.clientWidth, vh = vp.clientHeight, cw = TW * s, ch = TH * s;
@@ -8154,13 +8355,96 @@ const V = (() => {
     api.curPage = i;
     clampT(); applyT(); updateVisible(true);
   };
+  api.jumpTop = () => {
+    if (!pages.length || !vp) return;
+    api.cancelMotion();
+    const firstIdx = visIdx(0);
+    const p = pages[firstIdx];
+    if (!p) return;
+    exitCrisp();
+    stage.classList.add('snapping');
+    clearTimeout(snapT);
+    snapT = setTimeout(() => stage.classList.remove('snapping'), 240);
+    if (dynData) syncDynPageWindow(firstIdx);
+    const tp = pages[firstIdx] || p;
+    if (horiz()) {
+      tx = s <= 1.02 ? (vp.clientWidth - tp.w * s) / 2 - tp.left * s : 0;
+      ty = 0;
+    } else {
+      tx = s <= 1.02 ? 0 : tx;
+      ty = 0;
+    }
+    api.curPage = firstIdx;
+    clampT(); applyT(); api.refreshNum(); updatePageStrip(); updateVisible(true);
+  };
+  api.jumpBottom = () => {
+    if (!pages.length || !vp) return;
+    api.cancelMotion();
+    let lastIdx = pages.length - 1;
+    while (lastIdx > 0 && pages[lastIdx].hidden) lastIdx--;
+    if (pages[lastIdx] && pages[lastIdx].hidden) return;
+    exitCrisp();
+    stage.classList.add('snapping');
+    clearTimeout(snapT);
+    snapT = setTimeout(() => stage.classList.remove('snapping'), 240);
+    if (dynData) {
+      syncDynPageWindow(lastIdx);
+      const lp = pages[lastIdx];
+      if (lp && lp.chunked && lp.renderedCount < lp.chunkItems.length) {
+        appendCardChunk(lp, lp.chunkItems.length - lp.renderedCount, true);
+      }
+    }
+    const tp = pages[lastIdx];
+    if (horiz()) {
+      tx = (tp && s <= 1.02) ? (vp.clientWidth - tp.w * s) / 2 - tp.left * s : (vp.clientWidth - TW * s);
+      ty = s > 1.02 ? Math.min(0, vp.clientHeight - TH * s) : 0;
+    } else {
+      ty = Math.min(0, vp.clientHeight - TH * s);
+    }
+    api.curPage = lastIdx;
+    clampT(); applyT(); api.refreshNum(); updatePageStrip(); updateVisible(true);
+  };
   api.step = d => { let i = api.curPage + d; while (i >= 0 && i < pages.length && pages[i].hidden) i += d; if (i < 0 || i >= pages.length) return; api.goTo(i, true); };
   api.savePos = () => {
     if (!book || !pages.length || (!doc && !dynData) || !vp || !ready) return;
     const ref = refLine(), i = pageAt(ref), p = pages[i], hz = horiz();
     const denom = (hz ? (p && p.w) : (p && p.h)) || 1;
     const base = (hz ? (p && p.left) : (p && p.top)) || 0;
-    book.pos = { v: dynData ? 3 : 2, page: i, frac: clamp((ref - base) / denom, 0, 1), zoom: s, txn: tx / (vp.clientWidth || 1) };
+    const atTop = hz ? (Math.abs(tx) <= 10 && (!p || p.pIdx === 0 || Math.abs(tx - ((vp.clientWidth - p.w * s) / 2 - p.left * s)) <= 10) && Math.abs(ty) <= 10) : (Math.abs(ty) <= 10);
+    const posObj = {
+      v: dynData ? 3 : 2,
+      page: i,
+      frac: clamp((ref - base) / denom, 0, 1),
+      zoom: s,
+      txn: tx / (vp.clientWidth || 1),
+      tyn: ty / (vp.clientHeight || 1),
+      atTop
+    };
+    if (dynData && p && p.sids && p.sids.length) {
+      const vr = vp.getBoundingClientRect();
+      const targetX = vr.left + vr.width * 0.5;
+      const targetY = hz ? (vr.top + vr.height * 0.5) : (vr.top + vr.height * 0.25);
+      const freeHide = !!(dynStageEl && dynStageEl.classList.contains('dyn-free') && dynStageEl.classList.contains('hide-hl'));
+      let bestSid = null, bestRect = null, bestDist = 1e12;
+      for (const sid of p.sids) {
+        const entry = dynCardMap.get(sid);
+        const el = entry && entry.el;
+        if (!el || !el.isConnected) continue;
+        if (freeHide && (el.classList.contains('is-h') || el.classList.contains('is-x'))) continue;
+        if (el.offsetWidth <= 0 || el.offsetHeight <= 0) continue;
+        const r = el.getBoundingClientRect();
+        if (r.right < vr.left - 80 || r.left > vr.right + 80 || r.bottom < vr.top - 80 || r.top > vr.bottom + 80) continue;
+        const cx = (r.left + r.right) * 0.5, cy = (r.top + r.bottom) * 0.5;
+        const dist = Math.hypot(cx - targetX, cy - targetY);
+        if (dist < bestDist) { bestDist = dist; bestSid = sid; bestRect = r; }
+      }
+      if (bestSid && bestRect) {
+        posObj.sid = bestSid;
+        posObj.sidTopRel = (bestRect.top - vr.top) / Math.max(1, vr.height);
+        posObj.sidLeftRel = (bestRect.left - vr.left) / Math.max(1, vr.width);
+      }
+    }
+    book.pos = posObj;
   };
 
   /* --- dessin des annotations --- */
