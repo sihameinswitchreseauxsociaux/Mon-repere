@@ -255,7 +255,8 @@ function syncBarMerge() {
   const scEl = document.querySelector('#scnav');
   const hasSc = !!(scEl && !scEl.classList.contains('hidden'));
   const merge = !!hd.page && !hasSc && nT > 0 && nT + (hd.save ? 0 : 1) + 1 <= 6;
-  if (mb && sv && ra && rb) { if (merge) ra.append(sv, mb); else { rb.prepend(sv); rb.append(mb); } mb.classList.toggle('tb', merge); rb.style.display = merge ? 'none' : ''; }
+  const navl = rb ? rb.querySelector('#navl') : null, navr = rb ? rb.querySelector('#navr') : null;
+  if (mb && sv && ra && rb) { if (merge) ra.append(sv, mb); else { (navl || rb).prepend(sv); (navr || rb).append(mb); } mb.classList.toggle('tb', merge); rb.style.display = merge ? 'none' : ''; }
 }
 function applyHide() {
   applyUI();
@@ -3478,14 +3479,16 @@ function buildReader() {
         tool('cross', 'cross', 'Barrer'), tool('brush', 'brush', 'Pinceau'), tool('erase', 'erase', 'Gomme'),
         undoBtn),
       h('div', { class: 'row b' },
-        h('button', { id: 'sv', onclick: manualSave }),
-        h('div', { id: 'pnav' }, h('button', { class: 'ar', onclick: () => V.step(-1), 'aria-label': 'Page précédente' }, ic('left')),
-          pbox,
-          h('button', { class: 'ar', onclick: () => V.step(1), 'aria-label': 'Page suivante' }, ic('right'))),
-        scnav,
-        h('button', { id: 'zrst', class: 'zrst hidden', onclick: () => V.resetZoom(), 'aria-label': 'Réinitialiser le zoom' }, '100 %'),
-        h('button', { id: 'zenbtn', onclick: () => toggleZen(true), 'aria-label': 'Plein écran' }, ic('expand', 18)),
-        h('button', { id: 'mbtn', onclick: openDrawer }, ic('menu'), h('span', {}, 'Menu')))));
+        h('div', { id: 'navl' }, h('button', { id: 'sv', onclick: manualSave })),
+        h('div', { id: 'navmid' },
+          h('div', { id: 'pnav' }, h('button', { class: 'ar', onclick: () => V.step(-1), 'aria-label': 'Page précédente' }, ic('left')),
+            pbox,
+            h('button', { class: 'ar', onclick: () => V.step(1), 'aria-label': 'Page suivante' }, ic('right'))),
+          scnav),
+        h('div', { id: 'navr' },
+          h('button', { id: 'zrst', class: 'zrst hidden', onclick: () => V.resetZoom(), 'aria-label': 'Réinitialiser le zoom' }, '100 %'),
+          h('button', { id: 'zenbtn', onclick: () => toggleZen(true), 'aria-label': 'Plein écran' }, ic('expand', 18)),
+          h('button', { id: 'mbtn', onclick: openDrawer }, ic('menu'), h('span', {}, 'Menu'))))));
   setSave(SV.state); updateToolUI(); V.init(); pagesUI(); applyHide();
 }
 function longTool(k) {

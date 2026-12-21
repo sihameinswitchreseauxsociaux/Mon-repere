@@ -1,4 +1,4 @@
-const V='mon-repere-v98';
+const V='mon-repere-v99';
 const LIB_V='mon-repere-libs-v1';
 const APP_FILES=['./','index.html','privacy.html','style.css','app.js','fb-sync.js','manifest.json'];
 const LIB_FILES=['pdf.min.js','pdf.worker.min.js','jsQR.js','jspdf.umd.min.js','ico192.png','ico512.png','ico180.png','icomask.png'];
