@@ -2798,8 +2798,8 @@ async function verifyUserGuessAgainstClues(b, dyn, sol, vals, sc) {
     };
     const normVerdictWord = w => {
       const s = String(w || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
-      if (/^(?:valid|valide|ok|pass|compatible|non[\s_-]?elimine|retenu)$/.test(s)) return 'valid';
-      if (/^(?:eliminated|elimine|elimin|ecarte|fail|rejete|invalid|invalide|faux|non)$/.test(s)) return 'eliminated';
+      if (/^(?:valid|valide|ok|pass|compatible|non[\s_-]?elimine|retenu|conforme|oui)$/.test(s)) return 'valid';
+      if (/^(?:eliminated|elimine|elimin|ecarte|fail|rejete|invalid|invalide|faux|non[\s_-]?conforme|non)$/.test(s)) return 'eliminated';
       if (/^(?:uncertain|incertain|indetermine|inconclusive|unknown)$/.test(s)) return 'uncertain';
       return '';
     };
@@ -2818,7 +2818,48 @@ async function verifyUserGuessAgainstClues(b, dyn, sol, vals, sc) {
     const txt = String(rawStr || '');
     if (!txt.trim()) return null;
 
-    // Récupération robuste si JSON tronqué (ex. tableau "checks" trop long) ou texte libre
+    // 1. Format structuré en lignes : VERDICT / RAISON / INDICE N: PASS|FAIL | ...
+    const lineChecks = [];
+    const lines = txt.replace(/\r\n?/g, '\n').split('\n');
+    let lineVerdict = '';
+    let lineReason = '';
+    for (const rawLine of lines) {
+      const ln = cleanAiPlainText(rawLine).trim();
+      if (!ln) continue;
+      const vm = ln.match(/^(?:[-•*]\s*)?(?:verdict|r[eé]sultat|conclusion)\s*[:=\-]\s*(.+)$/i);
+      if (vm && !lineVerdict) {
+        const tok = vm[1].trim().split(/[,\s.;|—\-]+/)[0];
+        const nv = normVerdictWord(tok);
+        if (nv) lineVerdict = nv;
+      }
+      const rm = ln.match(/^(?:[-•*]\s*)?(?:raison|motif|explication|reason)\s*[:=\-]\s*(.+)$/i);
+      if (rm && !lineReason) {
+        lineReason = rm[1].trim();
+      }
+      const im = ln.match(/^(?:[-•*]\s*)?(?:indice\s*n?°?\s*)?(\d{1,2})\s*[.):\-–]\s*(PASS|FAIL|OK|NON|KO|CONFORME|NON[\s_-]?CONFORME|VALID[EÉ]|ÉLIMIN[EÉ]|ELIMINE|ÉCART[EÉ]|ECARTE|✓|✕|✗|❌|✅)\s*(?:[:|\-–]\s*(.*))?$/i);
+      if (im) {
+        const stRaw = String(im[2] || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        const isFail = /^(?:fail|non|ko|non[\s_-]?conforme|elimine|ecarte|✕|✗|❌)/.test(stRaw);
+        lineChecks.push({
+          clue: Number(im[1]) || (lineChecks.length + 1),
+          status: isFail ? 'fail' : 'pass',
+          detail: cleanAiPlainText((im[3] || '').trim())
+        });
+      }
+    }
+    if (lineVerdict || lineChecks.length) {
+      if (!lineVerdict) {
+        const hasFail = lineChecks.some(c => c.status === 'fail');
+        const allPass = lineChecks.length >= clueItems.length && lineChecks.every(c => c.status === 'pass');
+        if (hasFail) lineVerdict = 'eliminated';
+        else if (allPass) lineVerdict = 'valid';
+      }
+      if (lineVerdict || lineChecks.length) {
+        return { verdict: lineVerdict, reason: lineReason, checks: lineChecks };
+      }
+    }
+
+    // 2. Récupération robuste si JSON tronqué (ex. tableau "checks" trop long)
     const partialChecks = [];
     const chkRe = /\{\s*"clue"\s*:\s*(\d+)\s*,\s*"status"\s*:\s*"([^"]+)"(?:\s*,\s*"detail"\s*:\s*"((?:\\.|[^"\\])*)")?/gi;
     let cm;
@@ -2854,12 +2895,16 @@ async function verifyUserGuessAgainstClues(b, dyn, sol, vals, sc) {
 
     if (!extractedVerdict) {
       const plain = cleanAiPlainText(txt);
-      if (/\b(?:est\s+bien\s+le\s+coupable|respecte\s+(?:tous\s+les|l[’']ensemble\s+des)\s+indices|n[’']est\s+pas\s+[eé]limin[eé]|passe\s+tous\s+les\s+indices)\b/i.test(plain)) {
-        extractedVerdict = 'valid';
-        if (!extractedReason) extractedReason = plain.slice(0, 260);
-      } else if (/\b(?:ce\s+n[’']est\s+pas\s+[^\n.]{1,40}\s+car|est\s+[eé]limin[eé]|ne\s+respecte\s+pas\s+l[’']indice|contredit\s+l[’']indice|[eé]cart[eé]\s+par\s+l[’']indice)\b/i.test(plain)) {
+      const validRe = /\b(?:est\s+bien\s+le\s+coupable|est\s+le\s+bon\s+suspect|respecte\s+(?:tous\s+les|l[’']ensemble\s+des)\s+indices|satisfait\s+(?:tous\s+les|l[’']ensemble\s+des)\s+indices|valide\s+(?:tous\s+les|l[’']ensemble\s+des)\s+indices|n[’']est\s+pas\s+[eé]limin[eé]|passe\s+tous\s+les\s+indices|reste\s+(?:valide|en\s+lice|compatible)|aucun\s+indice\s+ne\s+l[’'][eé]limine|verdict\s*[:\-]\s*valide)\b/i;
+      const elimRe = /\b(?:ce\s+n[’']est\s+pas\s+[^\n.]{1,40}\s+car|est\s+[eé]limin[eé]|est\s+[eé]cart[eé]|est\s+innocent[eé]|ne\s+respecte\s+pas\s+l[’']indice|ne\s+correspond\s+pas\s+[àa]\s+l[’']indice|contredit\s+l[’']indice|[eé]cart[eé]\s+par\s+l[’']indice|ne\s+peut\s+pas\s+[eê]tre\s+le\s+coupable|verdict\s*[:\-]\s*[eé]limin[eé])\b/i;
+      if (elimRe.test(plain)) {
         extractedVerdict = 'eliminated';
-        if (!extractedReason) extractedReason = plain.slice(0, 260);
+        const mLine = plain.match(new RegExp('[^\\n]*' + elimRe.source + '[^\\n]*', 'i'));
+        if (!extractedReason) extractedReason = (mLine ? mLine[0] : plain).trim().slice(0, 320);
+      } else if (validRe.test(plain)) {
+        extractedVerdict = 'valid';
+        const mLine = plain.match(new RegExp('[^\\n]*' + validRe.source + '[^\\n]*', 'i'));
+        if (!extractedReason) extractedReason = (mLine ? mLine[0] : plain).trim().slice(0, 320);
       }
     }
 
@@ -2880,22 +2925,20 @@ async function verifyUserGuessAgainstClues(b, dyn, sol, vals, sc) {
     const sys =
       `Tu es un détective logicien impartial. Le joueur te soumet un suspect précis : CONFRONTE SA RÉPONSE À TOUS LES INDICES.\n` +
       `MÉTHODE OBLIGATOIRE :\n` +
-      `1) Ne présuppose NI que le joueur a tort NI qu’il a raison. Ignore toute autre hypothèse.\n` +
+      `1) Ne présuppose NI que le joueur a tort NI qu’il a raison.\n` +
       `2) Évalue CHAQUE indice n°1 à n°${clueItems.length} dans l’ordre (texte, notes, coup de pouce, visuels joints).\n` +
       `3) Pour un indice textuel/statistique/positionnel : utilise EXCLUSIVEMENT les faits pré-calculés (ep, lettres_uniques, code_lettres, code_dans_prenom, len, V, C, rep, consec, desc_min, prec, suivant, champs, badges, statistiques de page/homonymes) sans jamais recalculer de tête.\n` +
       (pl.portraitNum
         ? `4) Pour un indice visuel (couleur de tenue/vêtements, chapeau, objet tenu, coiffure, accessoire, symbole) : examine DIRECTEMENT l’Image jointe n°${pl.portraitNum} (portrait du suspect)${pl.badgeImgNums.length ? ' et les images de ses badges' : ''}, indique la couleur/détail exact vu et compare avec le visuel de l’indice.\n`
         : `4) Aucun portrait photo sur ce suspect : appuie-toi uniquement sur ses données, badges et texte.\n`) +
-      `5) TRANCHE SYSTÉMATIQUEMENT : déclare "eliminated" dès qu’un indice contredit factuellement ce suspect, sinon "valid" si tous les indices passent.\n` +
-      `6) INTERDICTION de répondre "uncertain" lorsque les données et images nécessaires sont fournies : tu dois conclure "valid" ou "eliminated".\n` +
-      `7) SOIS TRÈS CONCIS (1 phrase courte par indice, pas de blabla hors JSON, pas de guillemets doubles non échappés dans les chaînes).\n\n` +
-      `Réponds STRICTEMENT avec ce JSON unique :\n` +
-      `{\n` +
-      `  "verdict": "valid" | "eliminated",\n` +
-      `  "failedClueIndex": null,\n` +
-      `  "reason": "Phrase claire en français résumant la conclusion (commençant par « Ce n’est pas ${recTag} car ... » si eliminated).",\n` +
-      `  "checks": [{ "clue": 1, "status": "pass|fail", "detail": "Fait bref observé (max 15 mots)" }]\n` +
-      `}`;
+      `5) TRANCHE SYSTÉMATIQUEMENT : déclare ELIMINATED dès qu’un indice contredit factuellement ce suspect, sinon VALID si tous les indices passent.\n` +
+      `6) INTERDICTION de répondre "incertain" lorsque les données et images sont fournies.\n\n` +
+      `FORMAT DE RÉPONSE STRICT (AUCUNE phrase d’introduction, COMMENCE DIRECTEMENT par « VERDICT: ») :\n` +
+      `VERDICT: VALID  (ou ELIMINATED)\n` +
+      `RAISON: Une phrase claire en français résumant la conclusion (commençant par « Ce n’est pas ${recTag} car ... » si ELIMINATED).\n` +
+      `INDICE 1: PASS | Fait très bref (max 15 mots)\n` +
+      `INDICE 2: FAIL | Fait très bref (max 15 mots)\n` +
+      `... (une ligne par indice de 1 à ${clueItems.length}, sans astérisques ** ni markdown).`;
 
     const prmLines = [
       `SUSPECT PROPOSÉ : [${rec.sid}] ${recTag} | saisie : ${vals.filter(Boolean).join(' · ')}`,
@@ -2920,7 +2963,7 @@ async function verifyUserGuessAgainstClues(b, dyn, sol, vals, sc) {
 
   let bestUncertain = null;
   let lastWorkerErr = '';
-  let lastRawPreview = '';
+  let lastRawText = '';
   let sawRateLimit = false;
   let sawAuthErr = false;
   let triedCompact = false;
@@ -2929,7 +2972,7 @@ async function verifyUserGuessAgainstClues(b, dyn, sol, vals, sc) {
     const modelId = modelsToTry[mi];
     try {
       const { sys, prompt } = buildPromptAndSys(payload);
-      let res = await window.FB_SYNC.callAi({ model: modelId, system: sys, prompt, images: payload.images, jsonMode: true });
+      let res = await window.FB_SYNC.callAi({ model: modelId, system: sys, prompt, images: payload.images, jsonMode: false });
       if (res && res.ok === false) {
         const resCode = String(res.code || '').toLowerCase();
         const resStatus = Number(res.status || 0);
@@ -2949,46 +2992,43 @@ async function verifyUserGuessAgainstClues(b, dyn, sol, vals, sc) {
           lastWorkerErr = res.error || lastWorkerErr;
           continue;
         }
-        // Si le Worker rejette jsonMode, tenter sans jsonMode
-        const resFallback = await window.FB_SYNC.callAi({ model: modelId, system: sys, prompt, images: payload.images, jsonMode: false });
-        if (resFallback && resFallback.ok !== false) {
-          res = resFallback;
-        } else {
-          lastWorkerErr = (resFallback && resFallback.error) || res.error || `Erreur du service d’analyse (${resStatus || resCode || 'inconnue'}).`;
-          continue;
-        }
+        lastWorkerErr = res.error || `Erreur du service d’analyse (${resStatus || resCode || 'inconnue'}).`;
+        continue;
       }
       clearModelRateLimited(modelId);
       let raw = extractRawText(res);
+      if (raw && raw.trim().length > lastRawText.length) lastRawText = raw.trim();
       let parsed = extractVerdictPayload(res, raw);
 
-      if (!parsed || !parsed.verdict) {
-        console.warn('[verify] jsonMode response missing verdict on', modelId, { rawLen: raw.length, rawPreview: raw.slice(0, 300), keys: res && typeof res === 'object' ? Object.keys(res) : [] });
+      // Si l'IA a écrit une analyse en prose sans ligne VERDICT:, lancer un mini-résumé texte seul
+      if ((!parsed || !parsed.verdict) && raw && raw.trim().length >= 30) {
+        console.warn('[verify] prose response missing verdict on', modelId, { rawLen: raw.length });
         try {
-          const resAlt = await window.FB_SYNC.callAi({ model: modelId, system: sys, prompt, images: payload.images, jsonMode: false });
-          if (resAlt && resAlt.ok !== false) {
-            const rawAlt = extractRawText(resAlt);
-            const parsedAlt = extractVerdictPayload(resAlt, rawAlt);
-            if (parsedAlt && parsedAlt.verdict) {
-              raw = rawAlt;
-              parsed = parsedAlt;
-            } else if (rawAlt) {
-              raw = rawAlt;
-              parsed = parsedAlt || parsed;
+          const sumRes = await window.FB_SYNC.callAi({
+            model: 'gemini-3.5-flash-lite',
+            system: `Tu extrais le verdict final d’une analyse de suspect déjà rédigée. Réponds UNIQUEMENT par ces 2 lignes :\nVERDICT: VALID  (si tous les indices passent) ou ELIMINATED (si un indice échoue)\nRAISON: 1 phrase courte en français`,
+            prompt: `Suspect : ${recTag}\n\nAnalyse à résumer :\n${raw.slice(0, 4000)}`,
+            images: [],
+            jsonMode: false
+          });
+          if (sumRes && sumRes.ok !== false) {
+            const sumRaw = extractRawText(sumRes);
+            const sumParsed = extractVerdictPayload(sumRes, sumRaw);
+            if (sumParsed && sumParsed.verdict) {
+              parsed = {
+                verdict: sumParsed.verdict,
+                reason: sumParsed.reason || cleanAiPlainText(raw).slice(0, 280),
+                checks: (parsed && Array.isArray(parsed.checks) && parsed.checks.length) ? parsed.checks : []
+              };
             }
-          } else if (resAlt && resAlt.error) {
-            lastWorkerErr = resAlt.error;
           }
-        } catch (eAlt) {
-          if (eAlt && eAlt.message) lastWorkerErr = eAlt.message;
-        }
+        } catch (_) { }
       }
       if (!parsed || !parsed.verdict) {
         const preview = cleanAiPlainText(raw).replace(/\s+/g, ' ').slice(0, 140);
-        if (preview) lastRawPreview = preview;
-        lastWorkerErr = lastWorkerErr || (preview
+        lastWorkerErr = preview
           ? `L’IA n’a pas renvoyé un verdict exploitable pour « ${recTag} » (extrait : « ${preview}${raw.length > 140 ? '…' : ''} »).`
-          : `L’IA a renvoyé une réponse vide pour « ${recTag} ».`);
+          : `L’IA a renvoyé une réponse vide pour « ${recTag} ».`;
         continue;
       }
 
@@ -3059,7 +3099,8 @@ async function verifyUserGuessAgainstClues(b, dyn, sol, vals, sc) {
   }
   return {
     status: 'rate_limit',
-    reason: lastWorkerErr || (lastRawPreview ? `Réponse IA non reconnue pour « ${recTag} » (${lastRawPreview}).` : `Impossible de joindre le service d’analyse pour « ${recTag} » pour le moment. Réessayez dans un instant.`),
+    reason: lastWorkerErr || (lastRawText ? `Réponse IA non reconnue pour « ${recTag} ».` : `Impossible de joindre le service d’analyse pour « ${recTag} » pour le moment. Réessayez dans un instant.`),
+    rawText: lastRawText ? cleanAiPlainText(lastRawText) : '',
     checks: [],
     rec
   };
@@ -6695,6 +6736,7 @@ async function openValidate() {
   let errReduceMsg = '';
   let contestState = null;
   let serviceErr = '';
+  let serviceRawText = '';
   let isCheckingGuess = false;
   let wantFocusStep1 = step === 1;
   const body = h('div', {}); const mf = [];
@@ -6918,6 +6960,7 @@ async function openValidate() {
       }
       isCheckingGuess = true;
       serviceErr = '';
+      serviceRawText = '';
       renderStep();
       let checkRes = null;
       try {
@@ -6945,6 +6988,7 @@ async function openValidate() {
         lastVerifyErr = null;
         contestState = null;
         serviceErr = '';
+        serviceRawText = '';
         renderStep();
         scrollModalTop();
         if (S.settings.backupDays) setTimeout(() => backupPrompt('end'), 900);
@@ -6957,11 +7001,13 @@ async function openValidate() {
           step = 2;
           lastVerifyErr = null;
           serviceErr = '';
+          serviceRawText = '';
           renderStep();
           scrollModalTop();
           return;
         }
         serviceErr = (checkRes && checkRes.reason) || 'Service IA momentanément indisponible ou réponse illisible. Réessayez dans un instant.';
+        serviceRawText = (checkRes && checkRes.rawText) || '';
         lastVerifyErr = null;
         contestState = null;
         step = 1;
@@ -6979,6 +7025,7 @@ async function openValidate() {
       errReduceMsg = '';
       contestState = null;
       serviceErr = '';
+      serviceRawText = '';
       draft = { values: sc.fields.map(() => ''), name: '', idVal: '' };
       step = 1;
       wantFocusStep1 = false;
@@ -7091,7 +7138,10 @@ async function openValidate() {
       put(body,
         serviceErr ? h('div', { class: 'aid-res warn', style: 'margin:0 0 12px;padding:10px 12px;font-size:13px;line-height:1.45' },
           h('div', { style: 'font-weight:700;margin-bottom:3px' }, 'Vérification impossible pour le moment'),
-          h('div', {}, serviceErr)) : null,
+          h('div', {}, serviceErr),
+          serviceRawText ? h('details', { style: 'margin-top:6px;font-size:12px' },
+            h('summary', { style: 'cursor:pointer;color:#ffe3e3;font-weight:600' }, 'Voir la réponse complète de l’IA'),
+            h('pre', { style: 'white-space:pre-wrap;word-break:break-word;margin:6px 0 0;max-height:220px;overflow:auto;font-family:inherit;line-height:1.4' }, serviceRawText)) : null) : null,
         makeContestBox(),
         (lastVerifyErr && aidHelper) ? h('div', { class: 'aid-card', style: 'margin:0 0 12px' },
           h('strong', {}, 'Coup de pouce rapide'),
