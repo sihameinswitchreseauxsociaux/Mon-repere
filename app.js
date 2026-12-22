@@ -529,7 +529,7 @@ function openCloudSyncModal() {
   if (window.FB_SYNC) unsub = window.FB_SYNC.subscribe(() => draw());
   openModal('Synchro Google Drive', body, [{ label: 'Fermer', cls: 'pri', value: 1 }], { onclose: () => { unsub && unsub(); } });
 }
-const EXT_VER = '1.0.20';
+const EXT_VER = '1.0.22';
 function hasScannerExt() {
   return document.documentElement.dataset.enqueteScanner === '1';
 }

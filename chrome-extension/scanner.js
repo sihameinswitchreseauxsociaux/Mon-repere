@@ -12,7 +12,6 @@
   window.__EQ_SCANNER_CTX_OK__ = () => !tornDown && isContextValid();
 
   const BASE_URL = location.origin + '/';
-  const NOMS_AUTO = ['nom', 'atelier', 'poste', 'anciennete', 'code'];
   const JUNK_LIGNE = /^(cliquer pour surligner|✓?\s*surligneur actif|coup de pouce|masquer|afficher|\W*\d+)$/i;
 
   const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -667,14 +666,32 @@
     return champsLus.filter(c => c.type === 'text' && c.value).map(c => c.value).join(' | ');
   }
 
+  function inferTextFieldLabel(val, nText, idx, used) {
+    const raw = String(val || '').trim();
+    const pick = cand => {
+      if (cand && !used.has(cand)) { used.add(cand); return cand; }
+      const fb = `champ_${idx + 1}`;
+      used.add(fb);
+      return fb;
+    };
+    if (nText === 0) return pick('nom');
+    if (nText === 1) return pick('atelier');
+    if (nText === 2) return pick('poste');
+    if (/^\s*anciennet[eé]\b/i.test(raw) || /^\s*\d{1,2}\s*(?:ans?|ann[eé]es?)\s*$/i.test(raw)) return pick('anciennete');
+    if (/^\s*\d+(?:[.,]\d+)?\s*(?:cm|mm|m)\b\s*$/i.test(raw) || /^\s*taille\b/i.test(raw)) return pick('taille');
+    if (/^\s*code\s*[:\-]/i.test(raw)) return pick('code');
+    return pick(`champ_${idx + 1}`);
+  }
+
   function attribuerLabels(champsLus) {
     const labels = [];
+    const used = new Set();
     let nText = 0, nGrp = 0;
     champsLus.forEach((c, i) => {
       if (c.type === 'photo') labels.push('photo');
       else if (c.type === 'group') { nGrp++; labels.push(nGrp === 1 ? 'badges' : `badges_${nGrp}`); }
       else if (c.type === 'image') labels.push(`image_${i + 1}`);
-      else { labels.push(nText < NOMS_AUTO.length ? NOMS_AUTO[nText] : `champ_${i + 1}`); nText++; }
+      else { labels.push(inferTextFieldLabel(c.value, nText, i, used)); nText++; }
     });
     return labels;
   }
@@ -1987,8 +2004,9 @@
       } else {
         const val = c.value || '';
         if (lab === 'anciennete') {
-          const m = val.match(/\d+/);
-          out[lab] = m ? parseInt(m[0], 10) : val;
+          const m = val.match(/^\s*(?:anciennet[eé]\s*[:\-]?\s*(\d+)\s*(?:ans?|ann[eé]es?)?|(\d+)\s*(?:ans?|ann[eé]es?))\s*$/i);
+          const numStr = m ? (m[1] || m[2]) : '';
+          out[lab] = numStr ? parseInt(numStr, 10) : val;
         } else if (lab === 'code') {
           out[lab] = val.replace(/^\s*code\s*:\s*/i, '').trim();
         } else {
