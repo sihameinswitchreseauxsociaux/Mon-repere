@@ -2773,6 +2773,106 @@ async function verifyUserGuessAgainstClues(b, dyn, sol, vals, sc) {
   const cardLine = formatSuspectDetailedLine(rec, records, hasLineBreaks, hasRawPages);
   const ctxLines = buildVerificationContextLines(rec, records, hasLineBreaks, hasRawPages);
 
+  const extractRawText = r => {
+    if (!r) return '';
+    if (typeof r === 'string') return r;
+    const direct = r.text || r.output || r.result || r.answer || r.raw || r.content
+      || (r.data && (r.data.text || r.data.output || r.data.result || (typeof r.data === 'string' ? r.data : '')))
+      || (r.candidates && r.candidates[0] && r.candidates[0].content && Array.isArray(r.candidates[0].content.parts)
+        ? r.candidates[0].content.parts.map(p => (p && typeof p.text === 'string' ? p.text : '')).join('\n')
+        : '');
+    return typeof direct === 'string' ? direct : '';
+  };
+
+  const extractVerdictPayload = (resObj, rawStr) => {
+    const unwrapObj = v => {
+      if (!v) return null;
+      if (Array.isArray(v)) return v.find(x => x && typeof x === 'object' && (x.verdict || Array.isArray(x.checks) || x.reason)) || null;
+      if (typeof v !== 'object') return null;
+      if (v.verdict || Array.isArray(v.checks)) return v;
+      for (const k of ['json', 'data', 'result', 'solution', 'output']) {
+        const sub = unwrapObj(v[k]);
+        if (sub) return sub;
+      }
+      return null;
+    };
+    const normVerdictWord = w => {
+      const s = String(w || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+      if (/^(?:valid|valide|ok|pass|compatible|non[\s_-]?elimine|retenu)$/.test(s)) return 'valid';
+      if (/^(?:eliminated|elimine|elimin|ecarte|fail|rejete|invalid|invalide|faux|non)$/.test(s)) return 'eliminated';
+      if (/^(?:uncertain|incertain|indetermine|inconclusive|unknown)$/.test(s)) return 'uncertain';
+      return '';
+    };
+
+    const objFromRes = unwrapObj(resObj);
+    if (objFromRes && normVerdictWord(objFromRes.verdict)) {
+      return { ...objFromRes, verdict: normVerdictWord(objFromRes.verdict) };
+    }
+
+    const fromParse = unwrapObj(parseJsonFromAiText(rawStr));
+    if (fromParse && (normVerdictWord(fromParse.verdict) || (Array.isArray(fromParse.checks) && fromParse.checks.length))) {
+      const vNorm = normVerdictWord(fromParse.verdict);
+      return vNorm ? { ...fromParse, verdict: vNorm } : fromParse;
+    }
+
+    const txt = String(rawStr || '');
+    if (!txt.trim()) return null;
+
+    // Récupération robuste si JSON tronqué (ex. tableau "checks" trop long) ou texte libre
+    const partialChecks = [];
+    const chkRe = /\{\s*"clue"\s*:\s*(\d+)\s*,\s*"status"\s*:\s*"([^"]+)"(?:\s*,\s*"detail"\s*:\s*"((?:\\.|[^"\\])*)")?/gi;
+    let cm;
+    while ((cm = chkRe.exec(txt)) !== null) {
+      partialChecks.push({
+        clue: Number(cm[1]) || (partialChecks.length + 1),
+        status: String(cm[2] || '').toLowerCase().trim(),
+        detail: cleanAiPlainText((cm[3] || '').replace(/\\"/g, '"').replace(/\\n/g, ' '))
+      });
+    }
+
+    let extractedVerdict = '';
+    const vJsonMatch = txt.match(/"verdict"\s*:\s*"([^"]+)"/i)
+      || txt.match(/\b(?:verdict|r[eé]sultat|conclusion)\s*[:=]\s*["']?([a-zA-ZÀ-ÿ_\- ]{2,24})["']?/i);
+    if (vJsonMatch) {
+      const cand = vJsonMatch[1].trim().split(/[,\n.;|]/)[0].trim();
+      extractedVerdict = normVerdictWord(cand);
+    }
+
+    let extractedReason = '';
+    const rMatch = txt.match(/"reason"\s*:\s*"((?:\\.|[^"\\])*)"/i)
+      || txt.match(/"reason"\s*:\s*"((?:\\.|[^"\\]){8,})/i);
+    if (rMatch) {
+      extractedReason = cleanAiPlainText(rMatch[1].replace(/\\"/g, '"').replace(/\\n/g, ' '));
+    }
+
+    if (!extractedVerdict) {
+      const hasFail = partialChecks.some(c => /^fail|elim|écart/i.test(c.status));
+      const allPass = partialChecks.length >= clueItems.length && partialChecks.every(c => /^pass|ok|valid/i.test(c.status));
+      if (hasFail) extractedVerdict = 'eliminated';
+      else if (allPass) extractedVerdict = 'valid';
+    }
+
+    if (!extractedVerdict) {
+      const plain = cleanAiPlainText(txt);
+      if (/\b(?:est\s+bien\s+le\s+coupable|respecte\s+(?:tous\s+les|l[’']ensemble\s+des)\s+indices|n[’']est\s+pas\s+[eé]limin[eé]|passe\s+tous\s+les\s+indices)\b/i.test(plain)) {
+        extractedVerdict = 'valid';
+        if (!extractedReason) extractedReason = plain.slice(0, 260);
+      } else if (/\b(?:ce\s+n[’']est\s+pas\s+[^\n.]{1,40}\s+car|est\s+[eé]limin[eé]|ne\s+respecte\s+pas\s+l[’']indice|contredit\s+l[’']indice|[eé]cart[eé]\s+par\s+l[’']indice)\b/i.test(plain)) {
+        extractedVerdict = 'eliminated';
+        if (!extractedReason) extractedReason = plain.slice(0, 260);
+      }
+    }
+
+    if (extractedVerdict || partialChecks.length) {
+      return {
+        verdict: extractedVerdict,
+        reason: extractedReason,
+        checks: partialChecks
+      };
+    }
+    return null;
+  };
+
   const buildPromptAndSys = pl => {
     const badgeDesc = pl.badgeImgNums.length
       ? `Badges visuels du suspect : ${pl.badgeImgNums.map(x => `${x.label} (Image jointe n°${x.num})`).join(', ')}.`
@@ -2784,16 +2884,17 @@ async function verifyUserGuessAgainstClues(b, dyn, sol, vals, sc) {
       `2) Évalue CHAQUE indice n°1 à n°${clueItems.length} dans l’ordre (texte, notes, coup de pouce, visuels joints).\n` +
       `3) Pour un indice textuel/statistique/positionnel : utilise EXCLUSIVEMENT les faits pré-calculés (ep, lettres_uniques, code_lettres, code_dans_prenom, len, V, C, rep, consec, desc_min, prec, suivant, champs, badges, statistiques de page/homonymes) sans jamais recalculer de tête.\n` +
       (pl.portraitNum
-        ? `4) Pour un indice visuel (couleur de tenue/vêtements, chapeau, objet tenu, coiffure, accessoire, symbole) : examine DIRECTEMENT l’Image jointe n°${pl.portraitNum} (portrait du suspect)${pl.badgeImgNums.length ? ' et les images de ses badges' : ''}, décris concrètement ce que tu vois (ex. couleur exacte de la tenue) et compare avec le visuel de l’indice.\n`
+        ? `4) Pour un indice visuel (couleur de tenue/vêtements, chapeau, objet tenu, coiffure, accessoire, symbole) : examine DIRECTEMENT l’Image jointe n°${pl.portraitNum} (portrait du suspect)${pl.badgeImgNums.length ? ' et les images de ses badges' : ''}, indique la couleur/détail exact vu et compare avec le visuel de l’indice.\n`
         : `4) Aucun portrait photo sur ce suspect : appuie-toi uniquement sur ses données, badges et texte.\n`) +
       `5) TRANCHE SYSTÉMATIQUEMENT : déclare "eliminated" dès qu’un indice contredit factuellement ce suspect, sinon "valid" si tous les indices passent.\n` +
-      `6) INTERDICTION de répondre "uncertain" ou "impossible de déterminer" lorsque les données et images nécessaires sont fournies : tu dois conclure "valid" ou "eliminated".\n\n` +
-      `Réponds STRICTEMENT en JSON valide (sans astérisques **, avec "checks" EN PREMIER) :\n` +
+      `6) INTERDICTION de répondre "uncertain" lorsque les données et images nécessaires sont fournies : tu dois conclure "valid" ou "eliminated".\n` +
+      `7) SOIS TRÈS CONCIS (1 phrase courte par indice, pas de blabla hors JSON, pas de guillemets doubles non échappés dans les chaînes).\n\n` +
+      `Réponds STRICTEMENT avec ce JSON unique :\n` +
       `{\n` +
-      `  "checks": [{ "clue": 1, "status": "pass|fail", "detail": "Règle demandée vs fait exact observé sur le suspect/portrait" }],\n` +
       `  "verdict": "valid" | "eliminated",\n` +
       `  "failedClueIndex": null,\n` +
-      `  "reason": "Phrase claire en français résumant la confrontation (commençant par « Ce n’est pas ${recTag} car ... » si eliminated)."\n` +
+      `  "reason": "Phrase claire en français résumant la conclusion (commençant par « Ce n’est pas ${recTag} car ... » si eliminated).",\n` +
+      `  "checks": [{ "clue": 1, "status": "pass|fail", "detail": "Fait bref observé (max 15 mots)" }]\n` +
       `}`;
 
     const prmLines = [
@@ -2819,6 +2920,7 @@ async function verifyUserGuessAgainstClues(b, dyn, sol, vals, sc) {
 
   let bestUncertain = null;
   let lastWorkerErr = '';
+  let lastRawPreview = '';
   let sawRateLimit = false;
   let sawAuthErr = false;
   let triedCompact = false;
@@ -2827,7 +2929,7 @@ async function verifyUserGuessAgainstClues(b, dyn, sol, vals, sc) {
     const modelId = modelsToTry[mi];
     try {
       const { sys, prompt } = buildPromptAndSys(payload);
-      let res = await window.FB_SYNC.callAi({ model: modelId, system: sys, prompt, images: payload.images, jsonMode: false });
+      let res = await window.FB_SYNC.callAi({ model: modelId, system: sys, prompt, images: payload.images, jsonMode: true });
       if (res && res.ok === false) {
         const resCode = String(res.code || '').toLowerCase();
         const resStatus = Number(res.status || 0);
@@ -2847,37 +2949,45 @@ async function verifyUserGuessAgainstClues(b, dyn, sol, vals, sc) {
           lastWorkerErr = res.error || lastWorkerErr;
           continue;
         }
-        lastWorkerErr = res.error || `Erreur du service d’analyse (${resStatus || resCode || 'inconnue'}).`;
-        continue;
+        // Si le Worker rejette jsonMode, tenter sans jsonMode
+        const resFallback = await window.FB_SYNC.callAi({ model: modelId, system: sys, prompt, images: payload.images, jsonMode: false });
+        if (resFallback && resFallback.ok !== false) {
+          res = resFallback;
+        } else {
+          lastWorkerErr = (resFallback && resFallback.error) || res.error || `Erreur du service d’analyse (${resStatus || resCode || 'inconnue'}).`;
+          continue;
+        }
       }
       clearModelRateLimited(modelId);
-      const extractRaw = r => (r && (r.text || r.output || r.result || r.answer || r.raw || r.candidates?.[0]?.content?.parts?.[0]?.text)) || '';
-      let raw = extractRaw(res);
-      let parsed = parseJsonFromAiText(raw) || (res && res.verdict ? res : null);
+      let raw = extractRawText(res);
+      let parsed = extractVerdictPayload(res, raw);
 
-      if ((!parsed || !parsed.verdict) && raw) {
-        const mv = cleanAiPlainText(raw).match(/\b(?:verdict|résultat)\s*[:=]\s*["']?(valid|valide|eliminated|elimine|éliminé)["']?/i);
-        if (mv) {
-          const isElim = /elim|élim/i.test(mv[1]);
-          parsed = { verdict: isElim ? 'eliminated' : 'valid', reason: cleanAiPlainText(raw).slice(0, 260), checks: [] };
-        }
-      }
       if (!parsed || !parsed.verdict) {
+        console.warn('[verify] jsonMode response missing verdict on', modelId, { rawLen: raw.length, rawPreview: raw.slice(0, 300), keys: res && typeof res === 'object' ? Object.keys(res) : [] });
         try {
-          const resJson = await window.FB_SYNC.callAi({ model: modelId, system: sys, prompt, images: payload.images, jsonMode: true });
-          if (resJson && resJson.ok !== false) {
-            raw = extractRaw(resJson);
-            parsed = parseJsonFromAiText(raw) || (resJson && resJson.verdict ? resJson : null);
-          } else if (resJson && resJson.error) {
-            lastWorkerErr = resJson.error;
+          const resAlt = await window.FB_SYNC.callAi({ model: modelId, system: sys, prompt, images: payload.images, jsonMode: false });
+          if (resAlt && resAlt.ok !== false) {
+            const rawAlt = extractRawText(resAlt);
+            const parsedAlt = extractVerdictPayload(resAlt, rawAlt);
+            if (parsedAlt && parsedAlt.verdict) {
+              raw = rawAlt;
+              parsed = parsedAlt;
+            } else if (rawAlt) {
+              raw = rawAlt;
+              parsed = parsedAlt || parsed;
+            }
+          } else if (resAlt && resAlt.error) {
+            lastWorkerErr = resAlt.error;
           }
-        } catch (eJson) {
-          if (eJson && eJson.message) lastWorkerErr = eJson.message;
+        } catch (eAlt) {
+          if (eAlt && eAlt.message) lastWorkerErr = eAlt.message;
         }
       }
       if (!parsed || !parsed.verdict) {
-        lastWorkerErr = lastWorkerErr || (raw
-          ? `L’IA n’a pas renvoyé un verdict exploitable pour « ${recTag} ».`
+        const preview = cleanAiPlainText(raw).replace(/\s+/g, ' ').slice(0, 140);
+        if (preview) lastRawPreview = preview;
+        lastWorkerErr = lastWorkerErr || (preview
+          ? `L’IA n’a pas renvoyé un verdict exploitable pour « ${recTag} » (extrait : « ${preview}${raw.length > 140 ? '…' : ''} »).`
           : `L’IA a renvoyé une réponse vide pour « ${recTag} ».`);
         continue;
       }
@@ -2949,7 +3059,7 @@ async function verifyUserGuessAgainstClues(b, dyn, sol, vals, sc) {
   }
   return {
     status: 'rate_limit',
-    reason: lastWorkerErr || `Impossible de joindre le service d’analyse pour « ${recTag} » pour le moment. Réessayez dans un instant.`,
+    reason: lastWorkerErr || (lastRawPreview ? `Réponse IA non reconnue pour « ${recTag} » (${lastRawPreview}).` : `Impossible de joindre le service d’analyse pour « ${recTag} » pour le moment. Réessayez dans un instant.`),
     checks: [],
     rec
   };
