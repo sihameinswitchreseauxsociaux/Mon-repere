@@ -599,7 +599,7 @@ body:not(.h-page) #reader:not(.is-dyn-1p) #scnav{display:none!important}
 .dcard:not(.is-free) .dta-j{width:100%;text-align:justify!important;text-justify:inter-word;align-self:stretch}
 .dcard:not(.is-free) .datelier.dta-l,.dcard:not(.is-free) .datelier.dta-c,.dcard:not(.is-free) .datelier.dta-r{width:auto}
 .dpin{position:absolute;top:4px;left:50%;transform:translateX(-50%);width:9px;height:9px;border-radius:50%;background:radial-gradient(circle at 35% 35%,#ff8278,#c71f1a 70%);box-shadow:0 1px 3px rgba(0,0,0,.48);pointer-events:none;z-index:4;opacity:.92}
-.dtag{position:absolute;top:4px;left:4px;z-index:4;padding:2px 6px;border-radius:8px;font-size:10px;font-weight:800;line-height:1.15;box-shadow:0 1px 4px rgba(0,0,0,.4);pointer-events:none;max-width:72%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dtag{position:absolute;top:4px;left:4px;z-index:4;padding:2px 6px;border-radius:8px;font-size:10px;font-weight:800;line-height:1.15;box-shadow:0 1px 4px rgba(0,0,0,.4);pointer-events:none;max-width:calc(100% - 8px);white-space:normal;overflow-wrap:anywhere;word-break:break-word;box-sizing:border-box}
 .dmedia{position:relative;width:100%;aspect-ratio:1/1;background:#fff;border-radius:6px;border:1.5px solid #c6ae82;overflow:hidden;margin:2px 0 4px;display:flex;align-items:center;justify-content:center}
 .dmedia-frame{position:relative;width:100%;height:100%;overflow:hidden;display:flex;align-items:center;justify-content:center}
 .dmedia.dmedia-txt{aspect-ratio:auto;height:0;border:0;margin:0;background:transparent;overflow:visible}
@@ -614,9 +614,9 @@ body:not(.h-page) #reader:not(.is-dyn-1p) #scnav{display:none!important}
 .dyn-more-bar{margin:12px auto 6px;padding:10px 14px;max-width:440px;width:100%;box-sizing:border-box;border-radius:12px;background:rgba(20,22,30,.86);border:1px solid rgba(255,255,255,.16);color:var(--ink);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:12.5px}
 .dyn-more-bar .dmb-acts{display:flex;gap:6px;flex-wrap:wrap}
 
-.dnom{font-family:Georgia,"Times New Roman",serif;font-style:italic;font-weight:700;font-size:16px;line-height:1.15;color:#2b1a0e;margin:1px 0 2px;word-break:break-word}
-.datelier{background:#9e2327;color:#fff;font-weight:700;font-size:11.5px;padding:2px 7px;border-radius:3px;width:100%;margin:1px 0 2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.dinfo{font-size:11px;line-height:1.25;color:#3a2a1d;word-break:break-word}
+.dnom{font-family:Georgia,"Times New Roman",serif;font-style:italic;font-weight:700;font-size:16px;line-height:1.15;color:#2b1a0e;margin:1px 0 2px;max-width:100%;white-space:normal;overflow-wrap:anywhere;word-break:break-word}
+.datelier{background:#9e2327;color:#fff;font-weight:700;font-size:11.5px;line-height:1.18;padding:2px 7px;border-radius:3px;width:100%;max-width:100%;margin:1px 0 2px;white-space:normal;overflow-wrap:anywhere;word-break:break-word;box-sizing:border-box}
+.dinfo{font-size:11px;line-height:1.25;color:#3a2a1d;max-width:100%;white-space:normal;overflow-wrap:anywhere;word-break:break-word}
 .dcode{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;font-weight:700;color:#1e140b;margin-top:1px;word-break:break-all}
 .dbadges{display:flex;align-items:center;justify-content:center;gap:4px;margin-top:4px;flex-wrap:nowrap}
 .dbadge{width:18px;height:18px;object-fit:contain;flex:none}
