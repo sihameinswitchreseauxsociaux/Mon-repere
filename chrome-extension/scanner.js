@@ -682,12 +682,37 @@
   function aligner(ordre, visibles) {
     const n = ordre.length, k = visibles.length;
     if (!k || !n) return 0;
-    const first = visibles[0];
-    for (let i = 0; i <= n - k; i++) {
-      if (ordre[i] === first && visibles.every((v, j) => ordre[i + j] === v)) return k;
+    // Chemin rapide (scroll infini append-only) : ordre[0..n-1] === visibles[0..n-1]
+    if (k >= n && ordre[0] === visibles[0] && ordre[n - 1] === visibles[n - 1]) {
+      let ok = true;
+      for (let i = 1; i < n - 1; i++) {
+        if (ordre[i] !== visibles[i]) { ok = false; break; }
+      }
+      if (ok) return n;
     }
-    for (let m = Math.min(n, k); m > 0; m--) {
-      if (visibles.slice(0, m).every((v, j) => ordre[n - m + j] === v)) return m;
+    const first = visibles[0];
+    const last = visibles[k - 1];
+    // Vérifie si visibles est déjà entièrement contenu dans ordre (en commençant par la fin)
+    if (k <= n) {
+      for (let i = n - k; i >= 0; i--) {
+        if (ordre[i] === first && ordre[i + k - 1] === last) {
+          let ok = true;
+          for (let j = 1; j < k - 1; j++) {
+            if (ordre[i + j] !== visibles[j]) { ok = false; break; }
+          }
+          if (ok) return k;
+        }
+      }
+    }
+    // Chevauchement fenêtre glissante (scroll virtuel)
+    const maxM = Math.min(n, k);
+    for (let m = maxM; m > 0; m--) {
+      if (ordre[n - m] !== first || ordre[n - 1] !== visibles[m - 1]) continue;
+      let ok = true;
+      for (let j = 1; j < m - 1; j++) {
+        if (ordre[n - m + j] !== visibles[j]) { ok = false; break; }
+      }
+      if (ok) return m;
     }
     return 0;
   }
@@ -702,11 +727,54 @@
     return vals.length > 0 && vals.length === pageNums.size && new Set(vals).size === vals.length;
   }
 
+  function isExtUiEl(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.id === '__eq_panel' || el.id === '__eq_fab' || el.id === '__eqt_hud') return true;
+    if (panelEl && panelEl.contains(el)) return true;
+    return !!(el.closest && el.closest('#__eq_panel, #__eq_fab, #__eqt_hud'));
+  }
+
+  function instantScrollTo(el, top) {
+    if (!el) return;
+    const y = Math.max(0, top);
+    try {
+      el.scrollTo({ top: y, behavior: 'instant' });
+    } catch (_) {
+      el.scrollTop = y;
+    }
+    if (Math.abs((el.scrollTop || 0) - y) > 2) {
+      try { el.scrollTop = y; } catch (_) { }
+    }
+  }
+
+  function dispatchScrollSignals(scrollables, cards, deltaY) {
+    const sent = new Set();
+    const fireOn = target => {
+      if (!target || sent.has(target)) return;
+      sent.add(target);
+      try { target.dispatchEvent(new Event('scroll', { bubbles: false })); } catch (_) { }
+    };
+    for (const el of scrollables) fireOn(el);
+    fireOn(document);
+    fireOn(window);
+    const wheelTarget = (cards && cards.length ? cards[cards.length - 1].parentElement : null) || scrollables[0] || document.scrollingElement || document.body;
+    if (wheelTarget && !isExtUiEl(wheelTarget)) {
+      try {
+        wheelTarget.dispatchEvent(new WheelEvent('wheel', {
+          deltaY: deltaY === 0 ? 600 : (deltaY || 600),
+          deltaMode: 0,
+          bubbles: true,
+          cancelable: true
+        }));
+      } catch (_) { }
+    }
+  }
+
   function collectAllScrollables(cardSel) {
     const seen = new Set();
     const list = [];
     const add = el => {
-      if (el && !seen.has(el) && (el.scrollHeight || 0) > (el.clientHeight || 0) + 2) {
+      if (el && !isExtUiEl(el) && !seen.has(el) && (el.scrollHeight || 0) > (el.clientHeight || 0) + 2) {
         seen.add(el);
         list.push(el);
       }
@@ -722,7 +790,7 @@
     [document.scrollingElement, document.documentElement, document.body, document.querySelector('.screen'), document.querySelector('main')].forEach(add);
     try {
       for (const el of document.querySelectorAll('*')) {
-        if (el.id === '__eq_panel' || (panelEl && panelEl.contains(el))) continue;
+        if (isExtUiEl(el)) continue;
         if (el.scrollHeight > el.clientHeight + 8 && (el.scrollTop > 0 || (cardSel && el.querySelector(cardSel)))) {
           const cs = getComputedStyle(el);
           if (/(auto|scroll|overlay)/i.test(cs.overflowY || '') || el === document.scrollingElement) add(el);
@@ -732,65 +800,194 @@
     return list;
   }
 
+  function isBtnClickable(b, cardSel) {
+    if (!b || isExtUiEl(b)) return false;
+    if (cardSel && (b.matches(cardSel) || b.closest(cardSel))) return false;
+    if (b.disabled || b.getAttribute('aria-disabled') === 'true') return false;
+    const cs = getComputedStyle(b);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') === 0) return false;
+    const r = b.getBoundingClientRect();
+    return r.width > 4 && r.height > 4;
+  }
+
+  function findLoadMoreOrNextButton(cardSel, allowPagination) {
+    const btns = Array.from(document.querySelectorAll('button, [role="button"], a'));
+    const denyRe = /(?:indice|coup\s*de\s*pouce|masquer|fermer|retour|pr[eé]c[eé]dent|prev(?:ious)?|annuler|valider|soumettre|menu|aide|trier|filtrer|rechercher|connexion|d[eé]connexion|accueil|home|partager|param[eè]tre)/i;
+
+    // 1. Boutons "Charger plus" / "Voir plus" / "Afficher la suite" / "Tout afficher"
+    const loadMoreRe = /\b(?:charger\s+(?:plus|la\s+suite|d['’]autres|les?\s+\d+)|voir\s+(?:plus|la\s+suite|tout|tous\s+les\s+suspects|les?\s+\d+)|afficher\s+(?:plus|la\s+suite|tout|tous|les?\s+\d+)|(?:les?\s+)?\d+\s+(?:suivants?|restants?)|plus\s+de\s+suspects|load\s+more|show\s+more|see\s+more)\b|^\s*(?:suite|\+\s*\d+)\s*$/i;
+    for (const b of btns) {
+      if (!isBtnClickable(b, cardSel)) continue;
+      const txt = normTxt(b.innerText || b.textContent || '');
+      const aria = normTxt(b.getAttribute('aria-label') || b.getAttribute('title') || '');
+      const combined = `${txt} ${aria}`.trim();
+      if (!combined || combined.length > 90 || denyRe.test(combined)) continue;
+      if (loadMoreRe.test(txt) || loadMoreRe.test(aria)) {
+        return { el: b, kind: 'load-more', label: txt || aria };
+      }
+    }
+    if (!allowPagination) return null;
+
+    // 2. Boutons de pagination "Suivant" / "Page suivante" / "›" / "»"
+    const nextRe = /^(?:page\s+suivante|suivant(?:e)?|next(?:\s+page)?|[›»→>]+)$/i;
+    for (const b of btns) {
+      if (!isBtnClickable(b, cardSel)) continue;
+      const txt = normTxt(b.innerText || b.textContent || '');
+      const aria = normTxt(b.getAttribute('aria-label') || b.getAttribute('title') || '');
+      if (denyRe.test(`${txt} ${aria}`)) continue;
+      if (nextRe.test(txt) || nextRe.test(aria) || /\b(?:page\s+suivante|next\s+page)\b/i.test(aria)) {
+        return { el: b, kind: 'next-page', label: txt || aria };
+      }
+    }
+
+    // 3. Pagination numérotée : trouver la page active (p) et cliquer sur p + 1
+    const activeSelectors = '[aria-current="page"], .active, .current, .is-active, .selected';
+    const actives = Array.from(document.querySelectorAll(activeSelectors)).filter(el => !isExtUiEl(el));
+    for (const act of actives) {
+      const nTxt = normTxt(act.innerText || act.textContent || '');
+      if (!/^\d+$/.test(nTxt)) continue;
+      const curNum = parseInt(nTxt, 10);
+      const nav = act.closest('nav, [role="navigation"], [class*="pag"], [class*="pager"], [class*="pages"]');
+      if (!nav || isExtUiEl(nav)) continue;
+      const nextBtn = Array.from(nav.querySelectorAll('button, [role="button"], a')).find(b =>
+        isBtnClickable(b, cardSel) && normTxt(b.innerText || b.textContent || '') === String(curNum + 1)
+      );
+      if (nextBtn) return { el: nextBtn, kind: 'next-page', label: `page ${curNum + 1}` };
+    }
+    return null;
+  }
+
+  function findBottomSentinel(cardSel, cards) {
+    if (!cards || !cards.length) return null;
+    const lastCard = cards[cards.length - 1];
+    const candidates = [
+      lastCard.nextElementSibling,
+      lastCard.parentElement && lastCard.parentElement.nextElementSibling,
+      lastCard.parentElement && lastCard.parentElement.parentElement && lastCard.parentElement.parentElement.nextElementSibling
+    ].filter(el => el && !isExtUiEl(el) && !el.matches(cardSel));
+    for (const c of candidates) {
+      const cs = getComputedStyle(c);
+      if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+      return c;
+    }
+    const named = document.querySelector('[class*="sentinel"], [class*="loader"], [class*="load-more"], [class*="infinite"], [id*="sentinel"], [data-sentinel]');
+    if (named && !isExtUiEl(named) && (!cardSel || !named.matches(cardSel))) return named;
+    return null;
+  }
+
   async function revenirHautSuspects(cardSel) {
     const resetTopOnce = () => {
       for (const s of collectAllScrollables(cardSel)) {
-        if (s.scrollTop > 0) s.scrollTop = 0;
+        if (s.scrollTop > 0) instantScrollTo(s, 0);
       }
       try {
         for (const el of document.querySelectorAll('*')) {
-          if (el.scrollTop > 0 && !(panelEl && panelEl.contains(el))) el.scrollTop = 0;
+          if (el.scrollTop > 0 && !isExtUiEl(el)) instantScrollTo(el, 0);
         }
       } catch (_) { }
-      window.scrollTo(0, 0);
+      try { window.scrollTo({ top: 0, behavior: 'instant' }); } catch (_) { window.scrollTo(0, 0); }
     };
     resetTopOnce();
-    await sleep(450);
+    await sleep(400);
     resetTopOnce();
-    await sleep(350);
+    await sleep(300);
     const firstCard = cardSel ? document.querySelector(cardSel) : null;
     if (firstCard) {
       const r = firstCard.getBoundingClientRect();
       if (r.top > window.innerHeight * 0.7 || r.bottom < 0) {
-        firstCard.scrollIntoView({ block: 'start', inline: 'nearest' });
-        await sleep(300);
+        try { firstCard.scrollIntoView({ block: 'start', inline: 'nearest', behavior: 'instant' }); }
+        catch (_) { firstCard.scrollIntoView({ block: 'start', inline: 'nearest' }); }
+        await sleep(250);
       }
     }
   }
 
-  async function scrollRobuste(cardSel, noNew, lastCardIdx) {
+  async function scrollRobuste(cardSel, noNew, lastCardIdx, opts) {
+    const disablePagination = !!(opts && opts.disablePagination);
     const cards = document.querySelectorAll(cardSel);
     const totalCards = cards.length;
-    if (lastCardIdx >= 0 && lastCardIdx + 1 < totalCards) {
-      const targetIdx = noNew === 0 ? Math.max(0, lastCardIdx - 12) : Math.min(totalCards - 1, lastCardIdx + 1);
-      const target = cards[targetIdx];
-      if (target) {
-        target.scrollIntoView({ block: noNew >= 2 ? 'center' : 'start', inline: 'nearest' });
-        return 'dom-target';
-      }
-    }
-    const lastCard = cards.length ? cards[cards.length - 1] : null;
     const scrollables = collectAllScrollables(cardSel);
 
-    let step = 500;
+    // Si des cartes existent déjà dans le DOM après la dernière lue : avancer vers elles sans reculer
+    if (lastCardIdx >= 0 && lastCardIdx + 1 < totalCards) {
+      const targetIdx = noNew === 0
+        ? Math.min(totalCards - 1, Math.max(0, lastCardIdx))
+        : Math.min(totalCards - 1, lastCardIdx + (noNew >= 2 ? 12 : 1));
+      const target = cards[targetIdx];
+      if (target) {
+        try { target.scrollIntoView({ block: noNew >= 2 ? 'center' : 'start', inline: 'nearest', behavior: 'instant' }); }
+        catch (_) { target.scrollIntoView({ block: noNew >= 2 ? 'center' : 'start', inline: 'nearest' }); }
+        dispatchScrollSignals(scrollables, cards, 500);
+        return { mode: 'dom-target', clicked: null };
+      }
+    }
+
+    const lastCard = cards.length ? cards[cards.length - 1] : null;
+    let step = 650;
+
+    // Bouton "Charger plus" (dès noNew >= 1) ou pagination "Suivant" (dès noNew >= 2)
+    if (noNew >= 1) {
+      const actionBtn = findLoadMoreOrNextButton(cardSel, noNew >= 2 && !disablePagination);
+      if (actionBtn && actionBtn.el) {
+        try { actionBtn.el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' }); }
+        catch (_) { actionBtn.el.scrollIntoView({ block: 'center', inline: 'nearest' }); }
+        await sleep(120);
+        try { actionBtn.el.click(); } catch (_) { }
+        return { mode: 'button', clicked: actionBtn.kind, label: actionBtn.label };
+      }
+    }
+
+    if (noNew >= 2) {
+      // Vrai aller-retour asynchrone (pour relancer les IntersectionObserver / listeners de scroll)
+      for (const el of scrollables) {
+        const ch = el.clientHeight || window.innerHeight || 800;
+        const backTop = Math.max(0, el.scrollHeight - ch - Math.max(320, Math.floor(ch * 0.7)));
+        instantScrollTo(el, backTop);
+      }
+      dispatchScrollSignals(scrollables, cards, -500);
+      await sleep(180);
+    }
+
     for (const el of scrollables) {
       const ch = el.clientHeight || window.innerHeight || 800;
-      step = Math.max(350, Math.floor(ch * 0.65));
-      if (noNew >= 2) { el.scrollTop = Math.max(0, el.scrollHeight - ch - 250); el.scrollTop = el.scrollHeight; }
-      else if (noNew >= 1) el.scrollTop = el.scrollHeight;
-      else el.scrollTop = Math.min(el.scrollHeight, el.scrollTop + step);
+      step = Math.max(400, Math.floor(ch * 0.8));
+      if (noNew >= 1) {
+        instantScrollTo(el, el.scrollHeight);
+      } else {
+        instantScrollTo(el, Math.min(el.scrollHeight, el.scrollTop + step));
+      }
     }
-    if (noNew >= 1 && lastCard) lastCard.scrollIntoView({ block: 'end' });
-    window.scrollBy(0, step);
 
-    if (noNew >= 4) {
-      const more = Array.from(document.querySelectorAll('button, [role="button"], a')).find(b =>
-        !b.matches(cardSel) && !b.closest(cardSel) &&
-        /^(charger plus|voir plus|afficher plus|plus de suspects|load more|suite)$/i.test((b.innerText || '').trim())
-      );
-      if (more) more.click();
+    if (noNew >= 1) {
+      if (lastCard) {
+        try { lastCard.scrollIntoView({ block: 'end', inline: 'nearest', behavior: 'instant' }); }
+        catch (_) { lastCard.scrollIntoView({ block: 'end' }); }
+      }
+      const sentinel = findBottomSentinel(cardSel, cards);
+      if (sentinel) {
+        try { sentinel.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' }); }
+        catch (_) { sentinel.scrollIntoView({ block: 'center' }); }
+      }
     }
-    return 'scroll';
+
+    try {
+      const winTarget = noNew >= 1
+        ? (document.documentElement.scrollHeight || document.body.scrollHeight || 0)
+        : (window.scrollY + step);
+      window.scrollTo({ top: winTarget, behavior: 'instant' });
+    } catch (_) {
+      window.scrollBy(0, step);
+    }
+
+    dispatchScrollSignals(scrollables, cards, step);
+
+    if (noNew >= 5) {
+      const keyTarget = scrollables[0] || document.activeElement || document.body;
+      try {
+        keyTarget.dispatchEvent(new KeyboardEvent('keydown', { key: noNew % 2 ? 'End' : 'PageDown', code: noNew % 2 ? 'End' : 'PageDown', bubbles: true }));
+      } catch (_) { }
+    }
+    return { mode: 'scroll', clicked: null };
   }
 
   /* ================= INDICES & COUPS DE POUCE ================= */
@@ -2259,21 +2456,36 @@
         ordre.length = 0;
         labels = null;
         const tentatives = {};
+        const seenKeys = new Set();
         let lastCount = 0, noNew = 0, lastCardIdx = -1;
-        const maxStag = targetSus > 0 ? 15 : 8;
+        let prevDomTotal = 0, prevMaxScrollH = 0, prevLastKey = '';
+        let unchangedNextClicks = 0, loopCount = 0;
+        const maxStag = targetSus > 0 ? 18 : 10;
+        const maxLoops = targetSus > 0 ? Math.max(800, Math.ceil(targetSus * 1.5)) : 1200;
+
+        const getLayoutMetrics = () => {
+          const domTotal = cardSel ? document.querySelectorAll(cardSel).length : 0;
+          let maxH = document.documentElement ? (document.documentElement.scrollHeight || 0) : 0;
+          if (document.body) maxH = Math.max(maxH, document.body.scrollHeight || 0);
+          for (const el of collectAllScrollables(cardSel)) {
+            maxH = Math.max(maxH, el.scrollHeight || 0);
+          }
+          return { domTotal, maxH };
+        };
 
         state.statusText = phaseLabel;
         state.progressPct = 32;
         renderPanel();
         await revenirHautSuspects(cardSel);
 
-        while (true) {
+        while (loopCount++ < maxLoops) {
           if (state.scanCancel) return;
+          const useFallbackText = noNew >= 3 && suspects.length === 0;
           const lus = lireCartesDom({
             cardSel, champs, pages,
             avecImages: o.avecImages,
             garderLignes: o.garderLignes,
-            fallbackText: noNew >= 3
+            fallbackText: useFallbackText
           }).items;
 
           const valides = [];
@@ -2288,10 +2500,23 @@
             it
           ]);
 
+          const firstKeyNow = vus.length ? vus[0][0] : '';
+          const lastKeyNow = vus.length ? vus[vus.length - 1][0] : '';
           const debut = aligner(ordre, vus.map(v => v[0]));
+          let photoWait = false;
+          let iterLastCardIdx = -1;
+
+          if (vus.length > 0 && debut > 0) {
+            const tailIt = vus[Math.min(debut - 1, vus.length - 1)][1];
+            if (tailIt && typeof tailIt.cardIndex === 'number' && tailIt.cardIndex >= 0) {
+              iterLastCardIdx = tailIt.cardIndex;
+            }
+          }
+
           for (let idxV = debut; idxV < vus.length; idxV++) {
             if (state.scanCancel) return;
             const [cle, item] = vus[idxV];
+            if (useFallbackText && debut === 0 && seenKeys.has(cle)) continue;
             if (!labels) labels = attribuerLabels(item.champs);
 
             let pageNum = null, pageLabel = null, ordrePage = null;
@@ -2317,11 +2542,14 @@
             if (o.avecImages) {
               const posCur = ordre.length;
               if (!(item.photo && item.photo.url)) {
-                const cardEl = item.cardIndex >= 0 ? document.querySelectorAll(cardSel)[item.cardIndex] : null;
-                cardEl?.scrollIntoView({ block: 'center', inline: 'nearest' });
-                await sleep(420);
                 tentatives[posCur] = (tentatives[posCur] || 0) + 1;
-                if (tentatives[posCur] < 4) break;
+                if (tentatives[posCur] < 4) {
+                  const cardEl = item.cardIndex >= 0 ? document.querySelectorAll(cardSel)[item.cardIndex] : null;
+                  cardEl?.scrollIntoView({ block: 'center', inline: 'nearest' });
+                  await sleep(420);
+                  photoWait = true;
+                  break;
+                }
               } else {
                 try {
                   const du = await savePhotoDataUrl(item.photo);
@@ -2336,6 +2564,7 @@
                     const cardEl = item.cardIndex >= 0 ? document.querySelectorAll(cardSel)[item.cardIndex] : null;
                     cardEl?.scrollIntoView({ block: 'center', inline: 'nearest' });
                     await sleep(420);
+                    photoWait = true;
                     break;
                   }
                 }
@@ -2353,12 +2582,22 @@
             }
             suspects.push(entree);
             ordre.push(cle);
+            seenKeys.add(cle);
             if (typeof item.cardIndex === 'number' && item.cardIndex >= 0) {
-              lastCardIdx = Math.max(lastCardIdx, item.cardIndex);
+              iterLastCardIdx = Math.max(iterLastCardIdx, item.cardIndex);
             }
           }
 
+          if (photoWait) continue;
+
+          // Actualiser lastCardIdx à partir de la fenêtre courante (compatible scroll virtuel / pagination)
+          lastCardIdx = iterLastCardIdx;
+
           const current = suspects.length;
+          const metrics = getLayoutMetrics();
+          const domGrew = metrics.domTotal > prevDomTotal || metrics.maxH > prevMaxScrollH + 120;
+          const windowChanged = lastKeyNow && lastKeyNow !== prevLastKey;
+
           if (current > lastCount) {
             lastCount = current;
             noNew = 0;
@@ -2367,14 +2606,75 @@
               ? Math.min(90, Math.round(32 + (current / targetSus) * 58))
               : Math.min(88, 35 + Math.round(current * 0.35));
             renderPanel();
+          } else if (domGrew || (windowChanged && debut === 0 && vus.length > 0)) {
+            noNew = Math.min(noNew, 1);
           } else {
             noNew++;
+            if (noNew >= 2) {
+              state.statusText = targetSus > 0
+                ? `Suspects : ${current} / ${targetSus} (chargement de la suite…)`
+                : `Suspects : ${current} extraits (chargement de la suite…)`;
+              renderPanel();
+            }
           }
+
+          prevDomTotal = Math.max(prevDomTotal, metrics.domTotal);
+          prevMaxScrollH = Math.max(prevMaxScrollH, metrics.maxH);
+          prevLastKey = lastKeyNow;
 
           if (targetSus > 0 && current >= targetSus) break;
           if (noNew >= maxStag) break;
-          const mScroll = await scrollRobuste(cardSel, noNew, lastCardIdx);
-          await sleep(mScroll === 'dom-target' ? 650 : 1050);
+
+          const mScroll = await scrollRobuste(cardSel, noNew, lastCardIdx, {
+            disablePagination: unchangedNextClicks >= 2
+          });
+
+          if (mScroll && mScroll.mode === 'button') {
+            if (mScroll.label) {
+              state.statusText = targetSus > 0
+                ? `Suspects : ${current} / ${targetSus} (${mScroll.label})…`
+                : `Suspects : ${current} extraits (${mScroll.label})…`;
+              renderPanel();
+            }
+            if (mScroll.clicked === 'next-page') {
+              let pageChanged = false;
+              for (let w = 0; w < 10; w++) {
+                await sleep(250);
+                if (state.scanCancel) return;
+                const probe = lireCartesDom({
+                  cardSel, champs, pages,
+                  avecImages: false,
+                  garderLignes: o.garderLignes,
+                  fallbackText: false
+                }).items;
+                const pVal = probe.find(it => cleTexte(it.champs));
+                const pTk = pVal ? cleTexte(pVal.champs) : '';
+                const pFirstKey = pVal
+                  ? (pages ? (pVal.pageDataNum != null ? `p${pVal.pageDataNum}#${pVal.pos}|${pTk}` : `#${pVal.pos}|${pTk}`) : pTk)
+                  : '';
+                if ((pFirstKey && pFirstKey !== firstKeyNow) || probe.length !== valides.length) {
+                  pageChanged = true;
+                  break;
+                }
+              }
+              if (pageChanged) {
+                noNew = 0;
+                lastCardIdx = -1;
+                prevDomTotal = 0;
+                prevMaxScrollH = 0;
+                prevLastKey = '';
+                unchangedNextClicks = 0;
+              } else {
+                unchangedNextClicks++;
+              }
+            } else {
+              await sleep(noNew >= 3 ? 1400 : 1150);
+            }
+          } else if (mScroll && mScroll.mode === 'dom-target') {
+            await sleep(noNew >= 2 ? 550 : 420);
+          } else {
+            await sleep(noNew === 0 ? 950 : (noNew < 3 ? 1150 : 1400));
+          }
         }
       };
 
@@ -2393,11 +2693,15 @@
           fallbackText: true
         }).items;
         const ordreSet = new Set(ordre);
+        const ordreTailSet = new Set(ordre.map(ox => {
+          const idxBar = ox.indexOf('|');
+          return idxBar >= 0 ? ox.slice(idxBar + 1) : ox;
+        }));
         const missedAtTop = topLus.some(it => {
           const tk = cleTexte(it.champs);
           if (!tk) return false;
           const k = pages ? (it.pageDataNum != null ? `p${it.pageDataNum}#${it.pos}|${tk}` : `#${it.pos}|${tk}`) : tk;
-          return !ordreSet.has(k) && !ordre.some(ox => ox.endsWith('|' + tk) || ox === tk);
+          return !ordreSet.has(k) && !ordreTailSet.has(tk);
         });
         if (missedAtTop) {
           await execSuspectSweep('Nouveau balayage complet depuis tout en haut…');

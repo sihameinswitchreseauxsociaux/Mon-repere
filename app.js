@@ -529,7 +529,7 @@ function openCloudSyncModal() {
   if (window.FB_SYNC) unsub = window.FB_SYNC.subscribe(() => draw());
   openModal('Synchro Google Drive', body, [{ label: 'Fermer', cls: 'pri', value: 1 }], { onclose: () => { unsub && unsub(); } });
 }
-const EXT_VER = '1.0.19';
+const EXT_VER = '1.0.20';
 function hasScannerExt() {
   return document.documentElement.dataset.enqueteScanner === '1';
 }
@@ -1398,7 +1398,7 @@ function openDynAssetsModal() {
     ]);
 }
 
-const foldMatch = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+const foldMatch = s => String(s || '').replace(/[\u200B-\u200F\u202A-\u202E\u2060\uFEFF\u00AD]/g, '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
 const SOLVING_BOOKS = new Map();
 const SOLVE_PROGRESS = new Map();
 const SOLVE_LISTENERS = new Set();
@@ -1517,17 +1517,49 @@ function parseJsonFromAiText(raw) {
   if (typeof raw === 'object') return raw;
   const s = String(raw).trim();
   if (!s) return null;
-  try { return JSON.parse(s); } catch (_) { }
-  const fence = s.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  if (fence && fence[1]) {
-    try { return JSON.parse(fence[1].trim()); } catch (_) { }
+  const tryParse = txt => {
+    const t = String(txt || '').trim();
+    if (!t) return null;
+    try { return JSON.parse(t); } catch (_) { }
+    try { return JSON.parse(t.replace(/,\s*([}\]])/g, '$1')); } catch (_) { }
+    return null;
+  };
+  const direct = tryParse(s);
+  if (direct) return direct;
+
+  const candidates = [];
+  const fenceRe = /```(?:json)?\s*([\s\S]*?)(?:```|$)/ig;
+  let fm;
+  while ((fm = fenceRe.exec(s)) !== null) {
+    const obj = tryParse(fm[1]);
+    if (obj && typeof obj === 'object') candidates.push(obj);
   }
-  const start = s.indexOf('{');
-  const end = s.lastIndexOf('}');
-  if (start >= 0 && end > start) {
-    try { return JSON.parse(s.slice(start, end + 1)); } catch (_) { }
+
+  let depth = 0, start = -1, inStr = false, esc = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (esc) { esc = false; continue; }
+    if (inStr) {
+      if (ch === '\\') esc = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') { inStr = true; continue; }
+    if (ch === '{') {
+      if (depth === 0) start = i;
+      depth++;
+    } else if (ch === '}' && depth > 0) {
+      depth--;
+      if (depth === 0 && start >= 0) {
+        const obj = tryParse(s.slice(start, i + 1));
+        if (obj && typeof obj === 'object') candidates.push(obj);
+        start = -1;
+      }
+    }
   }
-  return null;
+  if (!candidates.length) return null;
+  const preferred = [...candidates].reverse().find(o => o.verdict || typeof o.solved === 'boolean' || Array.isArray(o.rules) || typeof o.eliminated === 'boolean');
+  return preferred || candidates[candidates.length - 1];
 }
 function dataUrlToInlineImage(url) {
   if (typeof url !== 'string') return null;
@@ -1657,6 +1689,7 @@ function buildDynSuspectRecords(dyn) {
     const fields = {};
     if (s.champs && typeof s.champs === 'object') {
       for (const [ck, cv] of Object.entries(s.champs)) {
+        if (cv && typeof cv === 'object' && (cv.type === 'photo' || cv.type === 'image' || cv.type === 'group')) continue;
         const val = (cv && typeof cv === 'object') ? cv.value : cv;
         if (val != null && String(val).trim() !== '') fields[ck] = String(val).trim();
       }
@@ -1670,9 +1703,23 @@ function buildDynSuspectRecords(dyn) {
       fields[k2] = String(v2);
     }
     for (const fk of Object.keys(fields)) richKeysSet.add(fk);
+    const findFieldByRe = re => {
+      for (const [fk, fv] of Object.entries(fields)) {
+        if (re.test(foldMatch(fk)) && String(fv || '').trim()) return String(fv).trim();
+      }
+      return '';
+    };
+    const isCodeOrNum = v => {
+      const t = String(v || '').trim();
+      return !t || /^[\d\s\-_#.:/]+$/.test(t) || /^(?:code\s*[:#-]?\s*)?\d{3,}[-\s]?[a-z0-9]{1,3}$/i.test(t);
+    };
+    const fallbackTextField = Object.entries(fields).find(([fk, fv]) => {
+      if (/code|page|ordre|index|ancien|age|num|id|photo|badge|img/i.test(foldMatch(fk))) return false;
+      return typeof fv === 'string' && !isCodeOrNum(fv);
+    })?.[1] || Object.values(fields).find(v => typeof v === 'string' && v.trim()) || '';
     const nomVal = String(
-      s.nom || fields.Prénom || fields.Prenom || fields.Nom || fields.champ_1 || Object.values(fields).find(v => typeof v === 'string' && v.trim()) || ''
-    ).trim();
+      s.nom || findFieldByRe(/^(?:prenom|first_?name)$/) || findFieldByRe(/^(?:nom|name|suspect)$/) || findFieldByRe(/prenom|nom_complet|nom_suspect/) || fields.champ_1 || fallbackTextField || ''
+    ).replace(/[\u200B-\u200F\u202A-\u202E\u2060\uFEFF\u00AD]/g, '').trim();
     const badges = [...(s.badges || []), ...((s.badgeGroups || []).flat())]
       .filter(Boolean)
       .map(bg => baseName(String(bg)));
@@ -2309,51 +2356,220 @@ function describeViolatedRuleClause(rule, rec, records, clueItems) {
   return `il ne respecte pas l’un des indices de l’enquête`;
 }
 function findGuessRecord(vals, records, sc) {
-  if (!Array.isArray(vals) || !vals.length || !Array.isArray(records) || !records.length) return { rec: null, sameNameDiffPage: false };
+  if (!Array.isArray(vals) || !vals.length || !Array.isArray(records) || !records.length) {
+    return { rec: null, sameNameDiffPage: false, suggestions: [], totalScanned: Array.isArray(records) ? records.length : 0 };
+  }
   const fields = (sc && Array.isArray(sc.fields)) ? sc.fields : [];
-  let nameIdx = fields.findIndex(f => /prenom|nom/i.test(foldMatch(f)));
+  let nameIdx = fields.findIndex(f => /prenom|nom|name/i.test(foldMatch(f)));
   if (nameIdx < 0) nameIdx = 0;
   const pageIdx = fields.findIndex(f => /page/i.test(foldMatch(f)));
-  const guessNameNorm = foldMatch(vals[nameIdx] || vals[0] || '');
-  if (!guessNameNorm) return { rec: null, sameNameDiffPage: false };
-  const nameMatches = records.filter(r => r.nomNorm === guessNameNorm);
-  if (!nameMatches.length) return { rec: null, sameNameDiffPage: false };
-  if (pageIdx >= 0 && vals[pageIdx]) {
-    const pgM = String(vals[pageIdx]).match(/\d+/);
-    if (pgM) {
-      const pg = parseInt(pgM[0], 10);
-      const exactPage = nameMatches.find(r => Number(r.page_num) === pg);
-      if (exactPage) return { rec: exactPage, sameNameDiffPage: false };
+  const isPageLike = v => /^\s*(?:p\.?|page\s*)?\d+\s*$/i.test(String(v || '').trim());
+  const normCodeVal = v => foldMatch(String(v || '').replace(/^\s*(?:code|id|n°|num(?:ero)?)\s*[:#-]?\s*/i, '')).replace(/[^a-z0-9]/g, '');
+  const cleanTokens = v => foldMatch(v).replace(/[^a-z0-9]+/g, ' ').trim();
+  const hasWord = (hay, needle) => {
+    if (!hay || !needle) return false;
+    return (` ${hay} `).includes(` ${needle} `);
+  };
+  const editDist = (a, b) => {
+    const m = a.length, n = b.length;
+    if (!m) return n;
+    if (!n) return m;
+    if (Math.abs(m - n) > 3) return Math.abs(m - n);
+    let prev = Array.from({ length: n + 1 }, (_, i) => i);
+    for (let i = 1; i <= m; i++) {
+      const cur = [i];
+      for (let j = 1; j <= n; j++) {
+        const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+        cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost);
+      }
+      prev = cur;
+    }
+    return prev[n];
+  };
+
+  const guessNameRaw = String(vals[nameIdx] != null ? vals[nameIdx] : (vals[0] || '')).trim();
+  const guessNameNorm = foldMatch(guessNameRaw);
+  const guessNameClean = cleanTokens(guessNameRaw);
+  const guessPageRaw = pageIdx >= 0 ? String(vals[pageIdx] || '').trim() : '';
+  const guessPageNum = (guessPageRaw && isPageLike(guessPageRaw)) ? parseInt(guessPageRaw.match(/\d+/)[0], 10) : null;
+  const extraVals = vals
+    .map((v, i) => ({ i, raw: String(v || '').trim(), norm: foldMatch(v), code: normCodeVal(v), lbl: foldMatch(fields[i] || '') }))
+    .filter(x => x.raw && x.i !== nameIdx && !(x.i === pageIdx && guessPageNum != null));
+
+  const recFieldVals = r => Object.values(r.fields || {}).map(fv => String(fv || '').trim()).filter(Boolean);
+  const recMatchesCode = (r, gCode) => {
+    if (!gCode || gCode.length < 3) return false;
+    if (normCodeVal(r.sid) === gCode) return true;
+    return recFieldVals(r).some(fv => {
+      const fc = normCodeVal(fv);
+      return fc === gCode || (gCode.length >= 4 && fc.includes(gCode));
+    });
+  };
+  const recHasNameInAnyField = (r, targetNorm, targetClean) => {
+    if (!targetNorm) return false;
+    for (const fv of recFieldVals(r)) {
+      if (foldMatch(fv) === targetNorm) return true;
+      if (targetClean && cleanTokens(fv) === targetClean) return true;
+    }
+    return false;
+  };
+  const disambiguate = matches => {
+    if (!matches.length) return { rec: null, sameNameDiffPage: false };
+    if (guessPageNum != null) {
+      const exactPg = matches.find(r => Number(r.page_num) === guessPageNum);
+      if (exactPg) return { rec: exactPg, sameNameDiffPage: false };
       return { rec: null, sameNameDiffPage: true };
     }
+    for (const ev of extraVals) {
+      if (ev.code && ev.code.length >= 3) {
+        const hitC = matches.find(r => recMatchesCode(r, ev.code));
+        if (hitC) return { rec: hitC, sameNameDiffPage: false };
+      }
+      const hitF = matches.find(r => recFieldVals(r).some(fv => foldMatch(fv) === ev.norm));
+      if (hitF) return { rec: hitF, sameNameDiffPage: false };
+    }
+    return { rec: matches[0], sameNameDiffPage: false };
+  };
+
+  if (guessNameNorm) {
+    // 1. Exact normalized name match
+    const exact = records.filter(r => r.nomNorm === guessNameNorm);
+    if (exact.length) {
+      const d = disambiguate(exact);
+      if (d.rec || d.sameNameDiffPage) return d;
+    }
+    // 2. Cleaned alphanumeric token exact match (ignores punctuation/zero-width/separators)
+    if (guessNameClean) {
+      const tokExact = records.filter(r => cleanTokens(r.nom) === guessNameClean);
+      if (tokExact.length) {
+        const d = disambiguate(tokExact);
+        if (d.rec || d.sameNameDiffPage) return d;
+      }
+    }
   }
-  for (let i = 0; i < fields.length; i++) {
-    if (i === nameIdx || !vals[i]) continue;
-    const gVal = foldMatch(vals[i]);
-    const hit = nameMatches.find(r => Object.values(r.fields || {}).some(fv => foldMatch(fv) === gVal));
-    if (hit) return { rec: hit, sameNameDiffPage: false };
+
+  // 3. Unique code/ID match (e.g. "64569-X") even if name field differed/had a typo/prefix
+  for (const ev of extraVals) {
+    if (!ev.code || ev.code.length < 4 || !/\d/.test(ev.code)) continue;
+    const codeHits = records.filter(r => recMatchesCode(r, ev.code));
+    if (codeHits.length === 1) return { rec: codeHits[0], sameNameDiffPage: false };
+    if (codeHits.length > 1 && guessNameClean) {
+      const best = codeHits.find(r => hasWord(cleanTokens(r.nom), guessNameClean) || recHasNameInAnyField(r, guessNameNorm, guessNameClean));
+      if (best) return { rec: best, sameNameDiffPage: false };
+    }
   }
-  return { rec: nameMatches[0], sameNameDiffPage: false };
+
+  if (guessNameNorm) {
+    // 4. Exact match in any other field (in case nomVal picked the wrong field)
+    const fieldExact = records.filter(r => recHasNameInAnyField(r, guessNameNorm, guessNameClean));
+    if (fieldExact.length) {
+      const d = disambiguate(fieldExact);
+      if (d.rec || d.sameNameDiffPage) return d;
+    }
+    // 5. Whole-word match inside nom or any field (e.g. "Lutin Jarle", "12. Jarle", "Jarle · Confiserie")
+    if (guessNameClean && guessNameClean.length >= 2) {
+      const wordHits = records.filter(r => {
+        const rc = cleanTokens(r.nom);
+        if (hasWord(rc, guessNameClean)) return true;
+        if (rc.length >= 3 && hasWord(guessNameClean, rc)) return true;
+        return recFieldVals(r).some(fv => hasWord(cleanTokens(fv), guessNameClean));
+      });
+      if (wordHits.length) {
+        const d = disambiguate(wordHits);
+        if (d.rec || d.sameNameDiffPage) return d;
+      }
+    }
+    // 6. Substring fallback if the guess is unique and >= 3 chars
+    if (guessNameClean && guessNameClean.length >= 3) {
+      const subHits = records.filter(r => {
+        const rc = cleanTokens(r.nom);
+        return rc.includes(guessNameClean) || recFieldVals(r).some(fv => cleanTokens(fv).includes(guessNameClean));
+      });
+      if (subHits.length === 1) return { rec: subHits[0], sameNameDiffPage: false };
+      if (subHits.length > 1) {
+        const d = disambiguate(subHits);
+        if (d.rec) return d;
+      }
+    }
+  }
+
+  // 7. In case user swapped field order (name placed in another input)
+  for (const ev of extraVals) {
+    if (!ev.norm || /^\d+$/.test(ev.norm) || ev.norm.length < 3) continue;
+    const altHits = records.filter(r => r.nomNorm === ev.norm);
+    if (altHits.length === 1) return { rec: altHits[0], sameNameDiffPage: false };
+  }
+
+  // 8. Fuzzy typo tolerance (only if unambiguous or confirmed by code/page)
+  const scored = [];
+  if (guessNameClean && guessNameClean.length >= 3) {
+    const maxDist = guessNameClean.length >= 7 ? 2 : 1;
+    for (const r of records) {
+      const rc = cleanTokens(r.nom);
+      if (!rc) continue;
+      const d = editDist(guessNameClean, rc);
+      if (d <= 3) scored.push({ r, d });
+    }
+    scored.sort((a, b) => a.d - b.d);
+    const close = scored.filter(x => x.d <= maxDist).map(x => x.r);
+    if (close.length === 1) return { rec: close[0], sameNameDiffPage: false };
+    if (close.length > 1 && (guessPageNum != null || extraVals.length)) {
+      const d = disambiguate(close);
+      if (d.rec) return d;
+    }
+  }
+
+  const suggestions = [...new Set(scored.slice(0, 6).map(x => x.r.nom).filter(Boolean))];
+  return { rec: null, sameNameDiffPage: false, suggestions, totalScanned: records.length };
 }
-async function collectClueAuditPayload(b, dyn, clueItems, extraSuspectSid = '') {
+async function collectClueAuditPayload(b, dyn, clueItems, extraSuspectSid = '', opts = {}) {
+  const compact = !!(opts && opts.compact);
+  const maxImages = compact ? 18 : 28;
+  const maxTotalB64 = compact ? 2.4 * 1024 * 1024 : 4.8 * 1024 * 1024;
+  const visMaxDim = compact ? 640 : 860;
+  const visQuality = compact ? 0.68 : 0.78;
+  const visMaxBytes = compact ? 90000 : 170000;
+  const thumbMaxDim = compact ? 260 : 360;
+  const thumbMaxBytes = compact ? 28000 : 45000;
+
   const images = [];
-  const seenImgs = new Set();
+  const seenImgs = new Map();
   let totalB64 = 0;
-  const addImg = async (ref, maxDim = 960, quality = 0.78, maxBytes = 240000) => {
-    if (!ref || images.length >= 26) return 0;
+  const addImg = async (ref, maxDim = visMaxDim, quality = visQuality, maxBytes = visMaxBytes) => {
+    if (!ref) return 0;
     const raw = /^data:|^blob:|^https?:/i.test(ref) ? ref : (dynAssetUrl(dyn, ref) || '');
-    if (!raw || seenImgs.has(raw)) return 0;
+    if (!raw) return 0;
+    if (seenImgs.has(raw)) return seenImgs.get(raw);
+    if (images.length >= maxImages) return 0;
     const shrunk = await shrinkDataUrlForAi(raw, maxDim, quality, maxBytes);
     const inline = dataUrlToInlineImage(shrunk);
-    if (!inline || totalB64 + inline.data.length > 9 * 1024 * 1024) return 0;
-    seenImgs.add(raw);
+    if (!inline || totalB64 + inline.data.length > maxTotalB64) return 0;
     totalB64 += inline.data.length;
     images.push(inline);
-    return images.length;
+    const num = images.length;
+    seenImgs.set(raw, num);
+    return num;
   };
+
+  let portraitNum = 0;
+  const badgeImgNums = [];
+  if (extraSuspectSid && dyn && Array.isArray(dyn.suspects)) {
+    const rawS = dyn.suspects.find((s, k) => String(s && s.id != null ? s.id : `${(s && s.page_num) || 1}_${k + 1}`) === String(extraSuspectSid));
+    if (rawS) {
+      const ref = rawS.img || rawS.image_locale || rawS.photo || '';
+      if (ref) portraitNum = await addImg(ref, compact ? 480 : 640, compact ? 0.75 : 0.82, compact ? 95000 : 160000);
+      const rawBadges = [...(rawS.badges || []), ...((rawS.badgeGroups || []).flat())].filter(Boolean);
+      for (const bg of rawBadges.slice(0, 4)) {
+        const bn = await addImg(bg, 180, 0.8, 28000);
+        if (bn) badgeImgNums.push({ label: baseName(String(bg)), num: bn });
+      }
+    }
+  }
+
   const dynInds = Array.isArray(dyn && dyn.indices) ? dyn.indices : [];
   const bookClues = Array.isArray(b && b.clues) ? b.clues : [];
   const clueBlocks = [];
+  const missingVisualClues = [];
   for (let i = 0; i < clueItems.length; i++) {
     const ci = clueItems[i];
     const ind = dynInds[i] || {};
@@ -2361,40 +2577,126 @@ async function collectClueAuditPayload(b, dyn, clueItems, extraSuspectSid = '') 
     const lines = [`--- ${ci.titre} ---`];
     if (ci.texte) lines.push(ci.texte);
     if (ci.notes && ci.notes.length) lines.push('Notes: ' + ci.notes.join(' | '));
-    const vn = await addImg(ind.visuel || (bc && (bc.visuel || bc.img)));
-    if (vn) lines.push(`[Image jointe n°${vn} : visuel de l’indice ${ci.clueIndex}]`);
+
+    const visRef = ind.visuel || (bc && (bc.visuel || bc.img)) || '';
+    const vn = await addImg(visRef);
+    if (vn) lines.push(`[Image jointe n°${vn} : visuel complet de l’indice ${ci.clueIndex}]`);
+    else if (visRef) missingVisualClues.push(ci.clueIndex);
+
+    if (bc && bc.img && bc.img !== ind.visuel && bc.img !== bc.visuel) {
+      const extraVn = await addImg(bc.img);
+      if (extraVn) lines.push(`[Image jointe n°${extraVn} : image ajoutée à l’indice ${ci.clueIndex}]`);
+    }
+
     const indImgs = (Array.isArray(ind.images) && ind.images.length) ? ind.images : ((bc && Array.isArray(bc.items)) ? bc.items : []);
     if (indImgs.length) {
       const lbls = [];
       for (const im of indImgs) {
         const imRef = im.src || im.img || im.fichier || '';
-        const n = imRef ? await addImg(imRef, 400, 0.78, 50000) : 0;
-        lbls.push(`${im.label || ''}${n ? ` [Img n°${n}]` : ''}${im.actif ? ' [ACTIF]' : ''}`.trim());
+        const n = (!vn && imRef) ? await addImg(imRef, thumbMaxDim, 0.76, thumbMaxBytes) : 0;
+        const lbl = String(im.label || '').trim();
+        const tag = `${lbl}${n ? ` [Img n°${n}]` : ''}${im.actif ? ' [ACTIF]' : ''}`.trim();
+        if (tag) lbls.push(tag);
       }
       if (lbls.length) lines.push('Éléments visuels: ' + lbls.join(', '));
     }
+
     const cdp = ind.coup_de_pouce || (bc && bc.cdp) || null;
     if (cdp) {
       if (cdp.texte) lines.push(`[Coup de pouce] ${cdp.texte}`);
-      const cv = await addImg(cdp.visuel || cdp.img);
-      if (cv) lines.push(`[Image jointe n°${cv} : visuel coup de pouce ${ci.clueIndex}]`);
+      const cdpVisRef = cdp.visuel || cdp.img || '';
+      const cv = await addImg(cdpVisRef);
+      if (cv) lines.push(`[Image jointe n°${cv} : visuel complet du coup de pouce ${ci.clueIndex}]`);
       if (Array.isArray(cdp.images) && cdp.images.length) {
+        const cdpLbls = [];
         for (const im of cdp.images) {
           const imRef = im.src || im.img || im.fichier || '';
-          const n = imRef ? await addImg(imRef, 400, 0.78, 50000) : 0;
-          if (im.label || n) lines.push(`[Coup de pouce img] ${im.label || ''}${n ? ` [Img n°${n}]` : ''}`);
+          const n = (!cv && imRef) ? await addImg(imRef, thumbMaxDim, 0.76, thumbMaxBytes) : 0;
+          const lbl = String(im.label || '').trim();
+          const tag = `${lbl}${n ? ` [Img n°${n}]` : ''}${im.actif ? ' [ACTIF]' : ''}`.trim();
+          if (tag) cdpLbls.push(tag);
         }
+        if (cdpLbls.length) lines.push('[Coup de pouce éléments] ' + cdpLbls.join(', '));
       }
     }
     clueBlocks.push(lines.join('\n'));
   }
-  let portraitNum = 0;
-  if (extraSuspectSid && dyn && Array.isArray(dyn.suspects)) {
-    const rawS = dyn.suspects.find((s, k) => String(s && s.id != null ? s.id : `${(s && s.page_num) || 1}_${k + 1}`) === String(extraSuspectSid));
-    const ref = rawS && (rawS.img || rawS.image_locale || '');
-    if (ref) portraitNum = await addImg(ref, 640, 0.82, 160000);
+  return { clueBlocks, images, portraitNum, badgeImgNums, missingVisualClues, totalB64 };
+}
+
+function buildVerificationContextLines(rec, records, hasLineBreaks, hasRawPages) {
+  const lines = [];
+  const pageCounts = new Map();
+  const globalFieldFreq = new Map();
+  const pageFieldFreq = new Map();
+  const homonyms = [];
+  for (const x of records) {
+    pageCounts.set(x.page_num, (pageCounts.get(x.page_num) || 0) + 1);
+    if (x.nomNorm === rec.nomNorm) homonyms.push(x);
+    for (const [fk, fv] of Object.entries(x.fields || {})) {
+      const val = String(fv || '').trim();
+      if (!val) continue;
+      if (!globalFieldFreq.has(fk)) globalFieldFreq.set(fk, new Map());
+      const gm = globalFieldFreq.get(fk);
+      gm.set(val, (gm.get(val) || 0) + 1);
+      if (x.page_num === rec.page_num) {
+        if (!pageFieldFreq.has(fk)) pageFieldFreq.set(fk, new Map());
+        const pm = pageFieldFreq.get(fk);
+        pm.set(val, (pm.get(val) || 0) + 1);
+      }
+    }
   }
-  return { clueBlocks, images, portraitNum };
+
+  const pageSummary = [...pageCounts.entries()].sort((a, b) => a[0] - b[0]).map(([p, c]) => `p${p}:${c}`).join(', ');
+  lines.push(`Statistiques globales : ${records.length} suspects sur ${pageCounts.size} page(s) (${pageSummary}).`);
+  lines.push(`Occurrences du prénom « ${rec.nom} » dans toute l’enquête : ${homonyms.length} (${homonyms.slice(0, 12).map(x => `p${x.page_num}#${x.ordre_page}`).join(', ')}${homonyms.length > 12 ? '…' : ''}).`);
+
+  for (const [fk, pm] of pageFieldFreq.entries()) {
+    if (/code|ep/i.test(fk)) continue;
+    const entries = [...pm.entries()].sort((a, b) => b[1] - a[1]);
+    if (entries.length >= 1 && entries.length <= 24) {
+      lines.push(`Répartition page ${rec.page_num} (${fk}) : ${entries.map(([v, c]) => `${v} (${c})`).join(', ')}`);
+    }
+  }
+  for (const [fk, gm] of globalFieldFreq.entries()) {
+    if (/code|ep/i.test(fk)) continue;
+    const recVal = rec.fields && rec.fields[fk] != null ? String(rec.fields[fk]).trim() : '';
+    const entries = [...gm.entries()].sort((a, b) => b[1] - a[1]);
+    if (entries.length >= 1 && entries.length <= 16) {
+      lines.push(`Répartition globale (${fk}) : ${entries.map(([v, c]) => `${v} (${c})`).join(', ')}${recVal ? ` | candidat="${recVal}" (${gm.get(recVal) || 0}x au total)` : ''}`);
+    } else if (recVal) {
+      lines.push(`Valeur « ${fk}=${recVal} » présente ${gm.get(recVal) || 0} fois dans l’enquête.`);
+    }
+  }
+
+  const prv = rec.prevOnPageIdx >= 0 ? records[rec.prevOnPageIdx] : (rec.prevIdx >= 0 ? records[rec.prevIdx] : null);
+  const nxt = rec.nextOnPageIdx >= 0 ? records[rec.nextOnPageIdx] : (rec.nextIdx >= 0 ? records[rec.nextIdx] : null);
+  if (prv) lines.push(`Voisin précédent : ${formatSuspectDetailedLine(prv, records, hasLineBreaks, hasRawPages)}`);
+  if (nxt) lines.push(`Voisin suivant : ${formatSuspectDetailedLine(nxt, records, hasLineBreaks, hasRawPages)}`);
+
+  const compactRecLine = r => {
+    const fStr = Object.entries(r.fields || {}).map(([fk, fv]) => `${fk}=${fv}`).join(' ');
+    const bStr = r.badges && r.badges.length ? ` badges=[${r.badges.join(',')}]` : '';
+    const pos = `${hasRawPages || r.page_num > 1 ? `p${r.page_num} ` : ''}${hasLineBreaks ? `L${r.line_num}c${r.col_line} ` : ''}#${r.ordre_page}`;
+    return `[${r.sid}] ${r.nom} (${pos}) [len=${r.len},V=${r.vowelsCount},C=${r.consCount}${r.hasRepLetter ? ',rep' : ''}${r.hasConsecDouble ? ',consec' : ''}${r.lowerDesc.length ? `,desc=${r.lowerDesc.join('')}` : ''}]${fStr ? ' ' + fStr : ''}${bStr}`;
+  };
+
+  const pageMates = records.filter(x => x.page_num === rec.page_num);
+  if (pageMates.length) {
+    lines.push(`Suspects sur la page ${rec.page_num} (${pageMates.length}) :`);
+    lines.push(...pageMates.slice(0, 120).map(compactRecLine));
+    if (pageMates.length > 120) lines.push(`… (${pageMates.length - 120} autres sur la page)`);
+  }
+  const lineMates = hasLineBreaks ? pageMates.filter(x => x.line_num === rec.line_num) : [];
+  if (lineMates.length > 1) {
+    lines.push(`Suspects sur la même ligne (p${rec.page_num} L${rec.line_num}) : ${lineMates.map(x => x.nom).join(', ')}`);
+  }
+  if (records.length <= 150 && pageMates.length < records.length) {
+    const others = records.filter(x => x.page_num !== rec.page_num);
+    lines.push(`Autres suspects de l’enquête (${others.length}) :`);
+    lines.push(...others.map(compactRecLine));
+  }
+  return lines;
 }
 
 function buildSolutionObjectFromRecord(targetRec, dyn, sc, reasonTxt, modelId, effectiveRules = []) {
@@ -2436,15 +2738,20 @@ async function verifyUserGuessAgainstClues(b, dyn, sol, vals, sc) {
     return { status: 'uncertain', reason: `Impossible de vérifier ${shortTag} automatiquement sur ce type d’enquête.`, checks: [], rec: null };
   }
   const { records, hasLineBreaks, hasRawPages } = buildDynSuspectRecords(dyn);
-  const { rec, sameNameDiffPage } = findGuessRecord(vals, records, sc);
+  const findRes = findGuessRecord(vals, records, sc);
+  const { rec, sameNameDiffPage } = findRes;
   if (!rec) {
     if (sameNameDiffPage) {
       return { status: 'wrong_page', reason: `Ce n’est pas ${shortTag} : ce prénom ne se trouve pas sur cette page (vérifiez le numéro de page).`, checks: [], rec: null };
     }
-    return { status: 'not_found', reason: `Ce n’est pas ${shortTag} : ce suspect ne figure pas dans la liste de l’enquête.`, checks: [], rec: null };
+    const expectedTot = (b && b.suspectTotal) || (dyn && dyn.meta && dyn.meta.nb_attendu) || 0;
+    const scanNote = expectedTot && expectedTot > records.length ? ` (scan incomplet : ${records.length}/${expectedTot} suspects)` : ` (${records.length} suspects enregistrés)`;
+    const sugNote = (findRes.suggestions && findRes.suggestions.length) ? ` Noms proches : ${findRes.suggestions.slice(0, 4).join(', ')}.` : '';
+    return { status: 'not_found', reason: `« ${shortTag} » est introuvable dans les suspects enregistrés${scanNote}.${sugNote}`, checks: [], rec: null };
   }
   const recTag = `${rec.nom}${hasRawPages || rec.page_num > 1 ? ` (p. ${rec.page_num})` : ''}`;
   const clueItems = buildClueItemsForBook(b, dyn);
+  const syncSt = window.FB_SYNC && window.FB_SYNC.getState ? window.FB_SYNC.getState() : null;
   if (!navigator.onLine || !window.FB_SYNC || !window.FB_SYNC.callAi || !clueItems.length) {
     return {
       status: 'offline',
@@ -2453,56 +2760,110 @@ async function verifyUserGuessAgainstClues(b, dyn, sol, vals, sc) {
       rec
     };
   }
+  if (syncSt && !syncSt.signedIn) {
+    return {
+      status: 'offline',
+      reason: `Connectez-vous avec Google (« Synchro Drive ») pour confronter « ${recTag} » aux indices.`,
+      checks: [],
+      rec
+    };
+  }
 
-  const { clueBlocks, images, portraitNum } = await collectClueAuditPayload(b, dyn, clueItems, rec.sid);
-  const pageMates = records.filter(x => x.page_num === rec.page_num);
-  const lineMates = hasLineBreaks ? pageMates.filter(x => x.line_num === rec.line_num) : [];
+  let payload = await collectClueAuditPayload(b, dyn, clueItems, rec.sid, { compact: false });
   const cardLine = formatSuspectDetailedLine(rec, records, hasLineBreaks, hasRawPages);
+  const ctxLines = buildVerificationContextLines(rec, records, hasLineBreaks, hasRawPages);
 
-  const sys =
-    `Tu es un détective logicien impartial. Le joueur te soumet un suspect précis : CONFRONTE EN PRIORITÉ SA RÉPONSE AUX INDICES.\n` +
-    `MÉTHODE OBLIGATOIRE SUR TOUTE ENQUÊTE :\n` +
-    `1) Ne présuppose NI que le joueur a tort NI qu’il a raison. Ignore toute solution supposée ailleurs.\n` +
-    `2) Passe en revue CHAQUE indice n°1 à n°${clueItems.length} (texte, notes, coup de pouce, image jointe).\n` +
-    `3) Pour chaque indice : formule d’abord la contrainte exacte demandée (sur le suspect, son apparence, sa page, sa ligne ou ses voisins), puis confronte-la objectivement aux faits exacts de sa fiche${portraitNum ? ` et à son portrait (Image jointe n°${portraitNum})` : ''}.\n` +
-    `4) Fais 100 % confiance aux valeurs exactes pré-calculées : ep (épellation), lettres_uniques, code_lettres, code_dans_prenom, len, V (voyelles), C (consonnes), rep, consec, desc_min, prec, suivant.\n` +
-    `5) Ne déclare "eliminated" QUE si au moins un indice contredit factuellement CE suspect sans aucune ambiguïté.\n` +
-    `6) Si tous les indices passent (aucune contradiction), déclare "valid".\n\n` +
-    `Réponds STRICTEMENT en JSON valide (sans astérisques **) :\n` +
-    `{\n` +
-    `  "verdict": "valid" | "eliminated" | "uncertain",\n` +
-    `  "failedClueIndex": null,\n` +
-    `  "reason": "Phrase claire en français résumant la confrontation (commençant par « Ce n’est pas ${recTag} car ... » si eliminated).",\n` +
-    `  "checks": [{ "clue": 1, "status": "pass|fail|unknown", "detail": "Contrainte vs fait observé" }]\n` +
-    `}`;
+  const buildPromptAndSys = pl => {
+    const badgeDesc = pl.badgeImgNums.length
+      ? `Badges visuels du suspect : ${pl.badgeImgNums.map(x => `${x.label} (Image jointe n°${x.num})`).join(', ')}.`
+      : '';
+    const sys =
+      `Tu es un détective logicien impartial. Le joueur te soumet un suspect précis : CONFRONTE SA RÉPONSE À TOUS LES INDICES.\n` +
+      `MÉTHODE OBLIGATOIRE :\n` +
+      `1) Ne présuppose NI que le joueur a tort NI qu’il a raison. Ignore toute autre hypothèse.\n` +
+      `2) Évalue CHAQUE indice n°1 à n°${clueItems.length} dans l’ordre (texte, notes, coup de pouce, visuels joints).\n` +
+      `3) Pour un indice textuel/statistique/positionnel : utilise EXCLUSIVEMENT les faits pré-calculés (ep, lettres_uniques, code_lettres, code_dans_prenom, len, V, C, rep, consec, desc_min, prec, suivant, champs, badges, statistiques de page/homonymes) sans jamais recalculer de tête.\n` +
+      (pl.portraitNum
+        ? `4) Pour un indice visuel (couleur de tenue/vêtements, chapeau, objet tenu, coiffure, accessoire, symbole) : examine DIRECTEMENT l’Image jointe n°${pl.portraitNum} (portrait du suspect)${pl.badgeImgNums.length ? ' et les images de ses badges' : ''}, décris concrètement ce que tu vois (ex. couleur exacte de la tenue) et compare avec le visuel de l’indice.\n`
+        : `4) Aucun portrait photo sur ce suspect : appuie-toi uniquement sur ses données, badges et texte.\n`) +
+      `5) TRANCHE SYSTÉMATIQUEMENT : déclare "eliminated" dès qu’un indice contredit factuellement ce suspect, sinon "valid" si tous les indices passent.\n` +
+      `6) INTERDICTION de répondre "uncertain" ou "impossible de déterminer" lorsque les données et images nécessaires sont fournies : tu dois conclure "valid" ou "eliminated".\n\n` +
+      `Réponds STRICTEMENT en JSON valide (sans astérisques **, avec "checks" EN PREMIER) :\n` +
+      `{\n` +
+      `  "checks": [{ "clue": 1, "status": "pass|fail", "detail": "Règle demandée vs fait exact observé sur le suspect/portrait" }],\n` +
+      `  "verdict": "valid" | "eliminated",\n` +
+      `  "failedClueIndex": null,\n` +
+      `  "reason": "Phrase claire en français résumant la confrontation (commençant par « Ce n’est pas ${recTag} car ... » si eliminated)."\n` +
+      `}`;
 
-  const prmLines = [
-    `SUSPECT PROPOSÉ PAR LE JOUEUR : [${rec.sid}] ${recTag} | saisie : ${vals.filter(Boolean).join(' · ')}`,
-    portraitNum ? `PORTRAIT DU SUSPECT PROPOSÉ : Image jointe n°${portraitNum}.` : 'PORTRAIT : non disponible ou enquête sans image de portrait.',
-    '',
-    `=== TOUS LES INDICES (${clueItems.length}) ===`,
-    ...clueBlocks,
-    '',
-    `=== FICHE EXACTE DU SUSPECT PROPOSÉ ===`,
-    cardLine,
-    pageMates.length ? `Suspects sur la page ${rec.page_num} (${pageMates.length}) : ${pageMates.slice(0, 140).map(x => x.nom).join(', ')}${pageMates.length > 140 ? '…' : ''}` : '',
-    lineMates.length > 1 ? `Suspects sur la même ligne (p${rec.page_num} L${rec.line_num}) : ${lineMates.map(x => x.nom).join(', ')}` : ''
-  ].filter(Boolean);
+    const prmLines = [
+      `SUSPECT PROPOSÉ : [${rec.sid}] ${recTag} | saisie : ${vals.filter(Boolean).join(' · ')}`,
+      pl.portraitNum ? `PORTRAIT DU SUSPECT PROPOSÉ : Image jointe n°${pl.portraitNum}.` : 'PORTRAIT : enquête sans image de portrait.',
+      badgeDesc,
+      '',
+      `=== FICHE EXACTE DU SUSPECT PROPOSÉ ===`,
+      cardLine,
+      '',
+      `=== CONTEXTE, VOISINS ET STATISTIQUES ===`,
+      ...ctxLines,
+      '',
+      `=== TOUS LES INDICES (${clueItems.length}) ===`,
+      ...pl.clueBlocks
+    ].filter(Boolean);
+    return { sys, prompt: prmLines.join('\n') };
+  };
 
   const pref = (S.settings && S.settings.solverModel && S.settings.solverModel !== 'auto') ? [S.settings.solverModel] : [];
   const modelsToTry = [...new Set([...pref, 'gemini-3.8-flash', 'gemini-3.5-flash-lite'])].filter(m => !isModelRateLimited(m));
   if (!modelsToTry.length) modelsToTry.push('gemini-3.5-flash-lite');
 
-  for (const modelId of modelsToTry) {
+  let bestUncertain = null;
+  let lastWorkerErr = '';
+  let sawRateLimit = false;
+  let sawAuthErr = false;
+  let triedCompact = false;
+
+  for (let mi = 0; mi < modelsToTry.length; mi++) {
+    const modelId = modelsToTry[mi];
     try {
-      const res = await window.FB_SYNC.callAi({ model: modelId, system: sys, prompt: prmLines.join('\n'), images, jsonMode: false });
+      const { sys, prompt } = buildPromptAndSys(payload);
+      let res = await window.FB_SYNC.callAi({ model: modelId, system: sys, prompt, images: payload.images, jsonMode: false });
       if (res && res.ok === false) {
-        if (res.code === 'rate_limit' || isRateLimitMsg(res.error || '')) { markModelRateLimited(modelId); continue; }
+        if (res.code === 'too_large' && !triedCompact) {
+          triedCompact = true;
+          payload = await collectClueAuditPayload(b, dyn, clueItems, rec.sid, { compact: true });
+          mi--;
+          continue;
+        }
+        if (res.code === 'rate_limit' || isRateLimitMsg(res.error || '')) {
+          sawRateLimit = true;
+          markModelRateLimited(modelId);
+          continue;
+        }
+        lastWorkerErr = res.error || '';
         continue;
       }
       clearModelRateLimited(modelId);
-      const raw = res && (res.text || res.output || res.result || res.raw || '');
-      const parsed = parseJsonFromAiText(raw) || (res && res.verdict ? res : null);
+      const extractRaw = r => (r && (r.text || r.output || r.result || r.answer || r.raw || r.candidates?.[0]?.content?.parts?.[0]?.text)) || '';
+      let raw = extractRaw(res);
+      let parsed = parseJsonFromAiText(raw) || (res && res.verdict ? res : null);
+
+      if ((!parsed || !parsed.verdict) && raw) {
+        const mv = cleanAiPlainText(raw).match(/\b(?:verdict|résultat)\s*[:=]\s*["']?(valid|valide|eliminated|elimine|éliminé)["']?/i);
+        if (mv) {
+          const isElim = /elim|élim/i.test(mv[1]);
+          parsed = { verdict: isElim ? 'eliminated' : 'valid', reason: cleanAiPlainText(raw).slice(0, 260), checks: [] };
+        }
+      }
+      if (!parsed || !parsed.verdict) {
+        try {
+          const resJson = await window.FB_SYNC.callAi({ model: modelId, system: sys, prompt, images: payload.images, jsonMode: true });
+          if (resJson && resJson.ok !== false) {
+            raw = extractRaw(resJson);
+            parsed = parseJsonFromAiText(raw) || (resJson && resJson.verdict ? resJson : null);
+          }
+        } catch (_) { }
+      }
       if (!parsed || !parsed.verdict) continue;
 
       const checks = Array.isArray(parsed.checks)
@@ -2513,8 +2874,13 @@ async function verifyUserGuessAgainstClues(b, dyn, sol, vals, sc) {
           }))
         : [];
       const hasAnyFail = checks.some(c => c.status === 'fail');
+      const hasAnyUnknown = checks.some(c => c.status === 'unknown' || c.status === 'uncertain');
       let verdict = String(parsed.verdict).toLowerCase().trim();
+      if (verdict === 'valide') verdict = 'valid';
+      if (/^elim|^élim/.test(verdict)) verdict = 'eliminated';
       if (verdict === 'valid' && hasAnyFail) verdict = 'eliminated';
+      if (verdict === 'uncertain' && hasAnyFail) verdict = 'eliminated';
+      else if (verdict === 'uncertain' && checks.length >= clueItems.length && !hasAnyFail && !hasAnyUnknown) verdict = 'valid';
 
       const reasonClean = cleanAiPlainText(parsed.reason || '');
       if (verdict === 'valid') {
@@ -2531,7 +2897,7 @@ async function verifyUserGuessAgainstClues(b, dyn, sol, vals, sc) {
           || (failCheck ? `Ce n’est pas ${recTag} car (Indice ${failCheck.clue}) : ${failCheck.detail}` : `Ce n’est pas ${recTag} car un indice l’élimine.`);
         return { status: 'eliminated', reason: msg, checks, rec };
       }
-      return {
+      bestUncertain = {
         status: 'uncertain',
         reason: reasonClean || `La confrontation des indices avec « ${recTag} » reste incertaine sur au moins un point.`,
         checks,
@@ -2539,11 +2905,34 @@ async function verifyUserGuessAgainstClues(b, dyn, sol, vals, sc) {
       };
     } catch (err) {
       console.warn('verifyUserGuessAgainstClues error on', modelId, err);
+      const code = String(err?.code || '').toLowerCase();
+      const status = Number(err?.status || 0);
+      const msg = String(err?.message || '');
+      if ((code === 'too_large' || status === 413) && !triedCompact) {
+        triedCompact = true;
+        payload = await collectClueAuditPayload(b, dyn, clueItems, rec.sid, { compact: true });
+        mi--;
+        continue;
+      }
+      if (code === 'not_signed_in' || status === 401) { sawAuthErr = true; break; }
+      if (code === 'rate_limit' || status === 429 || isRateLimitMsg(msg)) {
+        sawRateLimit = true;
+        markModelRateLimited(modelId);
+        continue;
+      }
+      lastWorkerErr = msg;
     }
   }
+  if (bestUncertain) return bestUncertain;
+  if (sawAuthErr) {
+    return { status: 'offline', reason: `Connectez-vous avec Google (« Synchro Drive ») pour vérifier « ${recTag} ».`, checks: [], rec };
+  }
+  if (sawRateLimit) {
+    return { status: 'rate_limit', reason: `Service IA momentanément saturé pour « ${recTag} ». Réessayez dans quelques instants.`, checks: [], rec };
+  }
   return {
-    status: 'uncertain',
-    reason: `Impossible de finaliser la confrontation de « ${recTag} » avec les indices pour le moment.`,
+    status: 'rate_limit',
+    reason: lastWorkerErr || `Impossible de joindre le service d’analyse pour « ${recTag} » pour le moment. Réessayez dans un instant.`,
     checks: [],
     rec
   };
@@ -2563,13 +2952,21 @@ async function contestGuessWithAi(b, dyn, sol, vals, sc, prevReason = '', userNo
     return { status: 'inconclusive', explanation: 'Connexion Internet requise pour lancer une contre-vérification.' };
   }
   const { records, hasLineBreaks, hasRawPages } = buildDynSuspectRecords(dyn);
-  const { rec, sameNameDiffPage } = findGuessRecord(vals, records, sc);
+  const findRes = findGuessRecord(vals, records, sc);
+  const { rec, sameNameDiffPage } = findRes;
   if (!rec) {
+    if (sameNameDiffPage) {
+      return {
+        status: 'user_wrong',
+        explanation: `Le prénom « ${shortTag} » existe bien, mais pas sur la page indiquée.`
+      };
+    }
+    const expectedTot = (b && b.suspectTotal) || (dyn && dyn.meta && dyn.meta.nb_attendu) || 0;
+    const scanNote = expectedTot && expectedTot > records.length ? ` (scan incomplet : ${records.length}/${expectedTot} suspects enregistrés)` : ` (${records.length} suspects enregistrés)`;
+    const sugNote = (findRes.suggestions && findRes.suggestions.length) ? ` Noms proches : ${findRes.suggestions.slice(0, 4).join(', ')}.` : '';
     return {
-      status: 'user_wrong',
-      explanation: sameNameDiffPage
-        ? `Le prénom « ${shortTag} » existe bien, mais pas sur la page indiquée.`
-        : `Le suspect « ${shortTag} » ne figure pas dans la liste des suspects scannés.`
+      status: 'inconclusive',
+      explanation: `« ${shortTag} » n’a pas été retrouvé dans les fiches enregistrées${scanNote}.${sugNote} Vérifiez l’orthographe ou que le scan contient bien tous les suspects.`
     };
   }
   const recTag = `${rec.nom}${hasRawPages || rec.page_num > 1 ? ` (p. ${rec.page_num})` : ''}`;
@@ -2582,68 +2979,86 @@ async function contestGuessWithAi(b, dyn, sol, vals, sc, prevReason = '', userNo
   const solRec = sol && sol.sid ? records.find(x => x.sid === String(sol.sid)) : (sol && sol.name ? records.find(x => x.nomNorm === foldMatch(sol.name)) : null);
   const violsSol = solRec ? findViolatedRuleObjectsForRecord(solRec, records, mergedRules) : [];
 
-  const clueBlocks = (await collectClueAuditPayload(b, dyn, clueItems, rec.sid));
-  const images = clueBlocks.images;
-  const portraitNum = clueBlocks.portraitNum;
+  let payload = await collectClueAuditPayload(b, dyn, clueItems, rec.sid, { compact: false });
+  const ctxLines = buildVerificationContextLines(rec, records, hasLineBreaks, hasRawPages);
 
-  const pageMates = records.filter(x => x.page_num === rec.page_num);
   const candidatesPool = records.length <= 220
     ? records
-    : [rec, ...(solRec && solRec.sid !== rec.sid ? [solRec] : []), ...pageMates.filter(x => x.sid !== rec.sid)].slice(0, 140);
+    : [rec, ...(solRec && solRec.sid !== rec.sid ? [solRec] : []), ...records.filter(x => x.page_num === rec.page_num && x.sid !== rec.sid)].slice(0, 140);
 
-  const sys =
-    `Tu es un arbitre logique impartial de haut niveau pour une enquête du Club des Enquêteurs.\n` +
-    `Le joueur CONTESTE l’analyse sur sa proposition « ${recTag} » (${vals.filter(Boolean).join(' · ')}).\n` +
-    `MÉTHODE RIGOUREUSE OBLIGATOIRE :\n` +
-    `1) Confronte EN PRIORITÉ le suspect du joueur à CHAQUE indice 1 à ${clueItems.length} (textes, images, coups de pouce${portraitNum ? `, et son portrait Image jointe n°${portraitNum}` : ''}).\n` +
-    `2) Reconnais IMMÉDIATEMENT toute erreur d’analyse antérieure (lettres, code, voyelles, voisin, apparence, logique).\n` +
-    `3) Fais 100 % confiance aux valeurs exactes pré-calculées : ep, lettres_uniques, code_lettres, code_dans_prenom, len, V, C, rep, consec, desc_min, prec, suivant.\n` +
-    `Réponds UNIQUEMENT en JSON valide de la forme :\n` +
-    `{\n` +
-    `  "verdict": "user_right" | "user_wrong" | "new_solution" | "inconclusive",\n` +
-    `  "explanation": "Explication factuelle indice par indice (sans astérisques **).",\n` +
-    `  "correctedSid": "sid exact si user_right ou new_solution, sinon vide",\n` +
-    `  "correctedName": "nom exact si user_right ou new_solution, sinon vide"\n` +
-    `}`;
+  const buildContestReq = pl => {
+    const badgeDesc = pl.badgeImgNums.length
+      ? `Badges visuels du suspect : ${pl.badgeImgNums.map(x => `${x.label} (Image jointe n°${x.num})`).join(', ')}.`
+      : '';
+    const sys =
+      `Tu es un arbitre logique impartial de haut niveau pour une enquête du Club des Enquêteurs.\n` +
+      `Le joueur CONTESTE l’analyse sur sa proposition « ${recTag} » (${vals.filter(Boolean).join(' · ')}).\n` +
+      `MÉTHODE RIGOUREUSE OBLIGATOIRE :\n` +
+      `1) Confronte EN PRIORITÉ le suspect du joueur à CHAQUE indice 1 à ${clueItems.length} (textes, visuels, coups de pouce${pl.portraitNum ? `, et son portrait Image jointe n°${pl.portraitNum}` : ''}).\n` +
+      `2) Reconnais IMMÉDIATEMENT toute erreur d’analyse antérieure (lettres, code, voyelles, voisin, apparence/tenue, statistiques, logique).\n` +
+      `3) Fais 100 % confiance aux valeurs exactes pré-calculées : ep, lettres_uniques, code_lettres, code_dans_prenom, len, V, C, rep, consec, desc_min, prec, suivant.\n` +
+      `4) Tranche clairement ("user_right", "user_wrong" ou "new_solution") : ne te réfugie pas derrière "inconclusive" si les indices et images sont présents.\n` +
+      `Réponds UNIQUEMENT en JSON valide de la forme :\n` +
+      `{\n` +
+      `  "checks": [{ "clue": 1, "status": "pass|fail", "detail": "..." }],\n` +
+      `  "verdict": "user_right" | "user_wrong" | "new_solution" | "inconclusive",\n` +
+      `  "explanation": "Explication factuelle indice par indice (sans astérisques **).",\n` +
+      `  "correctedSid": "sid exact si user_right ou new_solution, sinon vide",\n` +
+      `  "correctedName": "nom exact si user_right ou new_solution, sinon vide"\n` +
+      `}`;
 
-  const prmLines = [
-    `PROPOSITION CONTESTÉE PAR LE JOUEUR : [${rec.sid}] ${recTag} | valeurs saisies : ${vals.filter(Boolean).join(' · ')}`,
-    portraitNum ? `PORTRAIT DU SUSPECT CONTESTÉ : Image jointe n°${portraitNum}.` : '',
-    prevReason ? `MOTIF DE REJET PRÉCÉDENT (CONTESTÉ) : ${prevReason}` : '',
-    userNote ? `ARGUMENT DU JOUEUR : ${userNote}` : '',
-    solRec
-      ? `ANCIENNE SOLUTION ENREGISTRÉE : ${formatSuspectDetailedLine(solRec, records, hasLineBreaks, hasRawPages)}${violsSol.length ? ` [viole : ${violsSol.map(v => v.detail).join(' ; ')}]` : ''}`
-      : '',
-    '',
-    `=== TOUS LES INDICES (${clueItems.length}) ===`,
-    ...clueBlocks.clueBlocks,
-    '',
-    `=== FICHE EXACTE DU SUSPECT CONTESTÉ ===`,
-    formatSuspectDetailedLine(rec, records, hasLineBreaks, hasRawPages),
-    pageMates.length ? `Prénoms sur la page ${rec.page_num} : ${pageMates.slice(0, 140).map(x => x.nom).join(', ')}` : '',
-    '',
-    `=== SUSPECTS DE RÉFÉRENCE (${candidatesPool.length} sur ${records.length}) ===`,
-    ...candidatesPool.map(r => formatSuspectDetailedLine(r, records, hasLineBreaks, hasRawPages))
-  ].filter(Boolean);
+    const prmLines = [
+      `PROPOSITION CONTESTÉE PAR LE JOUEUR : [${rec.sid}] ${recTag} | valeurs saisies : ${vals.filter(Boolean).join(' · ')}`,
+      pl.portraitNum ? `PORTRAIT DU SUSPECT CONTESTÉ : Image jointe n°${pl.portraitNum}.` : '',
+      badgeDesc,
+      prevReason ? `MOTIF DE REJET PRÉCÉDENT (CONTESTÉ) : ${prevReason}` : '',
+      userNote ? `ARGUMENT DU JOUEUR : ${userNote}` : '',
+      solRec
+        ? `ANCIENNE SOLUTION ENREGISTRÉE : ${formatSuspectDetailedLine(solRec, records, hasLineBreaks, hasRawPages)}${violsSol.length ? ` [viole : ${violsSol.map(v => v.detail).join(' ; ')}]` : ''}`
+        : '',
+      '',
+      `=== FICHE EXACTE DU SUSPECT CONTESTÉ ===`,
+      formatSuspectDetailedLine(rec, records, hasLineBreaks, hasRawPages),
+      '',
+      `=== CONTEXTE, VOISINS ET STATISTIQUES ===`,
+      ...ctxLines,
+      '',
+      `=== TOUS LES INDICES (${clueItems.length}) ===`,
+      ...pl.clueBlocks,
+      '',
+      `=== SUSPECTS DE RÉFÉRENCE (${candidatesPool.length} sur ${records.length}) ===`,
+      ...candidatesPool.map(r => formatSuspectDetailedLine(r, records, hasLineBreaks, hasRawPages))
+    ].filter(Boolean);
+    return { sys, prompt: prmLines.join('\n') };
+  };
 
   const modelsToTry = ['gemini-3.8-flash', 'gemini-3.5-flash-lite'].filter(m => !isModelRateLimited(m));
   if (!modelsToTry.length) modelsToTry.push('gemini-3.5-flash-lite');
 
-  for (const modelId of modelsToTry) {
+  let triedCompact = false;
+  for (let mi = 0; mi < modelsToTry.length; mi++) {
+    const modelId = modelsToTry[mi];
     try {
+      const { sys, prompt } = buildContestReq(payload);
       const res = await window.FB_SYNC.callAi({
         model: modelId,
         system: sys,
-        prompt: prmLines.join('\n'),
-        images,
+        prompt,
+        images: payload.images,
         jsonMode: false
       });
       if (res && res.ok === false) {
+        if (res.code === 'too_large' && !triedCompact) {
+          triedCompact = true;
+          payload = await collectClueAuditPayload(b, dyn, clueItems, rec.sid, { compact: true });
+          mi--;
+          continue;
+        }
         if (res.code === 'rate_limit' || isRateLimitMsg(res.error || '')) { markModelRateLimited(modelId); continue; }
         return { status: 'inconclusive', explanation: res.error || 'Contre-vérification indisponible pour le moment.' };
       }
       clearModelRateLimited(modelId);
-      const textCandidate = res && (res.text || res.output || res.result || res.answer || res.raw || '');
+      const textCandidate = res && (res.text || res.output || res.result || res.answer || res.raw || res.candidates?.[0]?.content?.parts?.[0]?.text || '');
       const parsed = parseJsonFromAiText(textCandidate) || (res && res.verdict ? res : null);
       if (!parsed || !parsed.verdict) continue;
 
@@ -2688,6 +3103,17 @@ async function contestGuessWithAi(b, dyn, sol, vals, sc, prevReason = '', userNo
       return { status: verdict === 'user_wrong' ? 'user_wrong' : 'inconclusive', explanation };
     } catch (err) {
       console.warn('contestGuessWithAi error on', modelId, err);
+      const code = String(err?.code || '').toLowerCase();
+      const status = Number(err?.status || 0);
+      if ((code === 'too_large' || status === 413) && !triedCompact) {
+        triedCompact = true;
+        payload = await collectClueAuditPayload(b, dyn, clueItems, rec.sid, { compact: true });
+        mi--;
+        continue;
+      }
+      if (code === 'rate_limit' || status === 429 || isRateLimitMsg(err?.message || '')) {
+        markModelRateLimited(modelId);
+      }
     }
   }
   return { status: 'inconclusive', explanation: 'Impossible de finaliser la contre-vérification (service occupé ou hors ligne).' };
@@ -6142,6 +6568,7 @@ async function openValidate() {
   let errReduceMsg = '';
   let contestState = null;
   let isCheckingGuess = false;
+  let wantFocusStep1 = step === 1;
   const body = h('div', {}); const mf = [];
   let m = null;
 
@@ -6388,11 +6815,17 @@ async function openValidate() {
         if (S.settings.backupDays) setTimeout(() => backupPrompt('end'), 900);
         return;
       }
-      if (checkRes && checkRes.status === 'offline' && (!sol || !sol.solved)) {
-        b.draftAttempt = { values: [...vals], name: gName, idVal: gId };
-        changed(true);
-        step = 2;
-        lastVerifyErr = null;
+      if (checkRes && (checkRes.status === 'offline' || checkRes.status === 'rate_limit')) {
+        if (checkRes.status === 'offline' && (!sol || !sol.solved)) {
+          b.draftAttempt = { values: [...vals], name: gName, idVal: gId };
+          changed(true);
+          step = 2;
+          lastVerifyErr = null;
+          renderStep();
+          return;
+        }
+        toast(checkRes.reason || 'Service IA momentanément indisponible. Réessayez dans un instant.', 4200);
+        step = 1;
         renderStep();
         return;
       }
@@ -6406,13 +6839,25 @@ async function openValidate() {
       contestState = null;
       draft = { values: sc.fields.map(() => ''), name: '', idVal: '' };
       step = 1;
+      wantFocusStep1 = false;
       renderStep();
     };
 
     if (step === 1) {
       const aidHelper = getDynAidHelpers();
       const inputs = sc.fields.map((lbl, i) =>
-        h('input', { type: 'text', placeholder: lbl + '…', value: draft.values[i] || '', disabled: isCheckingGuess, style: 'font-size:17px' }));
+        h('input', {
+          type: 'text',
+          placeholder: lbl + '…',
+          value: draft.values[i] || '',
+          disabled: isCheckingGuess,
+          style: 'font-size:17px',
+          oninput: e => {
+            draft.values[i] = e.target.value;
+            draft.name = draft.values[0] || '';
+            draft.idVal = draft.values.slice(1).filter(Boolean).join(' · ');
+          }
+        }));
       const confirmGuessedSuspect = async vals => {
         const gName = (vals && vals[0]) || '';
         const gId = (vals || []).slice(1).filter(Boolean).join(' · ');
@@ -6576,7 +7021,15 @@ async function openValidate() {
           }
         }
       ]);
-      setTimeout(() => !isCheckingGuess && inputs[0] && inputs[0].focus(), 80);
+      if (wantFocusStep1 && !isCheckingGuess) {
+        wantFocusStep1 = false;
+        setTimeout(() => {
+          if (m && document.body.contains(m.el) && step === 1 && !isCheckingGuess && inputs[0]) {
+            const act = document.activeElement;
+            if (!act || act === document.body || !m.el.contains(act)) inputs[0].focus();
+          }
+        }, 80);
+      }
     } else {
       const isSolvingNow = SOLVING_BOOKS.has(b.id);
       const progNow = SOLVE_PROGRESS.get(b.id);
@@ -6662,11 +7115,21 @@ async function openValidate() {
   m = openModal('Valider le suspect', body, mf.map(bt => ({ ...bt, fn: bt.close === false ? async () => { await bt.fn(m); return false; } : bt.fn })));
   const onSolveValidate = id => {
     if (id !== b.id || !m || !document.body.contains(m.el)) return;
-    resolveBookSolution(b).then(nextSol => { sol = nextSol; renderStep(); });
+    resolveBookSolution(b).then(nextSol => {
+      sol = nextSol;
+      if (!m || !document.body.contains(m.el)) return;
+      if (step === 1) {
+        const act = document.activeElement;
+        const typingInModal = act && m.el.contains(act) && (act.tagName === 'INPUT' || act.tagName === 'TEXTAREA');
+        if (typingInModal || isCheckingGuess) return;
+      }
+      if (step === 'done') return;
+      renderStep();
+    });
   };
   const tickValidate = setInterval(() => {
     if (!m || !document.body.contains(m.el)) { clearInterval(tickValidate); return; }
-    if (SOLVING_BOOKS.has(b.id)) renderStep();
+    if (SOLVING_BOOKS.has(b.id) && step !== 1 && step !== 'done') renderStep();
   }, 1000);
   SOLVE_LISTENERS.add(onSolveValidate);
   m.promise.finally(() => { SOLVE_LISTENERS.delete(onSolveValidate); clearInterval(tickValidate); });
