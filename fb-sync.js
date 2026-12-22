@@ -329,33 +329,44 @@ async function loadMetaStats() {
 }
 
 /* ---------------------------------------------------------------- Worker API & durable token */
-async function workerFetch(path, body = {}, { retryAuth = true } = {}) {
+async function workerFetch(path, body = {}, { retryAuth = true, timeoutMs } = {}) {
   if (!currentUser) {
     const err = new Error('Connectez-vous d’abord avec Google.');
     err.code = 'not_signed_in';
     throw err;
   }
+  const waitMs = timeoutMs || (path === '/ai' ? 60000 : 25000);
+  const doPost = async token => {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), waitMs);
+    try {
+      return await fetch(`${WORKER_URL}${path}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify(body),
+        signal: ctrl.signal
+      });
+    } catch (err) {
+      if (err?.name === 'AbortError') {
+        const te = new Error(`Délai dépassé (${Math.round(waitMs / 1000)} s) — l’IA met trop de temps à répondre.`);
+        te.code = 'timeout';
+        throw te;
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
   const idToken = await currentUser.getIdToken(false);
-  const resp = await fetch(`${WORKER_URL}${path}`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${idToken}`
-    },
-    body: JSON.stringify(body)
-  });
+  const resp = await doPost(idToken);
   const data = await resp.json().catch(() => ({}));
   if (resp.status === 401 && retryAuth && !data.code) {
     // ID token Firebase éventuellement expiré : rafraîchit une fois
     const freshToken = await currentUser.getIdToken(true);
-    const resp2 = await fetch(`${WORKER_URL}${path}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${freshToken}`
-      },
-      body: JSON.stringify(body)
-    });
+    const resp2 = await doPost(freshToken);
     const data2 = await resp2.json().catch(() => ({}));
     if (!resp2.ok) {
       const err = new Error(data2.error || `Erreur Worker (${resp2.status})`);

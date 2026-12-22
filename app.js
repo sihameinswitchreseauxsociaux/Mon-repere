@@ -2814,7 +2814,7 @@ async function verifyUserGuessAgainstClues(b, dyn, sol, vals, sc) {
   };
 
   const pref = (S.settings && S.settings.solverModel && S.settings.solverModel !== 'auto') ? [S.settings.solverModel] : [];
-  const modelsToTry = [...new Set([...pref, 'gemini-3.8-flash', 'gemini-3.5-flash-lite'])].filter(m => !isModelRateLimited(m));
+  const modelsToTry = [...new Set([...pref, 'gemini-3.5-flash-lite', 'gemini-3.8-flash'])].filter(m => !isModelRateLimited(m));
   if (!modelsToTry.length) modelsToTry.push('gemini-3.5-flash-lite');
 
   let bestUncertain = null;
@@ -2829,18 +2829,25 @@ async function verifyUserGuessAgainstClues(b, dyn, sol, vals, sc) {
       const { sys, prompt } = buildPromptAndSys(payload);
       let res = await window.FB_SYNC.callAi({ model: modelId, system: sys, prompt, images: payload.images, jsonMode: false });
       if (res && res.ok === false) {
-        if (res.code === 'too_large' && !triedCompact) {
+        const resCode = String(res.code || '').toLowerCase();
+        const resStatus = Number(res.status || 0);
+        if (resCode === 'not_signed_in' || resStatus === 401) {
+          sawAuthErr = true;
+          break;
+        }
+        if ((resCode === 'too_large' || resStatus === 413 || resStatus >= 500) && !triedCompact && payload.images.length > 0) {
           triedCompact = true;
           payload = await collectClueAuditPayload(b, dyn, clueItems, rec.sid, { compact: true });
           mi--;
           continue;
         }
-        if (res.code === 'rate_limit' || isRateLimitMsg(res.error || '')) {
+        if (resCode === 'rate_limit' || isRateLimitMsg(res.error || '')) {
           sawRateLimit = true;
           markModelRateLimited(modelId);
+          lastWorkerErr = res.error || lastWorkerErr;
           continue;
         }
-        lastWorkerErr = res.error || '';
+        lastWorkerErr = res.error || `Erreur du service d’analyse (${resStatus || resCode || 'inconnue'}).`;
         continue;
       }
       clearModelRateLimited(modelId);
@@ -2861,10 +2868,19 @@ async function verifyUserGuessAgainstClues(b, dyn, sol, vals, sc) {
           if (resJson && resJson.ok !== false) {
             raw = extractRaw(resJson);
             parsed = parseJsonFromAiText(raw) || (resJson && resJson.verdict ? resJson : null);
+          } else if (resJson && resJson.error) {
+            lastWorkerErr = resJson.error;
           }
-        } catch (_) { }
+        } catch (eJson) {
+          if (eJson && eJson.message) lastWorkerErr = eJson.message;
+        }
       }
-      if (!parsed || !parsed.verdict) continue;
+      if (!parsed || !parsed.verdict) {
+        lastWorkerErr = lastWorkerErr || (raw
+          ? `L’IA n’a pas renvoyé un verdict exploitable pour « ${recTag} ».`
+          : `L’IA a renvoyé une réponse vide pour « ${recTag} ».`);
+        continue;
+      }
 
       const checks = Array.isArray(parsed.checks)
         ? parsed.checks.map((c, idx) => ({
@@ -2908,7 +2924,7 @@ async function verifyUserGuessAgainstClues(b, dyn, sol, vals, sc) {
       const code = String(err?.code || '').toLowerCase();
       const status = Number(err?.status || 0);
       const msg = String(err?.message || '');
-      if ((code === 'too_large' || status === 413) && !triedCompact) {
+      if ((code === 'too_large' || status === 413 || status >= 500) && !triedCompact && payload.images.length > 0) {
         triedCompact = true;
         payload = await collectClueAuditPayload(b, dyn, clueItems, rec.sid, { compact: true });
         mi--;
@@ -2918,9 +2934,10 @@ async function verifyUserGuessAgainstClues(b, dyn, sol, vals, sc) {
       if (code === 'rate_limit' || status === 429 || isRateLimitMsg(msg)) {
         sawRateLimit = true;
         markModelRateLimited(modelId);
+        lastWorkerErr = msg || lastWorkerErr;
         continue;
       }
-      lastWorkerErr = msg;
+      lastWorkerErr = msg || `Erreur réseau ou service IA (${status || code || 'inconnue'}).`;
     }
   }
   if (bestUncertain) return bestUncertain;
@@ -6567,6 +6584,7 @@ async function openValidate() {
   let errHelpCheck = null;
   let errReduceMsg = '';
   let contestState = null;
+  let serviceErr = '';
   let isCheckingGuess = false;
   let wantFocusStep1 = step === 1;
   const body = h('div', {}); const mf = [];
@@ -6789,15 +6807,20 @@ async function openValidate() {
         return;
       }
       isCheckingGuess = true;
+      serviceErr = '';
       renderStep();
       let checkRes = null;
       try {
         checkRes = await verifyUserGuessAgainstClues(b, S.dyn, sol, vals, sc);
-      } catch (_) {
-        checkRes = { status: 'uncertain', reason: `Impossible de confronter « ${gName || 'ce suspect'} » aux indices pour le moment.`, checks: [] };
+      } catch (err) {
+        checkRes = { status: 'rate_limit', reason: (err && err.message) || `Impossible de confronter « ${gName || 'ce suspect'} » aux indices pour le moment.`, checks: [] };
       } finally {
         isCheckingGuess = false;
       }
+      const scrollModalTop = () => {
+        const mb = body.parentElement;
+        if (mb && typeof mb.scrollTop === 'number') mb.scrollTop = 0;
+      };
       if (checkRes && checkRes.status === 'valid') {
         if (checkRes.updatedSol) {
           sol = checkRes.updatedSol;
@@ -6811,36 +6834,46 @@ async function openValidate() {
         step = 'done';
         lastVerifyErr = null;
         contestState = null;
+        serviceErr = '';
         renderStep();
+        scrollModalTop();
         if (S.settings.backupDays) setTimeout(() => backupPrompt('end'), 900);
         return;
       }
-      if (checkRes && (checkRes.status === 'offline' || checkRes.status === 'rate_limit')) {
-        if (checkRes.status === 'offline' && (!sol || !sol.solved)) {
+      if (!checkRes || !checkRes.status || checkRes.status === 'offline' || checkRes.status === 'rate_limit') {
+        if (checkRes && checkRes.status === 'offline' && (!sol || !sol.solved)) {
           b.draftAttempt = { values: [...vals], name: gName, idVal: gId };
           changed(true);
           step = 2;
           lastVerifyErr = null;
+          serviceErr = '';
           renderStep();
+          scrollModalTop();
           return;
         }
-        toast(checkRes.reason || 'Service IA momentanément indisponible. Réessayez dans un instant.', 4200);
+        serviceErr = (checkRes && checkRes.reason) || 'Service IA momentanément indisponible ou réponse illisible. Réessayez dans un instant.';
+        lastVerifyErr = null;
+        contestState = null;
         step = 1;
+        wantFocusStep1 = false;
         renderStep();
+        scrollModalTop();
         return;
       }
-      const reasonTxt = (checkRes && checkRes.reason) || `Ce n’est pas ${gName || 'ce suspect'} car il ne respecte pas tous les indices de l’enquête.`;
+      const reasonTxt = checkRes.reason || `Ce n’est pas ${gName || 'ce suspect'} car il ne respecte pas tous les indices de l’enquête.`;
       (b.attempts = b.attempts || []).push({ name: gName, idVal: gId, values: [...vals], ok: false, at: Date.now() });
       b.draftAttempt = null;
       changed();
-      lastVerifyErr = { vals: [...vals], reason: reasonTxt, checks: (checkRes && checkRes.checks) || [] };
+      lastVerifyErr = { vals: [...vals], reason: reasonTxt, checks: checkRes.checks || [] };
       errHelpCheck = null;
       errReduceMsg = '';
       contestState = null;
+      serviceErr = '';
       draft = { values: sc.fields.map(() => ''), name: '', idVal: '' };
       step = 1;
       wantFocusStep1 = false;
       renderStep();
+      scrollModalTop();
     };
 
     if (step === 1) {
@@ -6946,6 +6979,9 @@ async function openValidate() {
               }, `✓ Valider « ${lastVerifyErr.vals[0] || 'ce suspect'} » maintenant`)) : null) : null);
       };
       put(body,
+        serviceErr ? h('div', { class: 'aid-res warn', style: 'margin:0 0 12px;padding:10px 12px;font-size:13px;line-height:1.45' },
+          h('div', { style: 'font-weight:700;margin-bottom:3px' }, 'Vérification impossible pour le moment'),
+          h('div', {}, serviceErr)) : null,
         makeContestBox(),
         (lastVerifyErr && aidHelper) ? h('div', { class: 'aid-card', style: 'margin:0 0 12px' },
           h('strong', {}, 'Coup de pouce rapide'),
