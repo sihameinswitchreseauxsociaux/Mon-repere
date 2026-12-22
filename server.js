@@ -172,11 +172,16 @@ function buildSuspectRecords(rawSuspects, portraitSet = new Set()) {
     const nom = String(s.nom || '').trim();
     const nomNorm = foldStr(nom);
     const letters = nomNorm.replace(/[^a-z]/g, '');
+    const spelling = letters.toUpperCase().split('').join('-');
+    const uniqueLettersList = [...new Set(letters.split(''))].sort();
     const vowels = (letters.match(/[aeiouy]/g) || []).length;
     const consonants = letters.length - vowels;
-    const uniqueLetters = new Set(letters.split('')).size;
+    const uniqueLetters = uniqueLettersList.length;
     const hasDouble = /(.)\1/.test(letters);
     const fields = (s.fields && typeof s.fields === 'object') ? s.fields : {};
+    const rawCodeVal = fields.code ?? Object.entries(fields).find(([fk]) => /code/i.test(foldStr(fk)))?.[1] ?? '';
+    const codeLetters = [...new Set(foldStr(String(rawCodeVal)).replace(/[^a-z]/g, '').split('').filter(Boolean))].sort();
+    const codeLettersInName = codeLetters.filter(ch => letters.includes(ch));
     const badges = Array.isArray(s.badges) ? s.badges.map(String) : [];
 
     return {
@@ -185,6 +190,10 @@ function buildSuspectRecords(rawSuspects, portraitSet = new Set()) {
       nom,
       nomNorm,
       letters,
+      spelling,
+      uniqueLettersList,
+      codeLetters,
+      codeLettersInName,
       length: letters.length,
       vowels,
       consonants,
@@ -201,9 +210,14 @@ function buildSuspectRecords(rawSuspects, portraitSet = new Set()) {
 }
 
 function formatSuspectCompact(r) {
-  const fParts = Object.entries(r.fields || {})
-    .filter(([, v]) => v != null && String(v).trim() !== '')
-    .map(([k, v]) => `${k}=${v}`);
+  const fParts = [];
+  if (r.spelling) fParts.push(`ep=${r.spelling}`);
+  if (r.codeLetters && r.codeLetters.length) {
+    fParts.push(`code_dans_prenom=${r.codeLettersInName && r.codeLettersInName.length ? `OUI(${r.codeLettersInName.map(x => x.toUpperCase()).join(',')})` : 'NON'}`);
+  }
+  for (const [k, v] of Object.entries(r.fields || {})) {
+    if (v != null && String(v).trim() !== '') fParts.push(`${k}=${v}`);
+  }
   if (r.badges.length) fParts.push(`badges=[${r.badges.join(',')}]`);
   if (r.hasImage) fParts.push('portrait=dispo');
   const extra = fParts.length ? ' | ' + fParts.join(' | ') : '';

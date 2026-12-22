@@ -69,7 +69,13 @@ chrome.action.onClicked.addListener(async (tab) => {
 });
 
 async function fetchAsDataUrl(url) {
-  const resp = await fetch(url, { credentials: 'include' });
+  let resp = null;
+  try {
+    resp = await fetch(url, { credentials: 'include' });
+  } catch (_) { resp = null; }
+  if (!resp || !resp.ok) {
+    resp = await fetch(url, { credentials: 'omit' });
+  }
   if (!resp.ok) throw new Error('HTTP ' + resp.status);
   const blob = await resp.blob();
   const buf = await blob.arrayBuffer();
@@ -337,9 +343,34 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  let lastCaptureTs = 0;
+  let captureQueue = Promise.resolve();
+  function queuedCaptureVisibleTab(winId) {
+    const run = async () => {
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const waitMs = Math.max(0, 600 - (Date.now() - lastCaptureTs));
+        if (waitMs > 0) await new Promise(r => setTimeout(r, waitMs));
+        try {
+          lastCaptureTs = Date.now();
+          return await chrome.tabs.captureVisibleTab(winId, { format: 'png' });
+        } catch (err) {
+          const em = String(err || '');
+          if (/MAX_CAPTURE|quota|exceed/i.test(em) && attempt < 4) {
+            await new Promise(r => setTimeout(r, 650 + attempt * 250));
+            continue;
+          }
+          throw err;
+        }
+      }
+    };
+    const next = captureQueue.then(run, run);
+    captureQueue = next.catch(() => {});
+    return next;
+  }
+
   if (msg.type === 'CAPTURE_VISIBLE_TAB') {
     const winId = sender.tab ? sender.tab.windowId : undefined;
-    chrome.tabs.captureVisibleTab(winId, { format: 'png' })
+    queuedCaptureVisibleTab(winId)
       .then(dataUrl => sendResponse({ ok: true, dataUrl }))
       .catch(err => sendResponse({ ok: false, error: String(err) }));
     return true;

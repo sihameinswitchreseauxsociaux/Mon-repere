@@ -24,6 +24,7 @@
   let state = {
     active: false,
     minimized: false,
+    mode: 'full', // 'full' | 'clues_only'
     step: 'pick_title', // 'pick_title' | 'quick_opts' | 'pick_answer' | 'pick_elements' | 'preview' | 'scanning' | 'done'
     title: '',
     opts: {
@@ -61,6 +62,7 @@
       await chrome.storage.local.set({
         eqScanState: {
           active: state.active,
+          mode: state.mode || 'full',
           step: state.step,
           title: state.title,
           opts: state.opts,
@@ -112,9 +114,10 @@
   }
 
   /* ================= CAPTURE & IMAGES ================= */
-  async function captureViewportRect(rect, maxW = 0, maxH = 0, mime = 'image/png', quality = 0.92) {
-    if (!rect || rect.width < 8 || rect.height < 8) return null;
+  async function captureFullViewportImage() {
+    const fabEl = document.getElementById('__eq_fab');
     if (panelEl) panelEl.classList.add('is-hidden-cap');
+    if (fabEl) fabEl.style.visibility = 'hidden';
     if (hoverRingEl) hoverRingEl.style.display = 'none';
     if (hoverTipEl) hoverTipEl.style.display = 'none';
     await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
@@ -123,9 +126,17 @@
     const resp = await bgMsg({ type: 'CAPTURE_VISIBLE_TAB' });
 
     if (panelEl) panelEl.classList.remove('is-hidden-cap');
+    if (fabEl) fabEl.style.visibility = '';
     if (!resp || !resp.ok || !resp.dataUrl) return null;
+    try {
+      return await loadImage(resp.dataUrl);
+    } catch (_) {
+      return null;
+    }
+  }
 
-    const img = await loadImage(resp.dataUrl);
+  function sliceImageRectToDataUrl(img, rect, maxW = 0, maxH = 0, mime = 'image/png', quality = 0.92) {
+    if (!img || !rect || rect.width < 6 || rect.height < 6) return null;
     const dpr = img.naturalWidth / Math.max(1, window.innerWidth);
     const sx = Math.max(0, Math.round(rect.left * dpr));
     const sy = Math.max(0, Math.round(rect.top * dpr));
@@ -145,6 +156,13 @@
     return c.toDataURL(mime, quality);
   }
 
+  async function captureViewportRect(rect, maxW = 0, maxH = 0, mime = 'image/png', quality = 0.92) {
+    if (!rect || rect.width < 8 || rect.height < 8) return null;
+    const img = await captureFullViewportImage();
+    if (!img) return null;
+    return sliceImageRectToDataUrl(img, rect, maxW, maxH, mime, quality);
+  }
+
   function loadImage(src) {
     return new Promise((resolve, reject) => {
       const im = new Image();
@@ -159,18 +177,21 @@
     if (!url) return null;
     if (url.startsWith('data:')) return url;
     const full = absUrl(url);
-    try {
-      const r = await fetch(full, { credentials: 'include' });
-      if (r.ok) {
-        const blob = await r.blob();
-        return await new Promise((res, rej) => {
-          const fr = new FileReader();
-          fr.onload = () => res(fr.result);
-          fr.onerror = rej;
-          fr.readAsDataURL(blob);
-        });
-      }
-    } catch (_) { }
+    const readBlob = blob => new Promise((res, rej) => {
+      const fr = new FileReader();
+      fr.onload = () => res(fr.result);
+      fr.onerror = rej;
+      fr.readAsDataURL(blob);
+    });
+    for (const creds of ['include', 'omit']) {
+      try {
+        const r = await fetch(full, { credentials: creds });
+        if (r && r.ok) {
+          const blob = await r.blob();
+          if (blob && blob.size > 0) return await readBlob(blob);
+        }
+      } catch (_) { }
+    }
     const bg = await bgMsg({ type: 'FETCH_DATA_URL', url: full });
     return bg && bg.ok ? bg.dataUrl : null;
   }
@@ -190,52 +211,83 @@
     return im;
   }
 
-  function parsePct(s, def) {
-    const m = (s || '').match(/-?[\d.]+(?=%)/g);
-    return m && m.length >= 2 ? [parseFloat(m[0]), parseFloat(m[1])] : def;
+  function parseCssBgPair(s) {
+    const parts = String(s || '').trim().split(/\s+/).filter(Boolean);
+    if (!parts.length) return [null, null];
+    const parseTok = tok => {
+      if (!tok || /^auto$/i.test(tok)) return null;
+      if (/^left|top$/i.test(tok)) return { unit: '%', val: 0 };
+      if (/^center$/i.test(tok)) return { unit: '%', val: 50 };
+      if (/^right|bottom$/i.test(tok)) return { unit: '%', val: 100 };
+      const m = tok.match(/^(-?[\d.]+)(px|%)$/i);
+      return m ? { unit: m[2].toLowerCase(), val: parseFloat(m[1]) } : null;
+    };
+    const x = parseTok(parts[0]);
+    const y = parts.length >= 2 ? parseTok(parts[1]) : (x && x.unit === '%' ? { unit: '%', val: 50 } : null);
+    return [x, y];
   }
 
-  function parsePx(s) {
-    const m = (s || '').match(/-?[\d.]+(?=px)/g);
-    return m && m.length >= 2 ? [parseFloat(m[0]), parseFloat(m[1])] : null;
-  }
-
-  function cropSpriteCanvas(img, pos, size) {
+  function cropSpriteCanvas(img, pos, size, boxW = 0, boxH = 0) {
     const iw = img.naturalWidth || img.width;
     const ih = img.naturalHeight || img.height;
     let sx = 0, sy = 0, sw = iw, sh = ih;
+    const [sxTok, syTok] = parseCssBgPair(size);
+    const [pxTok, pyTok] = parseCssBgPair(pos);
 
-    if ((size || '').includes('%') && (pos || '').includes('%')) {
-      const [px, py] = parsePct(pos, [0, 0]);
-      const [szx, szy] = parsePct(size, [400, 300]);
-      const cols = Math.max(1, Math.round(szx / 100));
-      const rows = Math.max(1, Math.round(szy / 100));
-      const col = Math.max(0, Math.min(cols - 1, cols > 1 ? Math.round((px / 100) * (cols - 1)) : 0));
-      const row = Math.max(0, Math.min(rows - 1, rows > 1 ? Math.round((py / 100) * (rows - 1)) : 0));
+    const bwCss = boxW > 0 ? boxW : iw;
+    const bhCss = boxH > 0 ? boxH : ih;
+
+    // Resolve rendered sprite sheet dimensions in CSS px when background-size is given
+    let bgW = 0, bgH = 0;
+    if (sxTok && sxTok.unit === '%') bgW = (sxTok.val / 100) * bwCss;
+    else if (sxTok && sxTok.unit === 'px') bgW = sxTok.val;
+
+    if (syTok && syTok.unit === '%') bgH = (syTok.val / 100) * bhCss;
+    else if (syTok && syTok.unit === 'px') bgH = syTok.val;
+
+    if (bgW > 0 && bgH <= 0) bgH = bgW * (ih / Math.max(1, iw));
+    if (bgH > 0 && bgW <= 0) bgW = bgH * (iw / Math.max(1, ih));
+
+    if (sxTok && syTok && sxTok.unit === '%' && syTok.unit === '%' && pxTok && pyTok && pxTok.unit === '%' && pyTok.unit === '%' && (!boxW || !boxH)) {
+      const cols = Math.max(1, Math.round(sxTok.val / 100));
+      const rows = Math.max(1, Math.round(syTok.val / 100));
+      const col = Math.max(0, Math.min(cols - 1, cols > 1 ? Math.round((pxTok.val / 100) * (cols - 1)) : 0));
+      const row = Math.max(0, Math.min(rows - 1, rows > 1 ? Math.round((pyTok.val / 100) * (rows - 1)) : 0));
       const cw = iw / cols, ch = ih / rows;
       sx = Math.floor(col * cw);
       sy = Math.floor(row * ch);
       sw = Math.max(1, Math.floor((col + 1) * cw) - sx);
       sh = Math.max(1, Math.floor((row + 1) * ch) - sy);
-    } else if ((pos || '').includes('px')) {
-      const pPx = parsePx(pos);
-      if (pPx) {
-        let x = Math.abs(pPx[0]), y = Math.abs(pPx[1]);
-        const sPx = parsePx(size);
-        if (sPx && sPx[0] > 0 && sPx[1] > 0) {
-          x *= iw / sPx[0];
-          y *= ih / sPx[1];
-        }
-        const cols = x > 0 ? Math.max(1, Math.round(iw / Math.max(1, x))) : 1;
-        const cw = iw > 120 ? Math.min(iw, Math.max(40, Math.round(iw / Math.max(4, cols)))) : iw;
-        const ch = Math.min(ih, cw);
-        const left = Math.max(0, Math.min(iw - 1, Math.round(x)));
-        const top = Math.max(0, Math.min(ih - 1, Math.round(y)));
-        const right = Math.min(iw, left + cw);
-        const bottom = Math.min(ih, top + ch);
-        if (right > left && bottom > top) {
-          sx = left; sy = top; sw = right - left; sh = bottom - top;
-        }
+    } else if (bgW > 0 && bgH > 0 && (boxW > 0 || boxH > 0)) {
+      const scaleX = iw / bgW;
+      const scaleY = ih / bgH;
+      const cw = Math.min(iw, Math.max(1, Math.round(bwCss * scaleX)));
+      const ch = Math.min(ih, Math.max(1, Math.round(bhCss * scaleY)));
+      let xCss = 0, yCss = 0;
+      if (pxTok && pxTok.unit === 'px') xCss = pxTok.val < 0 ? -pxTok.val : pxTok.val;
+      else if (pxTok && pxTok.unit === '%') xCss = (pxTok.val / 100) * Math.max(0, bgW - bwCss);
+      if (pyTok && pyTok.unit === 'px') yCss = pyTok.val < 0 ? -pyTok.val : pyTok.val;
+      else if (pyTok && pyTok.unit === '%') yCss = (pyTok.val / 100) * Math.max(0, bgH - bhCss);
+      sx = Math.max(0, Math.min(iw - 1, Math.round(xCss * scaleX)));
+      sy = Math.max(0, Math.min(ih - 1, Math.round(yCss * scaleY)));
+      sw = Math.max(1, Math.min(iw - sx, cw));
+      sh = Math.max(1, Math.min(ih - sy, ch));
+    } else if ((pxTok && pxTok.unit === 'px') || (pyTok && pyTok.unit === 'px')) {
+      let x = pxTok && pxTok.unit === 'px' ? Math.abs(pxTok.val) : 0;
+      let y = pyTok && pyTok.unit === 'px' ? Math.abs(pyTok.val) : 0;
+      if (bgW > 0 && bgH > 0) {
+        x *= iw / bgW;
+        y *= ih / bgH;
+      }
+      const cols = x > 0 ? Math.max(1, Math.round(iw / Math.max(1, x))) : 1;
+      const cw = boxW > 0 ? Math.min(iw, Math.round(boxW)) : (iw > 120 ? Math.min(iw, Math.max(40, Math.round(iw / Math.max(4, cols)))) : iw);
+      const ch = boxH > 0 ? Math.min(ih, Math.round(boxH)) : Math.min(ih, cw);
+      const left = Math.max(0, Math.min(iw - 1, Math.round(x)));
+      const top = Math.max(0, Math.min(ih - 1, Math.round(y)));
+      const right = Math.min(iw, left + cw);
+      const bottom = Math.min(ih, top + ch);
+      if (right > left && bottom > top) {
+        sx = left; sy = top; sw = right - left; sh = bottom - top;
       }
     }
 
@@ -650,19 +702,60 @@
     return vals.length > 0 && vals.length === pageNums.size && new Set(vals).size === vals.length;
   }
 
-  async function revenirHautSuspects(cardSel) {
-    const firstCard = document.querySelector(cardSel);
-    let cur = firstCard;
+  function collectAllScrollables(cardSel) {
+    const seen = new Set();
+    const list = [];
+    const add = el => {
+      if (el && !seen.has(el) && (el.scrollHeight || 0) > (el.clientHeight || 0) + 2) {
+        seen.add(el);
+        list.push(el);
+      }
+    };
+    const cards = cardSel ? document.querySelectorAll(cardSel) : [];
+    const sampleCard = cards.length ? cards[cards.length - 1] : null;
+    let cur = sampleCard;
     while (cur && cur !== document.documentElement) {
-      if (cur.scrollTop > 0) cur.scrollTop = 0;
+      const cs = getComputedStyle(cur);
+      if (/(auto|scroll|overlay)/i.test(cs.overflowY || '') || cur.scrollHeight > cur.clientHeight + 5) add(cur);
       cur = cur.parentElement;
     }
-    for (const s of [document.scrollingElement, document.documentElement, document.body, document.querySelector('.screen'), document.querySelector('main')]) {
-      if (s && s.scrollTop > 0) s.scrollTop = 0;
+    [document.scrollingElement, document.documentElement, document.body, document.querySelector('.screen'), document.querySelector('main')].forEach(add);
+    try {
+      for (const el of document.querySelectorAll('*')) {
+        if (el.id === '__eq_panel' || (panelEl && panelEl.contains(el))) continue;
+        if (el.scrollHeight > el.clientHeight + 8 && (el.scrollTop > 0 || (cardSel && el.querySelector(cardSel)))) {
+          const cs = getComputedStyle(el);
+          if (/(auto|scroll|overlay)/i.test(cs.overflowY || '') || el === document.scrollingElement) add(el);
+        }
+      }
+    } catch (_) { }
+    return list;
+  }
+
+  async function revenirHautSuspects(cardSel) {
+    const resetTopOnce = () => {
+      for (const s of collectAllScrollables(cardSel)) {
+        if (s.scrollTop > 0) s.scrollTop = 0;
+      }
+      try {
+        for (const el of document.querySelectorAll('*')) {
+          if (el.scrollTop > 0 && !(panelEl && panelEl.contains(el))) el.scrollTop = 0;
+        }
+      } catch (_) { }
+      window.scrollTo(0, 0);
+    };
+    resetTopOnce();
+    await sleep(450);
+    resetTopOnce();
+    await sleep(350);
+    const firstCard = cardSel ? document.querySelector(cardSel) : null;
+    if (firstCard) {
+      const r = firstCard.getBoundingClientRect();
+      if (r.top > window.innerHeight * 0.7 || r.bottom < 0) {
+        firstCard.scrollIntoView({ block: 'start', inline: 'nearest' });
+        await sleep(300);
+      }
     }
-    window.scrollTo(0, 0);
-    firstCard?.scrollIntoView({ block: 'start', inline: 'nearest' });
-    await sleep(320);
   }
 
   async function scrollRobuste(cardSel, noNew, lastCardIdx) {
@@ -677,15 +770,7 @@
       }
     }
     const lastCard = cards.length ? cards[cards.length - 1] : null;
-    const seen = new Set(), scrollables = [];
-    const add = el => { if (el && !seen.has(el) && (el.scrollHeight || 0) > (el.clientHeight || 0) + 2) { seen.add(el); scrollables.push(el); } };
-    let cur = lastCard;
-    while (cur && cur !== document.documentElement) {
-      const cs = getComputedStyle(cur);
-      if (/(auto|scroll|overlay)/i.test(cs.overflowY || '') || cur.scrollHeight > cur.clientHeight + 5) add(cur);
-      cur = cur.parentElement;
-    }
-    [document.scrollingElement, document.documentElement, document.body, document.querySelector('.screen'), document.querySelector('main')].forEach(add);
+    const scrollables = collectAllScrollables(cardSel);
 
     let step = 500;
     for (const el of scrollables) {
@@ -709,8 +794,30 @@
   }
 
   /* ================= INDICES & COUPS DE POUCE ================= */
-  function preparerCdpBloc(blocSel, bi, titreCands) {
+  function findSafeHeaderChild(bloc, titleEl, extraProtect = []) {
+    if (!bloc || !titleEl) return null;
+    let c = titleEl;
+    while (c.parentElement && c.parentElement !== bloc) {
+      const par = c.parentElement;
+      const hasProtected = extraProtect.some(p => p && par.contains(p) && !titleEl.contains(p));
+      const hasVis = Array.from(par.querySelectorAll('img, canvas')).some(n => !titleEl.contains(n));
+      const hasLargeSvg = Array.from(par.querySelectorAll('svg')).some(n => {
+        if (titleEl.contains(n) || n.closest('button,[role=button]')) return false;
+        const r = n.getBoundingClientRect();
+        return r.width >= 16 && r.height >= 16;
+      });
+      const hasCdpBtn = Array.from(par.querySelectorAll('button,[role=button],summary,a')).some(b =>
+        !titleEl.contains(b) && /coup\s*de\s*pouce|aide|hint|help/i.test(normTxt(b.innerText || b.textContent || b.getAttribute('aria-label') || ''))
+      );
+      if (hasProtected || hasVis || hasLargeSvg || hasCdpBtn) break;
+      c = par;
+    }
+    return c;
+  }
+
+  function preparerCdpBloc(blocSel, bi, titreCands, contenuCands = []) {
     const firstEl = (r, cands) => { for (const c of cands) { try { const e = r.querySelector(c); if (e) return e; } catch (_) { } } return null; };
+    const allEl = (r, cands) => { for (const c of cands) { try { const l = r.querySelectorAll(c); if (l.length) return Array.from(l); } catch (_) { } } return []; };
     const isVisible = el => {
       if (!el) return false;
       const cs = getComputedStyle(el);
@@ -726,8 +833,8 @@
       el.removeAttribute('data-extract-cdp-box'); el.removeAttribute('data-extract-cdp-part');
     }
     const titleEl = firstEl(bloc, titreCands);
-    let headerChild = null;
-    if (titleEl) { let c = titleEl; while (c.parentElement && c.parentElement !== bloc) c = c.parentElement; if (c.parentElement === bloc) headerChild = c; }
+    const mainParas = allEl(bloc, contenuCands);
+    const headerChild = findSafeHeaderChild(bloc, titleEl, mainParas);
 
     const clickables = Array.from(bloc.querySelectorAll('button, [role="button"], summary, a'));
     const isCdpLbl = t => /^(?:💡\s*)?coup\s+de\s+pouce(?:\s*\d*)?(?:\s*[:\-–—])?$/i.test(t);
@@ -735,6 +842,25 @@
       b !== bloc && !(headerChild && headerChild.contains(b)) && isVisible(b) &&
       /^(?:✕\s*)?(masquer|cacher|fermer|réduire)(?:\s+le\s+coup\s+de\s+pouce)?$/i.test(normTxt(b.innerText || b.textContent))
     );
+
+    const btn = clickables.find(b => {
+      if (b === bloc || (headerChild && headerChild.contains(b)) || !isVisible(b)) return false;
+      if (b.getAttribute('aria-expanded') === 'true') return false;
+      const det = b.tagName === 'SUMMARY' ? b.closest('details') : null;
+      if (det && det.open) return false;
+      const cls = typeof b.className === 'string' ? b.className : '';
+      const act = b.getAttribute('data-act') || '';
+      if (/c2col|clueColor|c2vb|chkAsk/i.test(cls) || /clueColor|clueSel|chkAsk/i.test(act)) return false;
+      const t = normTxt(b.innerText || b.textContent);
+      const aria = normTxt(b.getAttribute('aria-label') || b.getAttribute('title') || '');
+      if (/^(masquer|cacher|fermer|réduire|hide|cliquer pour surligner|✓?\s*surligneur actif|\d+)$/i.test(t)) return false;
+      if (/^(?:💡\s*)?(?:voir\s+(?:le\s+)?|afficher\s+(?:le\s+)?|ouvrir\s+(?:le\s+)?)?coup\s+de\s+pouce(?:\s*\d*)?$/i.test(t)) return true;
+      if (/coup\s+d['e]\s*pouce/i.test(t) && t.length <= 50 && !/masquer|cacher|fermer|réduire/i.test(t)) return true;
+      if (/coup\s+d['e]\s*pouce|aide/i.test(aria) && !/masquer|cacher|fermer|réduire/i.test(aria)) return true;
+      if (det && !det.open && /(?:coup|pouce|aide|hint|help)/i.test(t)) return true;
+      return /^help|cdp|aide$/i.test(act) || (/c2hb|help|pouce|hint|cdp/i.test(cls) && !/\d/.test(t) && (t === '' || /coup|pouce|aide|hint|help|\?|💡/i.test(t)));
+    });
+
     const hasOpenLabel = Array.from(bloc.querySelectorAll('*')).some(el => {
       if ((headerChild && headerChild.contains(el)) || !isVisible(el)) return false;
       const cb = el.closest('button, [role="button"], summary, a');
@@ -744,22 +870,7 @@
       if (!isCdpLbl(t)) return false;
       return !Array.from(el.children).some(ch => isCdpLbl(normTxt(ch.innerText || ch.textContent)));
     });
-    if (hasHideBtn || hasOpenLabel) return { status: 'already_open' };
-
-    const btn = clickables.find(b => {
-      if (b === bloc || (headerChild && headerChild.contains(b)) || !isVisible(b)) return false;
-      if (b.getAttribute('aria-expanded') === 'true') return false;
-      const cls = typeof b.className === 'string' ? b.className : '';
-      const act = b.getAttribute('data-act') || '';
-      if (/c2col|clueColor|c2vb|chkAsk/i.test(cls) || /clueColor|clueSel|chkAsk/i.test(act)) return false;
-      const t = normTxt(b.innerText || b.textContent);
-      const aria = normTxt(b.getAttribute('aria-label') || b.getAttribute('title') || '');
-      if (/^(masquer|cacher|fermer|réduire|hide|cliquer pour surligner|✓?\s*surligneur actif|\d+)$/i.test(t)) return false;
-      if (/^(?:💡\s*)?(?:voir\s+(?:le\s+)?|afficher\s+(?:le\s+)?|ouvrir\s+(?:le\s+)?)?coup\s+de\s+pouce(?:\s*\d*)?$/i.test(t)) return true;
-      if (/coup\s+de\s+pouce/i.test(t) && t.length <= 45 && !/masquer|cacher|fermer/i.test(t)) return true;
-      if (/coup\s+de\s+pouce/i.test(aria) && !/masquer|cacher|fermer/i.test(aria)) return true;
-      return /^help$/i.test(act) || (/c2hb|help|pouce|hint/i.test(cls) && !/\d/.test(t) && (t === '' || /coup|pouce|aide|hint|help|\?/i.test(t)));
-    });
+    if (hasHideBtn || (!btn && hasOpenLabel)) return { status: 'already_open' };
     if (!btn) return { status: 'none' };
 
     btn.setAttribute('data-extract-cdp-btn', String(bi));
@@ -784,11 +895,10 @@
     if (!bloc) return false;
 
     const titleEl = firstEl(bloc, titreCands);
-    let headerChild = null;
-    if (titleEl) { let c = titleEl; while (c.parentElement && c.parentElement !== bloc) c = c.parentElement; if (c.parentElement === bloc) headerChild = c; }
     const allParas = allEl(bloc, contenuCands);
     const preParas = allParas.filter(p => p.hasAttribute('data-extract-pre-cdp'));
     const mainParas = preParas.length ? preParas : (allParas.length ? [allParas[0]] : []);
+    const headerChild = findSafeHeaderChild(bloc, titleEl, mainParas);
 
     const isSafe = cand => {
       if (!cand || cand === bloc || !bloc.contains(cand)) return false;
@@ -875,8 +985,7 @@
     let titre = titleEl ? normTxt(titleEl.innerText) : '';
     if (!titre) { const m = (bloc.innerText || '').match(/INDICE\s*\d+/i); titre = m ? m[0] : ''; }
 
-    let headerChild = null;
-    if (titleEl) { let c = titleEl; while (c.parentElement && c.parentElement !== bloc) c = c.parentElement; if (c.parentElement === bloc) headerChild = c; }
+    const headerChild = findSafeHeaderChild(bloc, titleEl, [...mainParas, ...cdpRoots]);
 
     const estCache = el => {
       if (!el || el === document.body) return false;
@@ -925,7 +1034,10 @@
         for (const img of (root.tagName === 'IMG' ? [root] : Array.from(root.querySelectorAll('img')))) {
           if (ignorerFn(img) || seen.has(img)) continue;
           const url = img.currentSrc || img.src || img.getAttribute('data-src') || img.getAttribute('data-lazy-src') || '';
-          if (url) { seen.add(img); visuals.push({ node: img, kind: 'img', url, pos: null, size: null }); }
+          if (url && !url.startsWith('data:image/gif;base64,R0lGOD')) {
+            seen.add(img);
+            visuals.push({ node: img, kind: 'img', url, pos: null, size: null });
+          }
         }
         for (const el of [root, ...Array.from(root.querySelectorAll('*'))]) {
           if (ignorerFn(el) || seen.has(el)) continue;
@@ -946,7 +1058,17 @@
             const cs = ps ? getComputedStyle(el, ps) : getComputedStyle(el), u = urlBg(cs);
             if (u) {
               const rc = el.getBoundingClientRect();
-              if (rc.width >= 14 && rc.height >= 14) { seen.add(el); visuals.push({ node: el, kind: 'bg', url: u, pos: cs.backgroundPosition, size: cs.backgroundSize }); break; }
+              if (rc.width >= 14 && rc.height >= 14) {
+                seen.add(el);
+                visuals.push({
+                  node: el,
+                  kind: 'bg',
+                  url: u,
+                  pos: (cs.backgroundPosition || '').split(',')[0].trim(),
+                  size: (cs.backgroundSize || '').split(',')[0].trim()
+                });
+                break;
+              }
             }
           }
         }
@@ -963,6 +1085,36 @@
           bw = Math.max(bw, parseFloat(cs.borderTopWidth || '0') || 0);
           el = el.parentElement;
         }
+        const nRect = v.node.getBoundingClientRect ? v.node.getBoundingClientRect() : { width: 0, height: 0, left: 0, top: 0 };
+        let clippedBox = null;
+        let isCroppedImg = false;
+        if (v.kind === 'img' && nRect.width > 0 && nRect.height > 0) {
+          const ics = getComputedStyle(v.node);
+          const objFit = (ics.objectFit || '').toLowerCase();
+          const clipPath = (ics.clipPath || '').toLowerCase();
+          const nw = v.node.naturalWidth || 0;
+          const nh = v.node.naturalHeight || 0;
+          const ratioMismatch = nw > 0 && nh > 0 && Math.abs((nw / nh) - (nRect.width / nRect.height)) > 0.15;
+          if ((objFit && objFit !== 'fill' && objFit !== 'contain' && ratioMismatch) || (clipPath && clipPath !== 'none')) {
+            isCroppedImg = true;
+          }
+          let wp = v.node.parentElement;
+          for (let d = 0; d < 4 && wp && wp !== stopRoot && wp !== document.body; d++, wp = wp.parentElement) {
+            const wcs = getComputedStyle(wp);
+            if (/(hidden|clip)/i.test((wcs.overflow || '') + ' ' + (wcs.overflowX || '') + ' ' + (wcs.overflowY || ''))) {
+              const pr = wp.getBoundingClientRect();
+              if (pr.width >= 10 && pr.height >= 10 && (pr.width < nRect.width * 0.92 || pr.height < nRect.height * 0.92)) {
+                clippedBox = {
+                  relLeft: (pr.left - nRect.left) / nRect.width,
+                  relTop: (pr.top - nRect.top) / nRect.height,
+                  relW: pr.width / nRect.width,
+                  relH: pr.height / nRect.height
+                };
+                break;
+              }
+            }
+          }
+        }
         let label = '', labelLines = [], chosenBox = v.node, a = v.node.parentElement;
         for (let k = 0; a && a !== stopRoot && !interditsSet.has(a) && k < 4; k++, a = a.parentElement) {
           if (Array.from(interditsSet).some(f => a.contains(f))) break;
@@ -970,7 +1122,24 @@
           if (t && t.length <= 60) { label = t; labelLines = rawT.split(/\n+/).map(normTxt).filter(Boolean); chosenBox = a; break; }
         }
         itemBoxes.push(chosenBox);
-        images.push({ src: v.url, data: await fetchDataUrlSafe(v.url), kind: v.kind, pos: v.pos, size: v.size, label, label_lines: labelLines, op, bw, filtre: filtre.join(' ') });
+        images.push({
+          _node: v.node,
+          _stopRoot: stopRoot,
+          src: v.url,
+          data: (v.kind === 'svg' || v.kind === 'canvas') ? v.url : null,
+          kind: v.kind,
+          pos: v.pos,
+          size: v.size,
+          boxW: Math.round(nRect.width || 0),
+          boxH: Math.round(nRect.height || 0),
+          clippedBox,
+          isCroppedImg,
+          label,
+          label_lines: labelLines,
+          op,
+          bw,
+          filtre: filtre.join(' ')
+        });
       }
       let visuelAttr = null, visuelElargi = false;
       if (images.length > 0 && itemBoxes.length > 0) {
@@ -994,10 +1163,14 @@
             if (contientInt(par)) break;
             const extraLen = Math.max(0, normTxt(par.innerText || '').length - normTxt(visEl.innerText || '').length);
             const distinct = estBoiteDistincte(par, stopBg, blocBg);
-            if (estCdp) { if (extraLen === 0 || (distinct && extraLen <= 250)) visEl = par; else break; }
-            else { if ((distinct && extraLen <= 250) || (extraLen === 0 && par.parentElement !== stopRoot)) visEl = par; else break; }
+            const hasOutsidePara = extraLen > 0 && Array.from(par.querySelectorAll('p')).some(p => !visEl.contains(p));
+            if (estCdp) {
+              if (extraLen === 0 || (distinct && !hasOutsidePara && extraLen <= 120)) visEl = par; else break;
+            } else {
+              if ((distinct && !hasOutsidePara && extraLen <= 250) || (extraLen === 0 && par.parentElement !== stopRoot)) visEl = par; else break;
+            }
           }
-          if (visEl !== baseVis) visuelElargi = true;
+          if (visEl !== baseVis || (itemBoxes.length === 1 && visEl !== images[0]._node)) visuelElargi = true;
           visEl.setAttribute(visAttr, tagName);
         }
         visuelAttr = tagName;
@@ -1008,7 +1181,15 @@
     const estIgnore = el => {
       if (dansCdp(el) || (headerChild && headerChild.contains(el))) return true;
       const btn = el.closest('button,[role=button]');
-      if (btn && btn !== bloc && (!btn.querySelector('img,svg,canvas') || /c2hb|c2col|help|clueColor|c2vb|chkAsk/i.test(btn.className || ''))) return true;
+      if (btn && btn !== bloc) {
+        const cls = typeof btn.className === 'string' ? btn.className : '';
+        if (/c2hb|c2col|help|clueColor|c2vb|chkAsk/i.test(cls)) return true;
+        if (el.tagName === 'IMG') {
+          const r = el.getBoundingClientRect();
+          if (r.width >= 18 && r.height >= 18) return false;
+        }
+        if (!btn.querySelector('img,svg,canvas')) return true;
+      }
       return false;
     };
     const vis = await collecterVisuels([bloc], bloc, estIgnore, 'data-extract-ind-visuel', 'data-extract-ind-item',
@@ -1031,7 +1212,15 @@
       });
       const cdpIgnore = el => {
         const btn = el.closest('button,[role=button]');
-        if (btn && btn !== bloc && !cdpRoots.includes(btn) && (!btn.querySelector('img,svg,canvas') || /c2hb|c2col|help|clueColor|c2vb|chkAsk/i.test(btn.className || ''))) return true;
+        if (btn && btn !== bloc && !cdpRoots.includes(btn)) {
+          const cls = typeof btn.className === 'string' ? btn.className : '';
+          if (/c2hb|c2col|help|clueColor|c2vb|chkAsk/i.test(cls)) return true;
+          if (el.tagName === 'IMG') {
+            const r = el.getBoundingClientRect();
+            if (r.width >= 18 && r.height >= 18) return false;
+          }
+          if (!btn.querySelector('img,svg,canvas')) return true;
+        }
         return isCdpLbl(normTxt(el.innerText || el.textContent)) && !el.querySelector('img,svg,canvas');
       };
       const cdpStop = cdpBox || bloc;
@@ -1097,20 +1286,162 @@
     else if (maxBw - minBw > 0.5) images.forEach(im => { im.actif = im.bw === maxBw; });
   }
 
+  function getNodeVisibleRect(node, stopRoot) {
+    if (!node || !node.isConnected || !node.getBoundingClientRect) return null;
+    const r = node.getBoundingClientRect();
+    let left = r.left, top = r.top, right = r.right, bottom = r.bottom;
+    let wp = node.parentElement;
+    for (let d = 0; d < 4 && wp && wp !== stopRoot && wp !== document.body; d++, wp = wp.parentElement) {
+      const wcs = getComputedStyle(wp);
+      if (/(hidden|clip)/i.test((wcs.overflow || '') + ' ' + (wcs.overflowX || '') + ' ' + (wcs.overflowY || ''))) {
+        const pr = wp.getBoundingClientRect();
+        left = Math.max(left, pr.left);
+        top = Math.max(top, pr.top);
+        right = Math.min(right, pr.right);
+        bottom = Math.min(bottom, pr.bottom);
+      }
+    }
+    const width = right - left;
+    const height = bottom - top;
+    if (width < 8 || height < 8) return null;
+    return { left, top, right, bottom, width, height };
+  }
+
   async function saveClueImagesToAssets(rawImages, prefix, assets) {
     marquerActifs(rawImages);
+    const hasFilterOf = im => !!(im.filtre && String(im.filtre).trim() && String(im.filtre).trim() !== 'none');
+    const needsRendered = im => (
+      im.kind === 'bg'
+      || hasFilterOf(im)
+      || !!im.clippedBox
+      || !!im.isCroppedImg
+      || (im.kind === 'canvas' && !im.data)
+    );
+
+    // 1. Batch-capture visible visual-only nodes directly from viewport (exact rendered colors/sprites, zero text underneath)
+    const renderedData = new Array(rawImages.length).fill(null);
+    const pendingIdx = [];
+    rawImages.forEach((im, j) => {
+      if (needsRendered(im) && im._node && im._node.isConnected) pendingIdx.push(j);
+    });
+    if (pendingIdx.length) {
+      const remaining = new Set(pendingIdx);
+      let guard = 0;
+      while (remaining.size > 0 && guard < pendingIdx.length + 2) {
+        guard++;
+        const firstJ = remaining.values().next().value;
+        const firstNode = rawImages[firstJ]._node;
+        const firstStop = rawImages[firstJ]._stopRoot || null;
+        let firstRect = getNodeVisibleRect(firstNode, firstStop);
+        const inViewport = rc => rc && rc.left >= 2 && rc.top >= 2 && rc.right <= window.innerWidth - 2 && rc.bottom <= window.innerHeight - 2;
+        if (!inViewport(firstRect)) {
+          try {
+            firstNode.scrollIntoView({ block: 'center', inline: 'nearest' });
+            await sleep(180);
+            await waitImgsReady([firstNode], 1400);
+          } catch (_) { }
+          firstRect = getNodeVisibleRect(firstNode, firstStop);
+        }
+        const shotImg = await captureFullViewportImage();
+        if (!shotImg) break;
+        let capturedAny = false;
+        for (const j of Array.from(remaining)) {
+          const im = rawImages[j];
+          const rc = getNodeVisibleRect(im._node, im._stopRoot || null);
+          if (rc && rc.right > 2 && rc.bottom > 2 && rc.left < window.innerWidth - 2 && rc.top < window.innerHeight - 2) {
+            const clipRc = {
+              left: Math.max(0, rc.left),
+              top: Math.max(0, rc.top),
+              width: Math.min(window.innerWidth, rc.right) - Math.max(0, rc.left),
+              height: Math.min(window.innerHeight, rc.bottom) - Math.max(0, rc.top)
+            };
+            if (clipRc.width >= 6 && clipRc.height >= 6 && clipRc.width >= rc.width * 0.85 && clipRc.height >= rc.height * 0.85) {
+              const du = sliceImageRectToDataUrl(shotImg, clipRc, 960, 960, 'image/png', 0.92);
+              if (du) {
+                renderedData[j] = du;
+                remaining.delete(j);
+                capturedAny = true;
+              }
+            }
+          }
+        }
+        if (!capturedAny) break;
+      }
+    }
+
     const out = [];
     for (let j = 0; j < rawImages.length; j++) {
       const im = rawImages[j];
-      let dataUrl = im.data;
+      let dataUrl = renderedData[j] || im.data || null;
+      const capturedFromScreen = !!renderedData[j];
+
       if (!dataUrl && im.src) dataUrl = await fetchDataUrlSafe(im.src);
+      if (!dataUrl && im._node && im._node.isConnected && im._node.tagName === 'IMG') {
+        await waitImgsReady([im._node], 1200);
+        try {
+          const nw = im._node.naturalWidth || im._node.width;
+          const nh = im._node.naturalHeight || im._node.height;
+          if (nw > 0 && nh > 0) {
+            const c = document.createElement('canvas');
+            c.width = Math.min(nw, 1400);
+            c.height = Math.round(nh * (c.width / nw));
+            c.getContext('2d').drawImage(im._node, 0, 0, c.width, c.height);
+            dataUrl = c.toDataURL('image/png');
+          }
+        } catch (_) { dataUrl = null; }
+        if (!dataUrl) {
+          try {
+            im._node.scrollIntoView({ block: 'center', inline: 'nearest' });
+            await sleep(160);
+            const rc = getNodeVisibleRect(im._node, im._stopRoot || null);
+            if (rc) dataUrl = await captureViewportRect(rc, 960, 960, 'image/png', 0.92);
+          } catch (_) { }
+        }
+      }
+
       let fichier = null;
       if (dataUrl) {
         const isSvg = dataUrl.startsWith('data:image/svg+xml');
-        if (!isSvg && ((im.size && im.size.includes('%') && im.pos && im.pos.includes('%')) || (im.pos && im.pos.includes('px')))) {
+        const hasSpriteCrop = im.kind === 'bg' && (
+          (im.size && !/^(?:auto|contain|cover|100%(?:\s+100%)?)$/i.test(String(im.size).trim()))
+          || (im.pos && !/^(?:0(?:px|%)?\s+0(?:px|%)?)$/i.test(String(im.pos).trim()))
+        );
+        const hasFilter = hasFilterOf(im);
+        // Only apply manual CSS crop/filter fallback if we didn't already capture the rendered element from viewport
+        if (!capturedFromScreen && !isSvg && (im.clippedBox || hasSpriteCrop || hasFilter)) {
           try {
             const loaded = await loadImage(dataUrl);
-            dataUrl = cropSpriteCanvas(loaded, im.pos, im.size).toDataURL('image/png');
+            const iw = loaded.naturalWidth || loaded.width || 1;
+            const ih = loaded.naturalHeight || loaded.height || 1;
+            let workCanvas = null;
+            if (im.clippedBox) {
+              const cb = im.clippedBox;
+              const sx = Math.max(0, Math.min(iw - 1, Math.round(cb.relLeft * iw)));
+              const sy = Math.max(0, Math.min(ih - 1, Math.round(cb.relTop * ih)));
+              const sw = Math.max(1, Math.min(iw - sx, Math.round(cb.relW * iw)));
+              const sh = Math.max(1, Math.min(ih - sy, Math.round(cb.relH * ih)));
+              workCanvas = document.createElement('canvas');
+              workCanvas.width = sw;
+              workCanvas.height = sh;
+              workCanvas.getContext('2d').drawImage(loaded, sx, sy, sw, sh, 0, 0, sw, sh);
+            } else if (hasSpriteCrop) {
+              workCanvas = cropSpriteCanvas(loaded, im.pos, im.size, im.boxW || 0, im.boxH || 0);
+            } else {
+              workCanvas = document.createElement('canvas');
+              workCanvas.width = iw;
+              workCanvas.height = ih;
+              workCanvas.getContext('2d').drawImage(loaded, 0, 0);
+            }
+            if (hasFilter && workCanvas) {
+              const filtered = document.createElement('canvas');
+              filtered.width = workCanvas.width;
+              filtered.height = workCanvas.height;
+              const fctx = filtered.getContext('2d');
+              try { fctx.filter = im.filtre; } catch (_) { }
+              fctx.drawImage(workCanvas, 0, 0);
+              workCanvas = filtered;
+            }
+            if (workCanvas) dataUrl = workCanvas.toDataURL('image/png');
           } catch (_) { }
         }
         const ext = isSvg ? 'svg' : 'png';
@@ -1150,23 +1481,21 @@
     if (!targets.length) return null;
 
     targets[0].scrollIntoView({ block: 'center', inline: 'nearest' });
-    await sleep(160);
-    await waitImgsReady(targets, 1400);
+    await sleep(200);
+    await waitImgsReady(targets, 1600);
 
     const measureTarget = () => {
-      if (el) {
-        const r = el.getBoundingClientRect();
-        if (r.width >= 40 && r.height >= 30) {
-          return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
-        }
-      }
       let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-      for (const node of itemEls) {
+      const list = el ? [el, ...itemEls] : itemEls;
+      for (const node of list) {
         const r = node.getBoundingClientRect();
         if (r.width > 0 && r.height > 0) { x0 = Math.min(x0, r.left); y0 = Math.min(y0, r.top); x1 = Math.max(x1, r.right); y1 = Math.max(y1, r.bottom); }
       }
       if (!isFinite(x0)) return null;
-      return { left: x0 - 8, top: y0 - 8, right: x1 + 8, bottom: y1 + 8, width: (x1 - x0) + 16, height: (y1 - y0) + 16 };
+      const pad = 4;
+      const left = x0 - pad, top = y0 - pad, right = x1 + pad, bottom = y1 + pad;
+      const width = right - left, height = bottom - top;
+      return (width >= 40 && height >= 30) ? { left, top, right, bottom, width, height } : null;
     };
 
     const fullBox = measureTarget();
@@ -1174,16 +1503,20 @@
 
     let du = null;
     const maxCapH = Math.min(fullBox.height, 2400);
-    if (fullBox.height <= window.innerHeight - 16 && fullBox.top >= 0 && fullBox.bottom <= window.innerHeight) {
-      const x = Math.max(0, fullBox.left);
-      const y = Math.max(0, fullBox.top);
-      const w = Math.min(window.innerWidth - x, fullBox.right - x);
-      const h = Math.min(window.innerHeight - y, fullBox.bottom - y);
-      if (w >= 40 && h >= 30) du = await captureViewportRect({ left: x, top: y, width: w, height: h }, 960, 1400, 'image/png', 0.92);
+    const clipX = Math.max(0, fullBox.left);
+    const clipY = Math.max(0, fullBox.top);
+    const clipW = Math.min(window.innerWidth - clipX, fullBox.right - clipX);
+    const clipH = Math.min(window.innerHeight - clipY, fullBox.bottom - clipY);
+    if (fullBox.height <= window.innerHeight - 16 && clipW >= 40 && clipH >= Math.max(30, fullBox.height * 0.85)) {
+      du = await captureViewportRect({ left: clipX, top: clipY, width: clipW, height: clipH }, 960, 1400, 'image/png', 0.92);
     } else {
-      // Capture and stitch vertical slices when visual block exceeds viewport height
       targets[0].scrollIntoView({ block: 'start', inline: 'nearest' });
-      await sleep(140);
+      await sleep(180);
+      const scrollStep = dy => {
+        const sc = collectAllScrollables('');
+        for (const s of sc) s.scrollTop += dy;
+        window.scrollBy(0, dy);
+      };
       const slices = [];
       let capturedH = 0;
       let guard = 0;
@@ -1191,7 +1524,6 @@
         guard++;
         const curBox = measureTarget();
         if (!curBox) break;
-        const visTop = Math.max(0, curBox.top + capturedH - (curBox.top < 0 ? 0 : capturedH));
         const sliceTopScreen = Math.max(0, curBox.top + capturedH);
         const sliceLeft = Math.max(0, curBox.left);
         const sliceW = Math.min(window.innerWidth - sliceLeft, curBox.width);
@@ -1202,10 +1534,11 @@
         slices.push(await loadImage(sUrl));
         capturedH += sliceH;
         if (capturedH >= maxCapH - 4) break;
-        const prevY = window.scrollY;
-        window.scrollBy(0, Math.max(40, sliceH - 4));
-        await sleep(140);
-        if (Math.abs(window.scrollY - prevY) < 4) break;
+        const prevTop = curBox.top;
+        scrollStep(Math.max(40, sliceH - 4));
+        await sleep(160);
+        const afterBox = measureTarget();
+        if (!afterBox || Math.abs(afterBox.top - prevTop) < 4) break;
       }
       if (slices.length === 1) {
         const im = slices[0];
@@ -1339,22 +1672,24 @@
   function buildPickQueue() {
     const o = state.opts;
     const q = [];
-    if (o.avecImages) q.push({ key: 'sus_0', group: 'suspects', label: 'la PHOTO d’un suspect' });
-    for (let i = 0; i < o.nbInfos; i++) {
-      const idx = o.avecImages ? i + 1 : i;
-      q.push({
-        key: 'sus_' + idx,
-        group: 'suspects',
-        label: o.avecImages
-          ? `l’info ${i + 1}/${o.nbInfos} du MÊME suspect`
-          : (o.nbInfos === 1 ? 'UN suspect (ex: un prénom)' : `l’info ${i + 1}/${o.nbInfos} d’un suspect`)
-      });
+    if (state.mode !== 'clues_only') {
+      if (o.avecImages) q.push({ key: 'sus_0', group: 'suspects', label: 'la PHOTO d’un suspect' });
+      for (let i = 0; i < o.nbInfos; i++) {
+        const idx = o.avecImages ? i + 1 : i;
+        q.push({
+          key: 'sus_' + idx,
+          group: 'suspects',
+          label: o.avecImages
+            ? `l’info ${i + 1}/${o.nbInfos} du MÊME suspect`
+            : (o.nbInfos === 1 ? 'UN suspect (ex: un prénom)' : `l’info ${i + 1}/${o.nbInfos} d’un suspect`)
+        });
+      }
+      if (o.avecPages) {
+        q.push({ key: 'page_0', group: 'pages', label: 'le TITRE / numéro d’une PAGE (ou un espace vide de la page)' });
+        q.push({ key: 'page_1', group: 'pages', label: 'UN suspect de cette même page' });
+      }
     }
-    if (o.avecPages) {
-      q.push({ key: 'page_0', group: 'pages', label: 'le TITRE / numéro d’une PAGE (ou un espace vide de la page)' });
-      q.push({ key: 'page_1', group: 'pages', label: 'UN suspect de cette même page' });
-    }
-    if (o.aIndices) {
+    if (state.mode === 'clues_only' || o.aIndices) {
       q.push({ key: 'clue_0', group: 'clues', label: 'le TITRE d’un indice (ex: INDICE 1)' });
       q.push({ key: 'clue_1', group: 'clues', label: 'le TEXTE de ce même indice' });
     }
@@ -1364,43 +1699,60 @@
 
   function compileSelectorsAndPreview() {
     const o = state.opts;
-    const susCount = (o.avecImages ? 1 : 0) + o.nbInfos;
-    const bruts = [];
-    for (let i = 0; i < susCount; i++) bruts.push(state.pickResults['sus_' + i]);
+    const isCluesOnly = state.mode === 'clues_only';
+    let cardSel = null, champs = [], pages = null, modeNoms = false, apercu = { items: [], totalDom: 0 }, firstSummary = '';
+    if (!isCluesOnly) {
+      const susCount = (o.avecImages ? 1 : 0) + o.nbInfos;
+      const bruts = [];
+      for (let i = 0; i < susCount; i++) bruts.push(state.pickResults['sus_' + i]);
 
-    let modeNoms = (!o.avecImages && o.nbInfos === 1);
-    let cardSel = null;
-    let champs = [];
-    if (modeNoms) {
-      const g = detectGenericSelector(bruts[0]);
-      if (g && g.count >= 2) {
-        cardSel = g.sel;
-        champs = [{ selector: ':self', type: 'single' }];
-      } else {
-        modeNoms = false;
+      modeNoms = (!o.avecImages && o.nbInfos === 1);
+      if (modeNoms) {
+        const g = detectGenericSelector(bruts[0]);
+        if (g && g.count >= 2) {
+          cardSel = g.sel;
+          champs = [{ selector: ':self', type: 'single' }];
+        } else {
+          modeNoms = false;
+        }
       }
-    }
-    if (!modeNoms) {
-      cardSel = detectCardSelector(bruts);
-      for (const sel of bruts) {
-        const rel = convertRelativeSelector(sel, cardSel);
-        const grp = optimizeGroupSelector(cardSel, rel);
-        champs.push(grp || { selector: rel, type: 'single' });
+      if (!modeNoms) {
+        cardSel = detectCardSelector(bruts);
+        for (const sel of bruts) {
+          const rel = convertRelativeSelector(sel, cardSel);
+          const grp = optimizeGroupSelector(cardSel, rel);
+          champs.push(grp || { selector: rel, type: 'single' });
+        }
       }
-    }
 
-    let pages = null;
-    if (o.avecPages && state.pickResults.page_0 && state.pickResults.page_1) {
-      const pInfo = detectPageInfo(state.pickResults.page_0, state.pickResults.page_1, cardSel);
-      if (pInfo && pInfo.selector) {
-        pages = { mode: pInfo.mode, selector: pInfo.selector, titres: pInfo.titres, sepSel: pInfo.sepSel };
+      if (o.avecPages && state.pickResults.page_0 && state.pickResults.page_1) {
+        const pInfo = detectPageInfo(state.pickResults.page_0, state.pickResults.page_1, cardSel);
+        if (pInfo && pInfo.selector) {
+          pages = { mode: pInfo.mode, selector: pInfo.selector, titres: pInfo.titres, sepSel: pInfo.sepSel };
+        }
+      }
+      apercu = lireCartesDom({
+        cardSel, champs, pages,
+        avecImages: o.avecImages,
+        garderLignes: o.garderLignes,
+        fallbackText: false
+      });
+      const first = apercu.items && apercu.items[0];
+      firstSummary = 'Aucun suspect visible';
+      if (first) {
+        const labs = attribuerLabels(first.champs);
+        firstSummary = first.champs.map((c, i) => {
+          if (c.type === 'photo') return '📷 Photo';
+          if (c.type === 'group') return `${labs[i]} (${(c.images || []).length})`;
+          return c.value || '';
+        }).filter(Boolean).slice(0, 3).join(' · ');
       }
     }
 
     let clueInfo = null;
     let clueBlocSel = null;
     let clueVisibleCount = 0;
-    if (o.aIndices && state.pickResults.clue_0 && state.pickResults.clue_1) {
+    if ((isCluesOnly || o.aIndices) && state.pickResults.clue_0 && state.pickResults.clue_1) {
       const info = detectClueBlocInfo(state.pickResults.clue_0, state.pickResults.clue_1);
       if (info && info.blocs && info.blocs.length) {
         const targetN = parseInt(o.nbIndices, 10) || 0;
@@ -1412,25 +1764,9 @@
       }
     }
 
-    const apercu = lireCartesDom({
-      cardSel, champs, pages,
-      avecImages: o.avecImages,
-      garderLignes: o.garderLignes,
-      fallbackText: false
-    });
-    const first = apercu.items && apercu.items[0];
-    let firstSummary = 'Aucun suspect visible';
-    if (first) {
-      const labs = attribuerLabels(first.champs);
-      firstSummary = first.champs.map((c, i) => {
-        if (c.type === 'photo') return '📷 Photo';
-        if (c.type === 'group') return `${labs[i]} (${(c.images || []).length})`;
-        return c.value || '';
-      }).filter(Boolean).slice(0, 3).join(' · ');
-    }
-
     state.selectors = { cardSel, champs, pages, modeNoms, clueInfo, clueBlocSel };
     state.previewInfo = {
+      cluesOnly: isCluesOnly,
       visibleCards: apercu.totalDom || 0,
       firstSummary,
       clueVisibleCount,
@@ -1494,6 +1830,29 @@
     c.width = 420; c.height = 560;
     const ctx = c.getContext('2d');
     const allSups = (dyn && dyn.suspects) || [];
+    const allInds = (dyn && dyn.indices) || [];
+    if (!allSups.length && allInds.length) {
+      const bg = ctx.createLinearGradient(0, 0, 420, 560);
+      bg.addColorStop(0, '#2b2416');
+      bg.addColorStop(1, '#161820');
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, 420, 560);
+      ctx.strokeStyle = '#f5c542';
+      ctx.lineWidth = 6;
+      ctx.strokeRect(10, 10, 400, 540);
+      ctx.fillStyle = '#f5c542';
+      ctx.font = 'bold 26px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(`💡 ${allInds.length} INDICES`, 210, 74);
+      ctx.fillStyle = '#eceef4';
+      ctx.font = '15px system-ui, sans-serif';
+      ctx.textAlign = 'left';
+      allInds.slice(0, 10).forEach((ind, idx) => {
+        const line = `${idx + 1}. ${(ind.texte || ind.titre || '').replace(/\s+/g, ' ').slice(0, 36)}`;
+        ctx.fillText(line, 28, 128 + idx * 40);
+      });
+      return c.toDataURL('image/jpeg', 0.86);
+    }
     const hasCardsOrPhotos = allSups.some(s => s.img || s.atelier || s.poste || s.code || (Array.isArray(s.badges) && s.badges.length));
 
     if (hasCardsOrPhotos) {
@@ -1747,35 +2106,49 @@
     state.statusText = 'Préparation du scan…';
     renderPanel();
 
-    const { cardSel, champs, pages, modeNoms, clueInfo, clueBlocSel } = state.selectors;
+    const { cardSel, champs, pages, modeNoms, clueInfo, clueBlocSel } = state.selectors || {};
     const o = state.opts;
+    const isCluesOnly = state.mode === 'clues_only';
     const assets = {};
     const indicesOut = [];
 
     try {
       // 1. INDICES
-      if (o.aIndices && clueBlocSel && clueInfo) {
+      if ((isCluesOnly || o.aIndices) && clueBlocSel && clueInfo) {
         const blocsCount = document.querySelectorAll(clueBlocSel).length;
         for (let bi = 0; bi < blocsCount; bi++) {
           if (state.scanCancel) return;
           state.statusText = `Indices : ${bi + 1} / ${blocsCount}…`;
-          state.progressPct = Math.round(5 + (bi / Math.max(1, blocsCount)) * 25);
+          state.progressPct = isCluesOnly
+            ? Math.round(10 + ((bi + 1) / Math.max(1, blocsCount)) * 82)
+            : Math.round(5 + (bi / Math.max(1, blocsCount)) * 25);
           renderPanel();
 
           const blocEl = document.querySelectorAll(clueBlocSel)[bi];
           if (blocEl) blocEl.scrollIntoView({ block: 'center', inline: 'nearest' });
-          await sleep(120);
+          await sleep(160);
 
-          const prep = preparerCdpBloc(clueBlocSel, bi, clueInfo.titre);
+          const prep = preparerCdpBloc(clueBlocSel, bi, clueInfo.titre, clueInfo.contenu);
           if (prep.status === 'to_click' && prep.btn) {
             try {
+              const beforePreCnt = document.querySelectorAll(clueBlocSel)[bi]?.querySelectorAll('[data-extract-pre-cdp]').length || 0;
               prep.btn.scrollIntoView({ block: 'center', inline: 'nearest' });
               prep.btn.click();
-              await sleep(250);
+              for (let w = 0; w < 8; w++) {
+                await sleep(120);
+                const curB = document.querySelectorAll(clueBlocSel)[bi];
+                if (!curB) break;
+                const allVis = Array.from(curB.querySelectorAll('*')).filter(el => {
+                  const r = el.getBoundingClientRect();
+                  return r.width > 0 && r.height > 0;
+                }).length;
+                if (allVis > beforePreCnt + 1 || prep.btn.getAttribute('aria-expanded') === 'true') break;
+              }
+              await sleep(260);
             } catch (_) { }
           }
           const curBloc = document.querySelectorAll(clueBlocSel)[bi];
-          if (curBloc) await waitImgsReady([curBloc], 2000);
+          if (curBloc) await waitImgsReady([curBloc], 3000);
           marquerCdpBloc(clueBlocSel, bi, clueInfo.titre, clueInfo.contenu);
           const b = await lireIndiceBloc(clueBlocSel, bi, clueInfo.titre, clueInfo.contenu);
           if (!b) continue;
@@ -1785,8 +2158,11 @@
           const indImages = await saveClueImagesToAssets(b.images, `indice_${numero}`, assets);
 
           let visuelComplet = null;
-          if (indImages.length >= 2 || indImages.some(im => !im.fichier) || b.visuel_elargi || b.images.some(im => ['bg', 'svg', 'canvas'].includes(im.kind))) {
+          if (indImages.length >= 2 || b.visuel_elargi || b.images.some(im => ['bg', 'svg', 'canvas'].includes(im.kind) || !!im.filtre || !!im.clippedBox || !!im.isCroppedImg)) {
             visuelComplet = await captureVisualBlockToAssets('data-extract-ind-visuel', 'data-extract-ind-item', b.visuel_attr, `indice_${numero}_visuel.png`, assets);
+          }
+          if (!visuelComplet && indImages.length === 1 && indImages[0].fichier) {
+            visuelComplet = indImages[0].fichier;
           }
 
           const paras = o.garderLignes ? b.paragraphes : b.paragraphes.map(p => normTxt(p));
@@ -1795,8 +2171,11 @@
             const rawCdp = b.coup_de_pouce;
             const cdpImages = await saveClueImagesToAssets(rawCdp.images, `indice_${numero}_cdp`, assets);
             let cdpVis = null;
-            if (cdpImages.length >= 2 || cdpImages.some(im => !im.fichier) || rawCdp.visuel_elargi || rawCdp.images.some(im => ['bg', 'svg', 'canvas'].includes(im.kind)) || rawCdp.a_cartes_html) {
+            if (cdpImages.length >= 2 || rawCdp.visuel_elargi || rawCdp.images.some(im => ['bg', 'svg', 'canvas'].includes(im.kind) || !!im.filtre || !!im.clippedBox || !!im.isCroppedImg) || rawCdp.a_cartes_html) {
               cdpVis = await captureVisualBlockToAssets('data-extract-cdp-visuel', 'data-extract-cdp-item', rawCdp.visuel_attr, `indice_${numero}_cdp_visuel.png`, assets);
+            }
+            if (!cdpVis && cdpImages.length === 1 && cdpImages[0].fichier) {
+              cdpVis = cdpImages[0].fichier;
             }
             const cdpLabels = new Set();
             rawCdp.images.forEach((rawIm, k) => {
@@ -1825,126 +2204,205 @@
         indicesOut.sort((a, b) => a.id - b.id);
       }
 
-      // 2. SUSPECTS
-      state.statusText = 'Retour en haut des suspects…';
-      state.progressPct = 32;
-      renderPanel();
-      await revenirHautSuspects(cardSel);
+      const targetInd = parseInt(o.nbIndices, 10) || 0;
+      const indicesMismatch = (targetInd > 0 && indicesOut.length !== targetInd)
+        ? { expected: targetInd, actual: indicesOut.length } : null;
 
-      const targetSus = parseInt(o.nbAttendu, 10) || 0;
-      const maxStag = targetSus > 0 ? 15 : 8;
-      const suspects = [], ordre = [];
-      const tentatives = {};
-      let labels = null, lastCount = 0, noNew = 0, lastCardIdx = -1;
-
-      while (true) {
-        if (state.scanCancel) return;
-        const lus = lireCartesDom({
-          cardSel, champs, pages,
-          avecImages: o.avecImages,
-          garderLignes: o.garderLignes,
-          fallbackText: noNew >= 3
-        }).items;
-
-        const valides = [];
-        for (const it of lus) {
-          const tk = cleTexte(it.champs);
-          if (tk) { it._texte = tk; valides.push(it); }
+      if (isCluesOnly) {
+        const result = {
+          mode: 'clues_only',
+          meta: {
+            titre: state.title || 'Indices',
+            mode: 'clues_only',
+            nb_indices_attendu: targetInd || indicesOut.length,
+            nb_indices_extrait: indicesOut.length,
+            nb_coups_de_pouce: indicesOut.filter(i => i.coup_de_pouce).length,
+            indices_mismatch: indicesMismatch,
+            date_extraction: new Date().toISOString(),
+            cover: ''
+          },
+          indices: indicesOut,
+          suspects: [],
+          assets
+        };
+        result.meta.cover = await buildFallbackCorkCover(result.meta.titre, result);
+        state.resultData = result;
+        state.progressPct = 100;
+        state.step = 'done';
+        if (indicesMismatch) {
+          state.deliverOk = false;
+          state.deliverStatus = `Attention : ${indicesMismatch.actual} indice(s) scanné(s) sur ${indicesMismatch.expected} attendu(s).`;
+          await clearSavedState();
+          renderPanel();
+          return;
         }
+        state.deliverOk = true;
+        state.deliverStatus = 'Envoi des indices vers l’application…';
+        await clearSavedState();
+        renderPanel();
+        const deliv = await sendResultToApp(result);
+        state.deliverOk = !!(deliv && deliv.ok);
+        state.deliverStatus = state.deliverOk
+          ? 'Indices envoyés dans l’application ✓'
+          : (deliv && deliv.error ? deliv.error : 'Télécharge le .json ci-dessous pour l’importer.');
+        renderPanel();
+        return;
+      }
 
-        const explicitNums = construireMetaPages(valides, pages);
-        const vus = valides.map(it => [
-          pages ? (explicitNums ? `p${it.pageDataNum}#${it.pos}|${it._texte}` : `#${it.pos}|${it._texte}`) : it._texte,
-          it
-        ]);
+      // 2. SUSPECTS
+      const targetSus = parseInt(o.nbAttendu, 10) || 0;
+      const suspects = [], ordre = [];
+      let labels = null;
 
-        const debut = aligner(ordre, vus.map(v => v[0]));
-        for (let idxV = debut; idxV < vus.length; idxV++) {
+      const execSuspectSweep = async (phaseLabel) => {
+        suspects.length = 0;
+        ordre.length = 0;
+        labels = null;
+        const tentatives = {};
+        let lastCount = 0, noNew = 0, lastCardIdx = -1;
+        const maxStag = targetSus > 0 ? 15 : 8;
+
+        state.statusText = phaseLabel;
+        state.progressPct = 32;
+        renderPanel();
+        await revenirHautSuspects(cardSel);
+
+        while (true) {
           if (state.scanCancel) return;
-          const [cle, item] = vus[idxV];
-          if (!labels) labels = attribuerLabels(item.champs);
+          const lus = lireCartesDom({
+            cardSel, champs, pages,
+            avecImages: o.avecImages,
+            garderLignes: o.garderLignes,
+            fallbackText: noNew >= 3
+          }).items;
 
-          let pageNum = null, pageLabel = null, ordrePage = null;
-          if (pages) {
-            const rawLbl = (item.page || '').trim();
-            if (explicitNums) {
-              pageNum = item.pageDataNum;
-              pageLabel = /\d/.test(rawLbl) ? rawLbl : (rawLbl ? `${rawLbl} ${pageNum}` : `Page ${pageNum}`);
-            } else {
-              if (!suspects.length) pageNum = item.pageIdx + 1;
-              else if (idxV > 0) pageNum = suspects[suspects.length - 1].page_num + Math.max(0, item.pageIdx - vus[idxV - 1][1].pageIdx);
-              else pageNum = suspects[suspects.length - 1].page_num + 1 + item.pageIdx;
-              pageLabel = (rawLbl && !/\d/.test(rawLbl)) ? `${rawLbl} ${pageNum}` : `Page ${pageNum}`;
-            }
-            ordrePage = (suspects.length && suspects[suspects.length - 1].page_num === pageNum)
-              ? suspects[suspects.length - 1].ordre_page + 1 : 1;
+          const valides = [];
+          for (const it of lus) {
+            const tk = cleTexte(it.champs);
+            if (tk) { it._texte = tk; valides.push(it); }
           }
 
-          const idxGlobal = suspects.length + 1;
-          const suspectId = pages ? `p${pageNum}_${ordrePage}` : idxGlobal;
-          let imageLocale = null;
+          const explicitNums = construireMetaPages(valides, pages);
+          const vus = valides.map(it => [
+            pages ? (explicitNums ? `p${it.pageDataNum}#${it.pos}|${it._texte}` : `#${it.pos}|${it._texte}`) : it._texte,
+            it
+          ]);
 
-          if (o.avecImages) {
-            const posCur = ordre.length;
-            if (!(item.photo && item.photo.url)) {
-              const cardEl = item.cardIndex >= 0 ? document.querySelectorAll(cardSel)[item.cardIndex] : null;
-              cardEl?.scrollIntoView({ block: 'center', inline: 'nearest' });
-              await sleep(420);
-              tentatives[posCur] = (tentatives[posCur] || 0) + 1;
-              if (tentatives[posCur] < 4) break;
-            } else {
-              try {
-                const du = await savePhotoDataUrl(item.photo);
-                if (du) {
-                  imageLocale = `images_suspects/suspect_${suspects.length}.jpg`;
-                  assets[imageLocale] = du;
-                }
-              } catch (_) { }
-              if (!imageLocale) {
+          const debut = aligner(ordre, vus.map(v => v[0]));
+          for (let idxV = debut; idxV < vus.length; idxV++) {
+            if (state.scanCancel) return;
+            const [cle, item] = vus[idxV];
+            if (!labels) labels = attribuerLabels(item.champs);
+
+            let pageNum = null, pageLabel = null, ordrePage = null;
+            if (pages) {
+              const rawLbl = (item.page || '').trim();
+              if (explicitNums) {
+                pageNum = item.pageDataNum;
+                pageLabel = /\d/.test(rawLbl) ? rawLbl : (rawLbl ? `${rawLbl} ${pageNum}` : `Page ${pageNum}`);
+              } else {
+                if (!suspects.length) pageNum = item.pageIdx + 1;
+                else if (idxV > 0) pageNum = suspects[suspects.length - 1].page_num + Math.max(0, item.pageIdx - vus[idxV - 1][1].pageIdx);
+                else pageNum = suspects[suspects.length - 1].page_num + 1 + item.pageIdx;
+                pageLabel = (rawLbl && !/\d/.test(rawLbl)) ? `${rawLbl} ${pageNum}` : `Page ${pageNum}`;
+              }
+              ordrePage = (suspects.length && suspects[suspects.length - 1].page_num === pageNum)
+                ? suspects[suspects.length - 1].ordre_page + 1 : 1;
+            }
+
+            const idxGlobal = suspects.length + 1;
+            const suspectId = pages ? `p${pageNum}_${ordrePage}` : idxGlobal;
+            let imageLocale = null;
+
+            if (o.avecImages) {
+              const posCur = ordre.length;
+              if (!(item.photo && item.photo.url)) {
+                const cardEl = item.cardIndex >= 0 ? document.querySelectorAll(cardSel)[item.cardIndex] : null;
+                cardEl?.scrollIntoView({ block: 'center', inline: 'nearest' });
+                await sleep(420);
                 tentatives[posCur] = (tentatives[posCur] || 0) + 1;
-                if (tentatives[posCur] < 4) {
-                  const cardEl = item.cardIndex >= 0 ? document.querySelectorAll(cardSel)[item.cardIndex] : null;
-                  cardEl?.scrollIntoView({ block: 'center', inline: 'nearest' });
-                  await sleep(420);
-                  break;
+                if (tentatives[posCur] < 4) break;
+              } else {
+                try {
+                  const du = await savePhotoDataUrl(item.photo);
+                  if (du) {
+                    imageLocale = `images_suspects/suspect_${suspects.length}.jpg`;
+                    assets[imageLocale] = du;
+                  }
+                } catch (_) { }
+                if (!imageLocale) {
+                  tentatives[posCur] = (tentatives[posCur] || 0) + 1;
+                  if (tentatives[posCur] < 4) {
+                    const cardEl = item.cardIndex >= 0 ? document.querySelectorAll(cardSel)[item.cardIndex] : null;
+                    cardEl?.scrollIntoView({ block: 'center', inline: 'nearest' });
+                    await sleep(420);
+                    break;
+                  }
                 }
               }
             }
+
+            const champsObj = {};
+            labels.forEach((lab, i) => { champsObj[lab] = { ...item.champs[i] }; });
+            const entree = { id: suspectId, index: idxGlobal, champs: champsObj, image_locale: imageLocale };
+            if (modeNoms && o.garderLignes) entree.nouvelle_ligne = !!item.debut_ligne;
+            if (pages) {
+              entree.page = pageLabel;
+              entree.page_num = pageNum;
+              entree.ordre_page = ordrePage;
+            }
+            suspects.push(entree);
+            ordre.push(cle);
+            if (typeof item.cardIndex === 'number' && item.cardIndex >= 0) {
+              lastCardIdx = Math.max(lastCardIdx, item.cardIndex);
+            }
           }
 
-          const champsObj = {};
-          labels.forEach((lab, i) => { champsObj[lab] = { ...item.champs[i] }; });
-          const entree = { id: suspectId, index: idxGlobal, champs: champsObj, image_locale: imageLocale };
-          if (modeNoms && o.garderLignes) entree.nouvelle_ligne = !!item.debut_ligne;
-          if (pages) {
-            entree.page = pageLabel;
-            entree.page_num = pageNum;
-            entree.ordre_page = ordrePage;
+          const current = suspects.length;
+          if (current > lastCount) {
+            lastCount = current;
+            noNew = 0;
+            state.statusText = targetSus > 0 ? `Suspects : ${current} / ${targetSus}…` : `Suspects : ${current} extraits…`;
+            state.progressPct = targetSus > 0
+              ? Math.min(90, Math.round(32 + (current / targetSus) * 58))
+              : Math.min(88, 35 + Math.round(current * 0.35));
+            renderPanel();
+          } else {
+            noNew++;
           }
-          suspects.push(entree);
-          ordre.push(cle);
-          if (typeof item.cardIndex === 'number' && item.cardIndex >= 0) {
-            lastCardIdx = Math.max(lastCardIdx, item.cardIndex);
-          }
+
+          if (targetSus > 0 && current >= targetSus) break;
+          if (noNew >= maxStag) break;
+          const mScroll = await scrollRobuste(cardSel, noNew, lastCardIdx);
+          await sleep(mScroll === 'dom-target' ? 650 : 1050);
         }
+      };
 
-        const current = suspects.length;
-        if (current > lastCount) {
-          lastCount = current;
-          noNew = 0;
-          state.statusText = targetSus > 0 ? `Suspects : ${current} / ${targetSus}…` : `Suspects : ${current} extraits…`;
-          state.progressPct = targetSus > 0
-            ? Math.min(90, Math.round(32 + (current / targetSus) * 58))
-            : Math.min(88, 35 + Math.round(current * 0.35));
-          renderPanel();
-        } else {
-          noNew++;
+      await execSuspectSweep('Retour tout en haut des suspects…');
+      if (state.scanCancel) return;
+
+      // Si des suspects manquent, vérifier tout en haut si la liste n'avait pas commencé au rang 1
+      if (targetSus > 0 && suspects.length < targetSus) {
+        state.statusText = `Vérification en haut de page (${suspects.length}/${targetSus})…`;
+        renderPanel();
+        await revenirHautSuspects(cardSel);
+        const topLus = lireCartesDom({
+          cardSel, champs, pages,
+          avecImages: o.avecImages,
+          garderLignes: o.garderLignes,
+          fallbackText: true
+        }).items;
+        const ordreSet = new Set(ordre);
+        const missedAtTop = topLus.some(it => {
+          const tk = cleTexte(it.champs);
+          if (!tk) return false;
+          const k = pages ? (it.pageDataNum != null ? `p${it.pageDataNum}#${it.pos}|${tk}` : `#${it.pos}|${tk}`) : tk;
+          return !ordreSet.has(k) && !ordre.some(ox => ox.endsWith('|' + tk) || ox === tk);
+        });
+        if (missedAtTop) {
+          await execSuspectSweep('Nouveau balayage complet depuis tout en haut…');
+          if (state.scanCancel) return;
         }
-
-        if (targetSus > 0 && current >= targetSus) break;
-        if (noNew >= maxStag) break;
-        const mScroll = await scrollRobuste(cardSel, noNew, lastCardIdx);
-        await sleep(mScroll === 'dom-target' ? 650 : 1050);
       }
 
       // 3. BADGES
@@ -1968,19 +2426,24 @@
 
       const ansFields = (state.answerFields || []).map(x => normTxt(x)).filter(Boolean);
       const simSuspects = suspects.map(simplifySuspect);
+      const suspectMismatch = (targetSus > 0 && simSuspects.length !== targetSus)
+        ? { expected: targetSus, actual: simSuspects.length } : null;
+
       const result = {
         meta: {
           titre: state.title || 'Enquête',
           nb_attendu: targetSus || simSuspects.length,
           nb_extrait: simSuspects.length,
+          suspect_mismatch: suspectMismatch,
           avec_images: o.avecImages,
           avec_pages: !!pages,
           retours_ligne: o.garderLignes,
           ordre_compte: !!o.garderLignes,
           reponse_champs: ansFields.length ? ansFields : undefined,
           url_reponse: state.answerUrl || location.href,
-          nb_indices_attendu: parseInt(o.nbIndices, 10) || indicesOut.length,
+          nb_indices_attendu: targetInd || indicesOut.length,
           nb_indices_extrait: indicesOut.length,
+          indices_mismatch: indicesMismatch,
           nb_coups_de_pouce: indicesOut.filter(i => i.coup_de_pouce).length,
           date_extraction: new Date().toISOString(),
           selecteur_carte: cardSel,
@@ -1995,6 +2458,16 @@
       state.resultData = result;
       state.progressPct = 100;
       state.step = 'done';
+      if (suspectMismatch || indicesMismatch) {
+        state.deliverOk = false;
+        state.deliverStatus = suspectMismatch
+          ? `Envoi en attente : ${suspectMismatch.actual} suspect(s) scanné(s) sur ${suspectMismatch.expected} attendu(s).`
+          : `Envoi en attente : ${indicesMismatch.actual} indice(s) scanné(s) sur ${indicesMismatch.expected} attendu(s).`;
+        await clearSavedState();
+        renderPanel();
+        return;
+      }
+
       state.deliverOk = true;
       state.deliverStatus = 'Envoi vers l’application…';
       await clearSavedState();
@@ -2194,12 +2667,21 @@
           <label class="__eq_lbl">Titre détecté</label>
           <input class="__eq_input" id="__eq_title_in" type="text" placeholder="Clique sur le titre ou tape-le…" value="${(autoTitle || '').replace(/"/g, '&quot;')}">
         </div>
+        <div class="__eq_card">
+          <div class="__eq_lbl">Mode de scan</div>
+          <div class="__eq_pills">
+            <button class="__eq_pill ${state.mode !== 'clues_only' ? 'on' : ''}" id="__eq_mode_full">🕵️ Enquête complète</button>
+            <button class="__eq_pill ${state.mode === 'clues_only' ? 'on' : ''}" id="__eq_mode_clues">💡 Indices uniquement</button>
+          </div>
+        </div>
         <div class="__eq_btns">
           <button class="__eq_btn pri" id="__eq_next">Suivant →</button>
         </div>
       `;
       const inp = body.querySelector('#__eq_title_in');
       inp.oninput = () => { state.title = inp.value; };
+      body.querySelector('#__eq_mode_full').onclick = () => { state.mode = 'full'; saveState(); renderPanel(); };
+      body.querySelector('#__eq_mode_clues').onclick = () => { state.mode = 'clues_only'; state.opts.aIndices = true; saveState(); renderPanel(); };
       body.querySelector('#__eq_next').onclick = async () => {
         state.title = normTxt(inp.value) || 'Enquête';
         state.step = 'quick_opts';
@@ -2222,6 +2704,41 @@
     if (state.step === 'quick_opts') {
       const o = state.opts;
       const errMsg = state.optsError || '';
+      const isCluesOnly = state.mode === 'clues_only';
+      if (isCluesOnly) {
+        body.innerHTML = `
+          <h2 class="__eq_h2">Scan des indices seuls</h2>
+          <p class="__eq_p">Extrait uniquement les indices, images et coups de pouce pour les rattacher à une enquête existante.</p>
+          <div class="__eq_card">
+            <div class="__eq_lbl">Options d’indices</div>
+            <div class="__eq_pills">
+              <button class="__eq_pill ${o.garderLignes ? 'on' : ''}" id="__eq_ln_t">↵ Conserver les retours à la ligne</button>
+            </div>
+            <div style="margin-top:6px">
+              <div class="__eq_lbl" style="margin-bottom:3px">Nb indices attendus (optionnel)</div>
+              <input class="__eq_input" id="__eq_nbi" type="number" min="1" placeholder="ex: 10" value="${o.nbIndices}">
+            </div>
+            ${errMsg ? `<div class="__eq_err">${errMsg}</div>` : ''}
+          </div>
+          <div class="__eq_btns">
+            <button class="__eq_btn" id="__eq_back">← Retour</button>
+            <button class="__eq_btn pri" id="__eq_go_clues">Pointer les indices →</button>
+          </div>
+        `;
+        body.querySelector('#__eq_ln_t').onclick = () => { o.garderLignes = !o.garderLignes; renderPanel(); };
+        body.querySelector('#__eq_nbi').oninput = e => { o.nbIndices = e.target.value; state.optsError = ''; };
+        body.querySelector('#__eq_back').onclick = async () => { state.step = 'pick_title'; state.optsError = ''; await saveState(); renderPanel(); };
+        body.querySelector('#__eq_go_clues').onclick = async () => {
+          o.aIndices = true;
+          state.optsError = '';
+          buildPickQueue();
+          state.step = 'pick_elements';
+          await saveState();
+          renderPanel();
+        };
+        return;
+      }
+
       body.innerHTML = `
         <h2 class="__eq_h2">Réglages rapides</h2>
         <div class="__eq_card">
@@ -2505,11 +3022,15 @@
         </div>
         <p class="__eq_hint">Survole un élément : le cadre doré montre exactement ce qui sera sélectionné.</p>
         <div class="__eq_btns">
-          <button class="__eq_btn" id="__eq_back">← Onglet Réponse</button>
+          <button class="__eq_btn" id="__eq_back">${state.mode === 'clues_only' ? '← Réglages' : '← Onglet Réponse'}</button>
           ${doneCount > 0 ? '<button class="__eq_btn" id="__eq_undo">Annuler dernier clic</button>' : ''}
         </div>
       `;
-      body.querySelector('#__eq_back').onclick = () => { state.step = 'pick_answer'; state.answerPicking = false; renderPanel(); };
+      body.querySelector('#__eq_back').onclick = () => {
+        if (state.mode === 'clues_only') { state.step = 'quick_opts'; }
+        else { state.step = 'pick_answer'; state.answerPicking = false; }
+        renderPanel();
+      };
       const ubtn = body.querySelector('#__eq_undo');
       if (ubtn) {
         ubtn.onclick = () => {
@@ -2535,20 +3056,23 @@
     if (state.step === 'preview') {
       const pv = state.previewInfo || {};
       const o = state.opts;
+      const isCluesOnly = !!pv.cluesOnly || state.mode === 'clues_only';
       body.innerHTML = `
         <h2 class="__eq_h2">Prêt à scanner</h2>
         <div class="__eq_card">
           <div style="font-weight:800;color:#fff;font-size:14px">${state.title || 'Enquête'}</div>
-          <div class="__eq_hint" style="margin-top:2px">${pv.visibleCards || 0} carte(s) visibles · ${o.avecImages ? 'Photos' : 'Sans photo'} · ${o.nbInfos} info(s)${o.avecPages ? ' · Pages' : ''}</div>
-          <div class="__eq_lbl" style="margin-top:6px">1er suspect lu</div>
-          <div class="__eq_p">${pv.firstSummary || '—'}</div>
-          ${o.aIndices ? `<div class="__eq_hint">${pv.clueVisibleCount || 0} bloc(s) d’indices repérés</div>` : ''}
-          ${state.answerFields.length ? `<div class="__eq_hint">Réponse : ${escHtml(state.answerFields.join(' + '))}</div>` : ''}
+          ${isCluesOnly
+            ? `<div class="__eq_hint" style="margin-top:2px">Mode : Indices uniquement · ${pv.clueVisibleCount || 0} bloc(s) d’indices repéré(s)</div>`
+            : `<div class="__eq_hint" style="margin-top:2px">${pv.visibleCards || 0} carte(s) visibles · ${o.avecImages ? 'Photos' : 'Sans photo'} · ${o.nbInfos} info(s)${o.avecPages ? ' · Pages' : ''}</div>
+               <div class="__eq_lbl" style="margin-top:6px">1er suspect lu</div>
+               <div class="__eq_p">${pv.firstSummary || '—'}</div>
+               ${o.aIndices ? `<div class="__eq_hint">${pv.clueVisibleCount || 0} bloc(s) d’indices repérés</div>` : ''}
+               ${state.answerFields.length ? `<div class="__eq_hint">Réponse : ${escHtml(state.answerFields.join(' + '))}</div>` : ''}`}
           ${state.statusText ? `<div style="color:#ff8f92;font-size:12px">${state.statusText}</div>` : ''}
         </div>
         <div class="__eq_btns">
           <button class="__eq_btn" id="__eq_repick">↺ Reprendre</button>
-          <button class="__eq_btn ok" id="__eq_start">Lancer le scan</button>
+          <button class="__eq_btn ok" id="__eq_start">${isCluesOnly ? 'Scanner les indices' : 'Lancer le scan'}</button>
         </div>
       `;
       body.querySelector('#__eq_repick').onclick = () => { buildPickQueue(); state.step = 'pick_elements'; renderPanel(); };
@@ -2579,49 +3103,69 @@
 
     if (state.step === 'done' && state.resultData) {
       const r = state.resultData;
+      const isCluesOnly = r.mode === 'clues_only' || (r.meta && r.meta.mode === 'clues_only');
+      const susMis = r.meta && r.meta.suspect_mismatch;
+      const indMis = r.meta && r.meta.indices_mismatch;
+      const warnHtml = [
+        susMis ? `<div class="__eq_err">⚠️ ATTENTION : ${susMis.actual} suspect(s) scanné(s) sur ${susMis.expected} attendu(s) (${susMis.actual < susMis.expected ? `il en manque ${susMis.expected - susMis.actual}` : `${susMis.actual - susMis.expected} en trop`}) ! Vérifie que la liste commence tout en haut de la page et relance le scan.</div>` : '',
+        indMis ? `<div class="__eq_warn">⚠️ Attention : ${indMis.actual} indice(s) scanné(s) sur ${indMis.expected} attendu(s).</div>` : ''
+      ].filter(Boolean).join('');
+      const hasHardWarn = !!(susMis || indMis);
+
       body.innerHTML = `
-        <h2 class="__eq_h2">Scan terminé ✓</h2>
+        <h2 class="__eq_h2">${hasHardWarn ? 'Scan terminé avec alerte ⚠️' : (isCluesOnly ? 'Indices scannés ✓' : 'Scan terminé ✓')}</h2>
+        ${warnHtml}
         <div class="__eq_card">
           <div class="__eq_cover_row">
             <img class="__eq_cover_prev" src="${r.meta.cover}" style="width:62px">
             <div style="min-width:0;flex:1">
-              <div style="font-weight:800;color:#fff;font-size:14px">${r.meta.titre}</div>
-              <div class="__eq_p" style="margin-top:2px">${r.suspects.length} suspects · ${r.indices.length} indices</div>
-              <div class="__eq_hint" style="margin-top:3px;color:${state.deliverOk ? '#9be7b8' : '#ff9c8f'}">${state.deliverStatus}</div>
+              <div style="font-weight:800;color:#fff;font-size:14px">${escHtml(r.meta.titre)}</div>
+              <div class="__eq_p" style="margin-top:2px">${isCluesOnly
+                ? `${r.indices.length} indices · ${r.meta.nb_coups_de_pouce || 0} coup(s) de pouce`
+                : `${r.suspects.length} suspects · ${r.indices.length} indices`}</div>
+              <div class="__eq_hint" style="margin-top:3px;color:${state.deliverOk ? '#9be7b8' : '#ff9c8f'}">${escHtml(state.deliverStatus)}</div>
             </div>
           </div>
         </div>
+        ${hasHardWarn ? `<div class="__eq_btns"><button class="__eq_btn ok" id="__eq_rescan_top">↺ Remonter tout en haut &amp; rescanner</button></div>` : ''}
         <div class="__eq_btns">
-          <button class="__eq_btn pri" id="__eq_send">Ouvrir dans l’app</button>
-          <button class="__eq_btn" id="__eq_dl_html">Télécharger (.html)</button>
+          <button class="__eq_btn ${hasHardWarn ? '' : 'pri'}" id="__eq_send">${isCluesOnly ? 'Rattacher dans l’app' : (hasHardWarn ? 'Envoyer quand même dans l’app' : 'Ouvrir dans l’app')}</button>
+          ${!isCluesOnly ? '<button class="__eq_btn" id="__eq_dl_html">Télécharger (.html)</button>' : ''}
         </div>
         <div class="__eq_btns">
           <button class="__eq_btn" id="__eq_dl">Télécharger (.json)</button>
           <button class="__eq_btn" id="__eq_again">Nouveau scan</button>
         </div>
       `;
+      const rescanBtn = body.querySelector('#__eq_rescan_top');
+      if (rescanBtn) {
+        rescanBtn.onclick = () => { runFullScan(); };
+      }
       body.querySelector('#__eq_send').onclick = async () => {
         state.deliverOk = true;
         state.deliverStatus = 'Envoi vers l’application…';
         renderPanel();
         const res = await sendResultToApp(state.resultData);
         state.deliverOk = !!(res && res.ok);
-        state.deliverStatus = state.deliverOk ? 'Envoyée dans Enquêtes ✓' : (res?.error || 'Impossible d’ouvrir l’onglet app');
+        state.deliverStatus = state.deliverOk ? (isCluesOnly ? 'Indices envoyés dans l’app ✓' : 'Envoyée dans Enquêtes ✓') : (res?.error || 'Impossible d’ouvrir l’onglet app');
         renderPanel();
       };
-      body.querySelector('#__eq_dl_html').onclick = () => {
-        const html = buildVerificationHtml(state.resultData);
-        const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-        const a = document.createElement('a');
-        a.href = URL.createObjectURL(blob);
-        a.download = `enquete_${(state.resultData.meta.titre || 'scan').replace(/[^a-zA-Z0-9_-]+/g, '_')}.html`;
-        a.click();
-      };
+      const htmlBtn = body.querySelector('#__eq_dl_html');
+      if (htmlBtn) {
+        htmlBtn.onclick = () => {
+          const html = buildVerificationHtml(state.resultData);
+          const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+          const a = document.createElement('a');
+          a.href = URL.createObjectURL(blob);
+          a.download = `enquete_${(state.resultData.meta.titre || 'scan').replace(/[^a-zA-Z0-9_-]+/g, '_')}.html`;
+          a.click();
+        };
+      }
       body.querySelector('#__eq_dl').onclick = () => {
         const blob = new Blob([JSON.stringify(state.resultData)], { type: 'application/json' });
         const a = document.createElement('a');
         a.href = URL.createObjectURL(blob);
-        a.download = `enquete_${(state.resultData.meta.titre || 'scan').replace(/[^a-zA-Z0-9_-]+/g, '_')}.json`;
+        a.download = `${isCluesOnly ? 'indices' : 'enquete'}_${(state.resultData.meta.titre || 'scan').replace(/[^a-zA-Z0-9_-]+/g, '_')}.json`;
         a.click();
       };
       body.querySelector('#__eq_again').onclick = async () => {
@@ -2747,6 +3291,7 @@
     const saved = res && res.eqScanState;
     if (saved && saved.active) {
       state.active = true;
+      state.mode = saved.mode || 'full';
       state.title = saved.title || '';
       if (saved.opts) Object.assign(state.opts, saved.opts);
       if (saved.answerCount) state.answerCount = saved.answerCount;
