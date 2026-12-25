@@ -5230,7 +5230,7 @@ function getDynRawFieldVal(s, key, splitsById = null, seen = null) {
     const parentVal = getDynRawFieldVal(s, sp.source, splitsById, guard);
     guard.delete(spId);
     if (!parentVal) return '';
-    const ps = splitStringValue(parentVal, sp.sep, sp.maxParts || 0);
+    const ps = splitStringValue(parentVal, sp.sep, sp.maxParts || 0, !!sp.fromEnd);
     return ps[pIdx] != null ? ps[pIdx] : '';
   }
   if (key === 'nom') return s.nom != null ? String(s.nom).trim() : '';
@@ -5245,20 +5245,30 @@ function getDynRawFieldVal(s, key, splitsById = null, seen = null) {
   }
   return '';
 }
-function splitStringValue(val, sep, maxParts = 0) {
+function splitStringValue(val, sep, maxParts = 0, fromEnd = false) {
   const str = String(val || '').trim();
   if (!str || sep === '') return str ? [str] : [];
   let parts;
   if (sep === ' ') {
     parts = str.split(/\s+/).filter(Boolean);
     if (maxParts > 1 && parts.length > maxParts) {
-      parts = [...parts.slice(0, maxParts - 1), parts.slice(maxParts - 1).join(' ')];
+      if (fromEnd) {
+        const keepHead = parts.length - (maxParts - 1);
+        parts = [parts.slice(0, keepHead).join(' '), ...parts.slice(keepHead)];
+      } else {
+        parts = [...parts.slice(0, maxParts - 1), parts.slice(maxParts - 1).join(' ')];
+      }
     }
   } else {
     parts = str.split(sep).map(x => x.trim()).filter(Boolean);
     if (maxParts > 1 && parts.length > maxParts) {
-      const joiner = sep.trim() ? ` ${sep.trim()} ` : ' ';
-      parts = [...parts.slice(0, maxParts - 1), parts.slice(maxParts - 1).join(joiner)];
+      const joiner = (sep === '-' || sep === '/') ? sep : (sep.trim() ? ` ${sep.trim()} ` : ' ');
+      if (fromEnd) {
+        const keepHead = parts.length - (maxParts - 1);
+        parts = [parts.slice(0, keepHead).join(joiner), ...parts.slice(keepHead)];
+      } else {
+        parts = [...parts.slice(0, maxParts - 1), parts.slice(maxParts - 1).join(joiner)];
+      }
     }
   }
   return parts;
@@ -5318,7 +5328,7 @@ function getCardFieldValue(s, item, sid) {
   if (item.sourceKey && item.partIdx != null) {
     const splitsById = item._splitsById || getSplitsById(S.cur);
     const parentVal = getDynRawFieldVal(s, item.sourceKey, splitsById);
-    const parts = splitStringValue(parentVal, item.sep || ' ', item.maxParts || 0);
+    const parts = splitStringValue(parentVal, item.sep || ' ', item.maxParts || 0, !!item.fromEnd);
     raw = parts[item.partIdx] != null ? parts[item.partIdx] : '';
   } else if (item.key === 'nom') {
     raw = s.nom || `Suspect ${sid || ''}`.trim();
@@ -5386,7 +5396,7 @@ function dynCardFieldsInfo(dyn, book) {
   const base = dynBaseFieldsInfo(dyn);
   const splits = (book && book.cardLayout && Array.isArray(book.cardLayout.splits)) ? book.cardLayout.splits : [];
   if (!splits.length) return base;
-  const sig = base.length + '|' + splits.map(sp => `${sp.id || ''}:${sp.source || ''}:${sp.sep || ''}:${sp.maxParts || 0}:${Array.isArray(sp.labels) ? sp.labels.join('\x1f') : ''}`).join('\x1e');
+  const sig = base.length + '|' + splits.map(sp => `${sp.id || ''}:${sp.source || ''}:${sp.sep || ''}:${sp.maxParts || 0}:${sp.fromEnd ? 1 : 0}:${Array.isArray(sp.labels) ? sp.labels.join('\x1f') : ''}`).join('\x1e');
   const cached = (dyn && typeof dyn === 'object') ? _dynCardFieldsCache.get(dyn) : null;
   if (cached && cached.sig === sig) return cached.fields;
   const splitBySource = new Map();
@@ -5412,7 +5422,7 @@ function dynCardFieldsInfo(dyn, book) {
       for (let j = 0; j < lim; j++) {
         const rv = getDynRawFieldVal(sups[j], f.key, splitsById);
         if (!rv) continue;
-        const ps = splitStringValue(rv, sp.sep, sp.maxParts || 0);
+        const ps = splitStringValue(rv, sp.sep, sp.maxParts || 0, !!sp.fromEnd);
         if (ps.length > maxFound) maxFound = ps.length;
         for (let i = 0; i < ps.length; i++) { if (!samples[i] && ps[i]) samples[i] = ps[i]; }
       }
@@ -5427,6 +5437,7 @@ function dynCardFieldsInfo(dyn, book) {
           sourceKey: f.key,
           sep: sp.sep,
           maxParts: sp.maxParts || 0,
+          fromEnd: !!sp.fromEnd,
           partIdx: i,
           defaultLabel: defLbl,
           defaultShowLabel: false,
@@ -5582,7 +5593,7 @@ function buildFreeRenderGroups(items) {
 }
 function dynCardLayoutSig(book, dynData, cachedLayout = null) {
   const lay = cachedLayout || getDynCardLayout(book, dynData);
-  const spSig = lay.splits.map(sp => `${sp.id}:${sp.source}:${sp.sep}:${sp.maxParts || 0}`).join(';');
+  const spSig = lay.splits.map(sp => `${sp.id}:${sp.source}:${sp.sep}:${sp.maxParts || 0}:${sp.fromEnd ? 1 : 0}`).join(';');
   const itSig = lay.items.map(it => `${it.key}:${it.show ? 1 : 0}:${it.showLabel ? 1 : 0}:${it.strip || ''}:${it.style}:${it.label}:${it.x != null ? Math.round(it.x) : ''}:${it.y != null ? Math.round(it.y) : ''}:${it.ax}:${it.ta || ''}:${it.wrap ? 1 : 0}:${it.rowId || ''}:${it.rowId ? (it.rowGap != null ? it.rowGap.toFixed(2) : '0.35') + ':' + (it.rowOrd || 0) : ''}:${(it.size || 1).toFixed(2)}:${Math.round(it.fw || 44)}`).join(',');
   return `${lay.mode}|${lay.align}|${lay.ratio.toFixed(2)}|${spSig}|${itSig}`;
 }
@@ -5600,7 +5611,8 @@ function openSplitFieldModal(b, dyn, sourceItem, onDone, opts = {}) {
     ? b.cardLayout.splits.find(sp => sp.source === sourceKey)
     : null;
   let sep = existingSplit ? existingSplit.sep : suggestSplitSep(rawSamples);
-  let maxParts = existingSplit ? (existingSplit.maxParts || 2) : (sep === ' ' && sourceKey === 'nom' ? 2 : 0);
+  let maxParts = existingSplit ? (existingSplit.maxParts || 0) : (sep === ' ' && sourceKey === 'nom' ? 2 : 0);
+  let fromEnd = existingSplit ? !!existingSplit.fromEnd : false;
   let labels = existingSplit && Array.isArray(existingSplit.labels) ? [...existingSplit.labels] : [];
   let shows = [];
   const primarySample = rawSamples[0] || sourceItem.sample || '';
@@ -5617,14 +5629,16 @@ function openSplitFieldModal(b, dyn, sourceItem, onDone, opts = {}) {
     }
   });
   const maxBox = h('div', { class: 'ce-seg' });
+  const dirBox = h('div', { class: 'ce-seg' });
   const prevBox = h('div', { class: 'sp-prev' });
+  const extraPrevBox = h('div', { style: 'margin-top:6px;display:flex;flex-direction:column;gap:4px' });
   const SEP_PRESETS = [[' ', 'Espace'], ['·', '·'], ['|', '|'], ['/', '/'], [' - ', ' - '], ['-', '-'], [',', ','], [':', ':'], [';', ';']];
 
   const getCurrentParts = () => {
     let maxFound = 0;
     const sampleParts = [];
     for (const rv of rawSamples) {
-      const ps = splitStringValue(rv, sep, maxParts);
+      const ps = splitStringValue(rv, sep, maxParts, fromEnd);
       if (ps.length > maxFound) maxFound = ps.length;
       ps.forEach((pv, i) => { if (!sampleParts[i] && pv) sampleParts[i] = pv; });
     }
@@ -5650,12 +5664,25 @@ function openSplitFieldModal(b, dyn, sourceItem, onDone, opts = {}) {
       maxBox.append(h('button', {
         type: 'button',
         class: (maxParts || 0) === n ? 'on' : '',
-        onclick: () => { maxParts = n; refresh(); }
+        onclick: () => { maxParts = n; if (n === 0) fromEnd = false; refresh(); }
+      }, lbl));
+    });
+    dirBox.innerHTML = '';
+    [[false, 'Depuis le début'], [true, 'Depuis la fin']].forEach(([val, lbl]) => {
+      dirBox.append(h('button', {
+        type: 'button',
+        class: (!!fromEnd) === val ? 'on' : '',
+        onclick: () => {
+          fromEnd = val;
+          if (fromEnd && !maxParts) maxParts = 2;
+          refresh();
+        }
       }, lbl));
     });
     prevBox.innerHTML = '';
+    extraPrevBox.innerHTML = '';
     const { count, sampleParts } = getCurrentParts();
-    const firstParts = splitStringValue(primarySample, sep, maxParts);
+    const firstParts = splitStringValue(primarySample, sep, maxParts, fromEnd);
     if (firstParts.length < 2) {
       prevBox.append(h('div', { style: 'font-size:12.5px;color:#ffb3b6' }, 'Ce séparateur ne découpe pas l’exemple. Choisissez-en un autre ci-dessus.'));
       return;
@@ -5685,6 +5712,17 @@ function openSplitFieldModal(b, dyn, sourceItem, onDone, opts = {}) {
         inp);
       prevBox.append(partRow);
     }
+    // Montrer jusqu'à 2 autres exemples (en priorité ceux avec 3+ morceaux, ex. « Los Angeles États-Unis »)
+    const multiSamples = rawSamples.filter(v => v !== primarySample && splitStringValue(v, sep, 0).length >= 3);
+    const otherSamples = (multiSamples.length ? multiSamples : rawSamples.filter(v => v !== primarySample)).slice(0, 2);
+    if (otherSamples.length) {
+      extraPrevBox.append(h('div', { style: 'font-size:11.5px;color:var(--mut);margin-top:2px' }, 'Autres exemples :'));
+      for (const sv of otherSamples) {
+        const spv = splitStringValue(sv, sep, maxParts, fromEnd);
+        extraPrevBox.append(h('div', { style: 'font-size:12px;color:#dfe3ee;background:rgba(255,255,255,.05);padding:4px 8px;border-radius:6px;line-height:1.35;overflow-wrap:anywhere' },
+          `${sv}  →  ${spv.join('  |  ')}`));
+      }
+    }
   };
   refresh();
   let keepSameLine = sourceKey === 'nom';
@@ -5705,15 +5743,21 @@ function openSplitFieldModal(b, dyn, sourceItem, onDone, opts = {}) {
       h('h3', {}, 'Nombre de parties'),
       maxBox),
     h('div', { class: 'sec', style: 'margin-bottom:10px' },
+      h('h3', {}, 'Sens de découpe'),
+      dirBox,
+      h('div', { style: 'font-size:11.5px;color:var(--mut);margin-top:4px;line-height:1.35' },
+        '« Depuis la fin » garde le dernier mot séparé (ex. « Los Angeles États-Unis » → « Los Angeles » | « États-Unis »).')),
+    h('div', { class: 'sec', style: 'margin-bottom:10px' },
       h('h3', {}, 'Aperçu, affichage & appellations'),
-      prevBox),
+      prevBox,
+      extraPrevBox),
     h('label', { class: 'line', style: 'gap:8px;padding:6px 4px;cursor:pointer;font-size:13px;color:var(--ink)' },
       sameLineChk,
       h('span', {}, 'Garder les parties collées sur la même ligne (ex. Prénom + Nom)')));
   openModal('Séparer une information', body, [
     { label: 'Annuler', value: 0 },
     { label: 'Appliquer à toutes les cartes', cls: 'pri', value: 1, fn: () => {
-      const check = splitStringValue(primarySample, sep, maxParts);
+      const check = splitStringValue(primarySample, sep, maxParts, fromEnd);
       if (check.length < 2) { toast('Séparateur invalide pour ce champ'); return false; }
       const { count, sampleParts } = getCurrentParts();
       const lay = getDynCardLayout(b, dyn);
@@ -5724,7 +5768,7 @@ function openSplitFieldModal(b, dyn, sourceItem, onDone, opts = {}) {
         cleanLabels.push((labels[i] && labels[i].trim()) || guessPartLabel(sourceKey, sampleParts[i] || '', i, count));
       }
       const spId = existingSplit ? existingSplit.id : uid();
-      const newRule = { id: spId, source: sourceKey, sep, maxParts: maxParts || 0, labels: cleanLabels };
+      const newRule = { id: spId, source: sourceKey, sep, maxParts: maxParts || 0, fromEnd: !!fromEnd, labels: cleanLabels };
       const nextSplits = lay.splits.filter(x => x.source !== sourceKey);
       nextSplits.push(newRule);
 
