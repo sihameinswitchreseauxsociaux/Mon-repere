@@ -837,10 +837,213 @@ async function openChangeCoverModal(b) {
         }, 'Utiliser la page 1 du PDF')));
   openModal('Changer la miniature', body, [{ label: 'Fermer', cls: 'pri', value: 1 }]);
 }
+function escExportHtml(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+function buildBookExportHtml(b, dyn) {
+  const esc = escExportHtml;
+  const meta = (dyn && dyn.meta) || {};
+  const titre = b.title || meta.titre || 'Enquête';
+  const suspects = (dyn && Array.isArray(dyn.suspects)) ? dyn.suspects : [];
+  const rawIndices = (dyn && Array.isArray(dyn.indices)) ? dyn.indices : [];
+  const bookClues = Array.isArray(b.clues) ? b.clues : [];
+  const assets = (dyn && dyn.assets) || {};
+  const resolveSrc = ref => {
+    if (!ref) return '';
+    return dyn ? (dynAssetUrl(dyn, ref) || '') : (/^data:|^blob:|^https?:/i.test(ref) ? ref : '');
+  };
+
+  const renderCard = s => {
+    const imgSrc = s.img ? resolveSrc(s.img) : '';
+    const imgTag = imgSrc
+      ? `<img class="photo" src="${esc(imgSrc)}">`
+      : (meta.avec_images ? `<div class="no-img">Pas d'image</div>` : '');
+    const sid = s.id != null ? String(s.id) : '';
+    let body = sid ? `<div class="card-id">${esc(sid)}</div>` : '';
+    if (s.nom != null && String(s.nom).trim()) body += `<div class="nom">${esc(s.nom)}</div>`;
+    if (s.atelier != null && String(s.atelier).trim()) body += `<div class="atelier">${esc(s.atelier)}</div>`;
+    if (s.poste != null && String(s.poste).trim()) body += `<div class="info">${esc(s.poste)}</div>`;
+    if (s.anciennete != null && String(s.anciennete).trim() !== '') {
+      const av = typeof s.anciennete === 'number' ? `Ancienneté : ${s.anciennete}` : String(s.anciennete);
+      body += `<div class="info">${esc(av)}</div>`;
+    }
+    if (s.code != null && String(s.code).trim()) body += `<div class="code">Code : ${esc(s.code)}</div>`;
+    const skip = new Set(['id', 'page_num', 'ordre_page', 'nouvelle_ligne', 'img', 'nom', 'atelier', 'poste', 'anciennete', 'code', 'badges', 'badgeGroups']);
+    for (const [k, v] of Object.entries(s)) {
+      if (skip.has(k) || v == null || v === '') continue;
+      if (Array.isArray(v)) {
+        const imgs = v.map(u => {
+          const us = resolveSrc('images_badges/' + u) || resolveSrc(u);
+          return us ? `<img src="${esc(us)}">` : '';
+        }).join('');
+        if (imgs) body += `<div class="badges">${imgs}</div>`;
+      } else if (typeof v === 'string' && !/^photo$/i.test(k)) {
+        body += `<div class="info">${esc(v)}</div>`;
+      }
+    }
+    if (Array.isArray(s.badges) && s.badges.length) {
+      const bImgs = s.badges.map(u => {
+        const us = resolveSrc('images_badges/' + u) || resolveSrc(u);
+        return us ? `<img src="${esc(us)}">` : '';
+      }).join('');
+      if (bImgs) body += `<div class="badges">${bImgs}</div>`;
+    }
+    return `<div class="card" id="${esc(sid)}">${imgTag}${body}</div>\n`;
+  };
+
+  let htmlSus = '';
+  if (suspects.length) {
+    const isSimple = s => !meta.avec_images && !s.img && s.atelier == null && s.poste == null && s.code == null && !s.badges;
+    const sections = [];
+    let curKey = null, buf = [];
+    for (const s of suspects) {
+      const k = s.page_num != null ? `Page ${s.page_num}` : '__one__';
+      if (k !== curKey) {
+        if (buf.length) sections.push([curKey === '__one__' ? null : curKey, buf]);
+        curKey = k; buf = [];
+      }
+      buf.push(s);
+    }
+    if (buf.length) sections.push([curKey === '__one__' ? null : curKey, buf]);
+    for (const [pLabel, liste] of sections) {
+      const tp = pLabel ? `<h3>📄 ${esc(pLabel)} <small>(${liste.length})</small></h3>` : '';
+      let content = '';
+      if (liste.every(isSimple)) {
+        const chips = liste.map((s, k) => {
+          const br = (k > 0 && s.nouvelle_ligne) ? '<span class="br"></span>' : '';
+          const sid = s.id != null ? String(s.id) : String(k + 1);
+          const pos = s.ordre_page != null ? String(s.ordre_page) : String(k + 1);
+          const txt = s.nom || Object.values(s).find(v => typeof v === 'string') || '';
+          return `${br}<span class="chip" id="${esc(sid)}"><span class="pos">${esc(pos)}.</span>${esc(txt)}</span>`;
+        }).join('');
+        content = `${tp}<div class="chips">${chips}</div>`;
+      } else {
+        content = `${tp}<div class="grid">${liste.map(renderCard).join('')}</div>`;
+      }
+      htmlSus += pLabel ? `<div class="page-bloc">${content}</div>` : content;
+    }
+  }
+
+  const renderIms = (lst, clsItem) => (lst || []).map(im => {
+    const src = im.fichier ? resolveSrc(im.fichier) : (im.src ? resolveSrc(im.src) : '');
+    return `<div class="${clsItem}${im.actif ? ' actif' : ''}">${src ? `<img src="${esc(src)}">` : ''}${esc(im.label || '')}</div>`;
+  }).join('');
+
+  const clueSourceCount = Math.max(rawIndices.length, bookClues.length);
+  const htmlIndsList = [];
+  for (let i = 0; i < clueSourceCount; i++) {
+    const ind = rawIndices[i] || {};
+    const bc = (ind.id != null ? bookClues.find(c => c && c.origId === ind.id) : null) || bookClues[i] || {};
+    const cTitle = ind.titre || bc.title || `Indice ${i + 1}`;
+    const cText = ind.texte || bc.text || '';
+    const visRef = ind.visuel || bc.visuel || bc.img || '';
+    const visUrl = visRef ? resolveSrc(visRef) : '';
+    const visHtml = visUrl ? `<div class="visuel-complet"><img src="${esc(visUrl)}" alt="${esc(cTitle)}"></div>` : '';
+    const imsArr = (Array.isArray(ind.images) && ind.images.length) ? ind.images : (Array.isArray(bc.items) ? bc.items : []);
+    const ims = renderIms(imsArr, 'im');
+    const imsBlock = (visHtml && ims)
+      ? `<details class="detail-ims"><summary>Détail des ${imsArr.length} éléments</summary><div class="ims">${ims}</div></details>`
+      : (ims ? `<div class="ims">${ims}</div>` : '');
+    let cdpHtml = '';
+    const cdp = ind.coup_de_pouce || bc.cdp || null;
+    if (cdp) {
+      const cvisRef = cdp.visuel || cdp.img || '';
+      const cvisUrl = cvisRef ? resolveSrc(cvisRef) : '';
+      const cvis = cvisUrl ? `<div class="visuel-complet"><img src="${esc(cvisUrl)}" alt="Coup de pouce"></div>` : '';
+      const cims = renderIms(cdp.images, 'cdp-im');
+      const cimsBlock = (cvis && cims)
+        ? `<details class="detail-ims"><summary>Détail des ${(cdp.images || []).length} éléments</summary><div class="cdp-ims">${cims}</div></details>`
+        : (cims ? `<div class="cdp-ims">${cims}</div>` : '');
+      const cp = (cdp.texte || '').split('\n').filter(Boolean).map(l => `<p>${esc(l)}</p>`).join('');
+      cdpHtml = `<div class="coup-de-pouce"><div class="cdp-titre">💡 Coup de pouce</div>${cp}${cvis}${cimsBlock}</div>`;
+    }
+    const paras = String(cText).split('\n').filter(Boolean).map(l => `<p>${esc(l)}</p>`).join('');
+    const notesArr = Array.isArray(ind.notes) ? [...ind.notes] : [];
+    if (bc.note && !notesArr.includes(bc.note)) notesArr.push(bc.note);
+    const notes = notesArr.map(n => `<p class="note">${esc(n)}</p>`).join('');
+    htmlIndsList.push(`<div class="indice"><h4>${esc(cTitle)}</h4>${paras}${notes}${visHtml}${imsBlock}${cdpHtml}</div>\n`);
+  }
+
+  const htmlCss = `*{box-sizing:border-box}body{font-family:system-ui,sans-serif;background:#1a1510;color:#f4ede0;margin:0;padding:24px}h1{color:#f5c542;margin-top:0}h2{border-bottom:2px solid #d49824;padding-bottom:6px;margin-top:34px;color:#ffd970}h3{margin:22px 0 10px;color:#e5c38a}h3 small{color:#a89b82;font-weight:normal}.page-bloc{margin-bottom:24px;padding:14px;background:#221a12;border-radius:12px;border:1px solid #3c2f21}.chips{display:flex;flex-wrap:wrap;gap:6px}.br{flex-basis:100%;height:0}.chip{background:#2d2217;border:1px solid #4d3b27;padding:5px 10px;border-radius:8px;font-size:14px}.chip .pos{color:#d49824;margin-right:4px;font-size:12px}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:14px}.card{background:#e7d6b7;color:#2b1a0e;border:2px solid #b99c6b;border-radius:10px;padding:10px;display:flex;flex-direction:column;gap:4px}.card img.photo{width:100%;aspect-ratio:1/1;object-fit:cover;border-radius:6px;background:#fff}.card-id{font-size:11px;color:#7a6244}.nom{font-weight:bold;font-size:16px;overflow-wrap:anywhere;word-break:break-word}.atelier{background:#9e2327;color:#fff;padding:2px 6px;border-radius:4px;font-size:12px;font-weight:bold;align-self:flex-start;max-width:100%;overflow-wrap:anywhere;word-break:break-word}.info,.code{font-size:12.5px;overflow-wrap:anywhere;word-break:break-word}.badges{display:flex;gap:4px;flex-wrap:wrap;margin-top:4px}.badges img{width:24px;height:24px;object-fit:contain}.indices{display:flex;flex-direction:column;gap:16px}.indice{background:#2a2016;border:1px solid #4a3927;border-radius:12px;padding:16px}.indice h4{margin:0 0 8px;color:#f5c542}.visuel-complet img{max-width:100%;border-radius:8px;margin-top:8px}.ims,.cdp-ims{display:flex;flex-wrap:wrap;gap:10px;margin-top:8px}.im,.cdp-im{background:#1c160f;padding:6px 10px;border-radius:8px;border:1px solid #3c2f21;display:flex;align-items:center;gap:6px;font-size:13px}.im.actif,.cdp-im.actif{border-color:#f5c542}.im img,.cdp-im img{width:34px;height:34px;object-fit:contain}.coup-de-pouce{margin-top:12px;padding:10px 12px;border:1px dashed #8c6d3b;border-radius:10px;background:#241b11}.coup-de-pouce .cdp-titre{font-size:.78em;font-weight:bold;color:#d49824;text-transform:uppercase;letter-spacing:.06em;margin-bottom:6px}.note{font-style:italic;color:#dfd2b8}`;
+
+  const eqMeta = JSON.stringify({
+    titre,
+    nb_attendu: meta.nb_attendu || suspects.length,
+    avec_images: !!meta.avec_images,
+    avec_pages: !!meta.avec_pages,
+    retours_ligne: meta.retours_ligne !== undefined ? !!meta.retours_ligne : undefined,
+    ordre_compte: meta.ordre_compte !== undefined ? !!meta.ordre_compte : undefined,
+    reponse_champs: Array.isArray(meta.reponse_champs) ? meta.reponse_champs : (Array.isArray(b.answerFields) ? b.answerFields : undefined),
+    url_reponse: b.officialUrl || meta.url_reponse || '',
+    cover: b.cover || meta.cover || ''
+  });
+
+  const susSection = suspects.length ? `<h2>👥 Suspects (${suspects.length})</h2>${htmlSus}` : '';
+  return `<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><meta name="eq-meta" content="${esc(eqMeta)}"><title>${esc(titre)}</title><style>${htmlCss}</style></head><body><h1>🕵️ ${esc(titre)}</h1>${susSection}<h2>💡 Indices (${htmlIndsList.length})</h2><div class="indices">${htmlIndsList.join('')}</div></body></html>`;
+}
+async function downloadBookExport(b, fmt) {
+  try {
+    toast(`Préparation du fichier .${fmt}…`, 2200);
+    let dyn = null;
+    if (b.kind === 'dynamic') {
+      const stored = await dbGet('files', b.id);
+      dyn = typeof stored === 'string' ? JSON.parse(stored) : stored;
+      if (!dyn || typeof dyn !== 'object') return toast('Données de l’enquête introuvables sur cet appareil');
+    }
+    const slug = String(b.title || 'enquete').replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || 'enquete';
+    let blob, filename;
+    if (fmt === 'html') {
+      const htmlStr = buildBookExportHtml(b, dyn);
+      blob = new Blob([htmlStr], { type: 'text/html;charset=utf-8' });
+      filename = `enquete_${slug}.html`;
+    } else {
+      const payload = dyn
+        ? {
+            ...dyn,
+            meta: {
+              ...(dyn.meta || {}),
+              titre: b.title || (dyn.meta && dyn.meta.titre) || 'Enquête',
+              url_reponse: b.officialUrl || (dyn.meta && dyn.meta.url_reponse) || ''
+            }
+          }
+        : {
+            meta: {
+              titre: b.title || 'Enquête',
+              kind: b.kind || 'pdf',
+              url_reponse: b.officialUrl || '',
+              exportedAt: new Date().toISOString()
+            },
+            clues: Array.isArray(b.clues) ? b.clues : [],
+            notes: Array.isArray(b.notes) ? b.notes : [],
+            attempts: Array.isArray(b.attempts) ? b.attempts : [],
+            status: b.status || 'new',
+            culprit: b.culprit || '',
+            culpritId: b.culpritId || ''
+          };
+      blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
+      filename = `enquete_${slug}.json`;
+    }
+    const url = URL.createObjectURL(blob);
+    const a = h('a', { href: url, download: filename });
+    document.body.append(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 4000);
+    toast(`Téléchargement lancé : ${filename} ✓`, 2600);
+  } catch (e) {
+    console.error('Export error:', e);
+    toast('Impossible d’exporter cette enquête');
+  }
+}
 function bookMenu(b) {
   openModal(b.title, h('div', {}), [
     { label: 'Renommer', fn: async () => { const i = h('input', { type: 'text', value: b.title }); const r = await openModal('Renommer', i, [{ label: 'Annuler', value: false }, { label: 'OK', value: true, cls: 'pri' }]).promise; if (r && i.value.trim()) { b.title = i.value.trim(); b.updatedAt = b.updatedMs = Date.now(); await dbPut('books', JSON.parse(JSON.stringify(b))); window.FB_SYNC && window.FB_SYNC.pushBookDebounced(b); renderHome(); } } },
     { label: 'Changer la miniature', fn: () => { setTimeout(() => openChangeCoverModal(b), 40); } },
+    { label: 'Télécharger (.html)', fn: () => { setTimeout(() => downloadBookExport(b, 'html'), 40); } },
+    { label: 'Télécharger (.json)', fn: () => { setTimeout(() => downloadBookExport(b, 'json'), 40); } },
     { label: 'Recommencer', fn: async () => { if (await confirmBox('Recommencer ?', 'Surlignages, croix et avancement de cette enquête seront effacés (les indices détectés sont conservés).', 'Recommencer', 'bad')) { resetBook(b); b.updatedAt = b.updatedMs = Date.now(); await dbPut('books', JSON.parse(JSON.stringify(b))); window.FB_SYNC && window.FB_SYNC.pushBookDebounced(b); renderHome(); } } },
     { label: 'Supprimer', cls: 'bad', fn: async () => {
       const signedIn = window.FB_SYNC && cloudState().signedIn;
