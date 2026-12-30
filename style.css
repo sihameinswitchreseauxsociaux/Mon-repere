@@ -418,14 +418,17 @@ body #cmain.showimg{max-height:min(55vh,460px)}
 .val-card .vc-copy{height:38px;padding:0 12px;border-radius:10px;background:var(--panel2);color:var(--ink);font-size:13px;font-weight:600;display:flex;align-items:center;gap:6px;flex:none;border:1px solid var(--line)}
 .val-card .vc-copy.ok{background:var(--ok);border-color:var(--ok);color:#fff}
 .att-list{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
-.att-pill{font-size:12px;padding:4px 9px;border-radius:10px;background:#262b38;color:#cfd4e3;border:1px solid var(--line)}
+.att-pill{font-size:12px;padding:4px 9px;border-radius:10px;background:#262b38;color:#cfd4e3;border:1px solid var(--line);font-family:inherit;white-space:normal;word-break:break-word;text-align:left}
+button.att-pill{cursor:pointer}
+button.att-pill:hover{border-color:var(--accent,#f5c542);color:#fff}
+button.att-pill:disabled{opacity:.55;cursor:default}
 .att-pill.ok{border-color:var(--ok);color:#9be7b8}
 .aid-card{background:#12141a;border:1px solid var(--line);border-radius:14px;padding:12px 14px;margin-bottom:10px}
 .aid-card>b{display:block;font-size:14px;color:#fff;margin-bottom:2px}
 .aid-card>small{display:block;margin-bottom:8px}
 .aid-btns{display:flex;gap:8px;flex-wrap:wrap}
 .aid-btns .btn{flex:1 1 130px;min-height:38px;font-size:13px}
-.aid-res{margin-top:8px;padding:8px 10px;border-radius:10px;font-size:13px;font-weight:600;line-height:1.35}
+.aid-res{margin-top:8px;padding:8px 10px;border-radius:10px;font-size:13px;font-weight:600;line-height:1.35;overflow-wrap:anywhere}
 .aid-res.ok{background:rgba(72,187,120,.14);border:1px solid rgba(72,187,120,.45);color:#9be7b8}
 .aid-res.warn{background:rgba(245,101,101,.16);border:1px solid rgba(245,101,101,.5);color:#ffb3b3}
 .qchips{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}

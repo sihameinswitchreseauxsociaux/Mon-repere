@@ -2933,7 +2933,8 @@ function buildSolutionObjectFromRecord(targetRec, dyn, sc, reasonTxt, modelId, e
   };
 }
 
-async function verifyUserGuessAgainstClues(b, dyn, sol, vals, sc) {
+async function verifyUserGuessAgainstClues(b, dyn, sol, vals, sc, userInstruction = '') {
+  const instrClean = String(userInstruction || '').trim();
   const guessNameRaw = String(vals[0] || '').trim();
   const guessPageRaw = String(vals[1] || '').trim();
   const shortTag = guessNameRaw ? `${guessNameRaw}${guessPageRaw && /^\d+$/.test(guessPageRaw) ? ` (p. ${guessPageRaw})` : (guessPageRaw ? ` · ${guessPageRaw}` : '')}` : 'ce suspect';
@@ -3134,9 +3135,11 @@ async function verifyUserGuessAgainstClues(b, dyn, sol, vals, sc) {
       (pl.portraitNum
         ? `4) Pour un indice visuel (couleur de tenue/vêtements, chapeau, objet tenu, coiffure, accessoire, symbole) : examine DIRECTEMENT l’Image jointe n°${pl.portraitNum} (portrait du suspect)${pl.badgeImgNums.length ? ' et les images de ses badges' : ''}, indique la couleur/détail exact vu et compare avec le visuel de l’indice.\n`
         : `4) Aucun portrait photo sur ce suspect : appuie-toi uniquement sur ses données, badges et texte.\n`) +
-      `5) TRANCHE SYSTÉMATIQUEMENT : déclare ELIMINATED dès qu’un indice contredit factuellement ce suspect, sinon VALID si tous les indices passent.\n` +
-      `6) INTERDICTION de répondre "incertain" lorsque les données et images sont fournies.\n\n` +
-      `FORMAT DE RÉPONSE STRICT (AUCUNE phrase d’introduction, COMMENCE DIRECTEMENT par « VERDICT: ») :\n` +
+      `5) RÈGLE ANTI-INVENTION : n’invente JAMAIS de valeur (matricule, code, chiffre, badge, taille, ville, etc.) absente de la fiche ou illisible sur l’image. Si un matricule ou une étiquette tient sur une ligne entière avec des espaces (ex. plusieurs groupes de chiffres), considère TOUTE la ligne comme une seule valeur complète. Ne confonds JAMAIS la référence technique interne (#ID) avec un matricule imprimé sur la fiche.\n` +
+      `6) TRANCHE SYSTÉMATIQUEMENT : déclare ELIMINATED dès qu’un indice contredit factuellement ce suspect, sinon VALID si tous les indices passent.\n` +
+      `7) INTERDICTION de répondre "incertain" lorsque les données et images sont fournies.\n` +
+      (instrClean ? `8) CONSIGNE PRIORITAIRE DU JOUEUR (à appliquer impérativement pour orienter ton analyse) : « ${instrClean} »\n` : '') +
+      `\nFORMAT DE RÉPONSE STRICT (AUCUNE phrase d’introduction, COMMENCE DIRECTEMENT par « VERDICT: ») :\n` +
       `VERDICT: VALID  (ou ELIMINATED)\n` +
       `RAISON: Une phrase claire en français résumant la conclusion (commençant par « Ce n’est pas ${recTag} car ... » si ELIMINATED).\n` +
       `INDICE 1: PASS | Fait très bref (max 15 mots)\n` +
@@ -3144,9 +3147,12 @@ async function verifyUserGuessAgainstClues(b, dyn, sol, vals, sc) {
       `... (une ligne par indice de 1 à ${clueItems.length}, sans astérisques ** ni markdown).`;
 
     const prmLines = [
-      `SUSPECT PROPOSÉ : [${rec.sid}] ${recTag} | saisie : ${vals.filter(Boolean).join(' · ')}`,
+      `SUSPECT PROPOSÉ : ${recTag} (référence interne #${rec.sid} — ce n’est PAS un matricule) | saisie : ${vals.filter(Boolean).join(' · ')}`,
       pl.portraitNum ? `PORTRAIT DU SUSPECT PROPOSÉ : Image jointe n°${pl.portraitNum}.` : 'PORTRAIT : enquête sans image de portrait.',
       badgeDesc,
+      instrClean ? '' : '',
+      instrClean ? `=== CONSIGNE PRIORITAIRE DU JOUEUR ===` : '',
+      instrClean ? instrClean : '',
       '',
       `=== FICHE EXACTE DU SUSPECT PROPOSÉ ===`,
       cardLine,
@@ -3155,7 +3161,10 @@ async function verifyUserGuessAgainstClues(b, dyn, sol, vals, sc) {
       ...ctxLines,
       '',
       `=== TOUS LES INDICES (${clueItems.length}) ===`,
-      ...pl.clueBlocks
+      ...pl.clueBlocks,
+      '',
+      `=== CONSIGNE DE FORMAT ===`,
+      `Commence ta réponse DIRECTEMENT par « VERDICT: VALID » ou « VERDICT: ELIMINATED », sans phrase d’introduction, puis « RAISON: ... » et les lignes « INDICE 1: PASS/FAIL | ... » jusqu’à INDICE ${clueItems.length}.`
     ].filter(Boolean);
     return { sys, prompt: prmLines.join('\n') };
   };
@@ -3207,10 +3216,13 @@ async function verifyUserGuessAgainstClues(b, dyn, sol, vals, sc) {
       if ((!parsed || !parsed.verdict) && raw && raw.trim().length >= 30) {
         console.warn('[verify] prose response missing verdict on', modelId, { rawLen: raw.length });
         try {
+          const sumExcerpt = raw.length > 3600
+            ? `${raw.slice(0, 1200)}\n[…]\n${raw.slice(-2400)}`
+            : raw;
           const sumRes = await window.FB_SYNC.callAi({
             model: 'gemini-3.5-flash-lite',
             system: `Tu extrais le verdict final d’une analyse de suspect déjà rédigée. Réponds UNIQUEMENT par ces 2 lignes :\nVERDICT: VALID  (si tous les indices passent) ou ELIMINATED (si un indice échoue)\nRAISON: 1 phrase courte en français`,
-            prompt: `Suspect : ${recTag}\n\nAnalyse à résumer :\n${raw.slice(0, 4000)}`,
+            prompt: `Suspect : ${recTag}${instrClean ? `\nConsigne du joueur : ${instrClean}` : ''}\n\nAnalyse à résumer :\n${sumExcerpt}`,
             images: [],
             jsonMode: false
           });
@@ -3221,7 +3233,7 @@ async function verifyUserGuessAgainstClues(b, dyn, sol, vals, sc) {
               parsed = {
                 verdict: sumParsed.verdict,
                 reason: sumParsed.reason || cleanAiPlainText(raw).slice(0, 280),
-                checks: (parsed && Array.isArray(parsed.checks) && parsed.checks.length) ? parsed.checks : []
+                checks: (parsed && Array.isArray(parsed.checks) && parsed.checks.length) ? parsed.checks : (sumParsed.checks || [])
               };
             }
           }
@@ -3368,7 +3380,9 @@ async function contestGuessWithAi(b, dyn, sol, vals, sc, prevReason = '', userNo
       `1) Confronte EN PRIORITÉ le suspect du joueur à CHAQUE indice 1 à ${clueItems.length} (textes, visuels, coups de pouce${pl.portraitNum ? `, et son portrait Image jointe n°${pl.portraitNum}` : ''}).\n` +
       `2) Reconnais IMMÉDIATEMENT toute erreur d’analyse antérieure (lettres, code, voyelles, voisin, apparence/tenue, statistiques, logique).\n` +
       `3) Fais 100 % confiance aux valeurs exactes pré-calculées : ep, lettres_uniques, code_lettres, code_dans_prenom, len, V, C, rep, consec, desc_min, prec, suivant.\n` +
-      `4) Tranche clairement ("user_right", "user_wrong" ou "new_solution") : ne te réfugie pas derrière "inconclusive" si les indices et images sont présents.\n` +
+      `4) RÈGLE ANTI-INVENTION : n’invente JAMAIS de valeur (matricule, code, chiffre, badge, etc.) absente de la fiche ou illisible sur l’image. Si un matricule ou une étiquette tient sur une ligne entière avec des espaces, considère TOUTE la ligne comme une seule valeur complète. Ne confonds JAMAIS la référence interne (#ID) avec un matricule.\n` +
+      (userNote && String(userNote).trim() ? `5) CONSIGNE PRIORITAIRE DU JOUEUR (respecte-la impérativement) : « ${String(userNote).trim()} »\n` : '') +
+      `6) Tranche clairement ("user_right", "user_wrong" ou "new_solution") : ne te réfugie pas derrière "inconclusive" si les indices et images sont présents.\n` +
       `Réponds UNIQUEMENT en JSON valide de la forme :\n` +
       `{\n` +
       `  "checks": [{ "clue": 1, "status": "pass|fail", "detail": "..." }],\n` +
@@ -3379,11 +3393,11 @@ async function contestGuessWithAi(b, dyn, sol, vals, sc, prevReason = '', userNo
       `}`;
 
     const prmLines = [
-      `PROPOSITION CONTESTÉE PAR LE JOUEUR : [${rec.sid}] ${recTag} | valeurs saisies : ${vals.filter(Boolean).join(' · ')}`,
+      `PROPOSITION CONTESTÉE PAR LE JOUEUR : ${recTag} (référence interne #${rec.sid} — ce n’est PAS un matricule) | valeurs saisies : ${vals.filter(Boolean).join(' · ')}`,
       pl.portraitNum ? `PORTRAIT DU SUSPECT CONTESTÉ : Image jointe n°${pl.portraitNum}.` : '',
       badgeDesc,
       prevReason ? `MOTIF DE REJET PRÉCÉDENT (CONTESTÉ) : ${prevReason}` : '',
-      userNote ? `ARGUMENT DU JOUEUR : ${userNote}` : '',
+      userNote ? `CONSIGNE / ARGUMENT PRIORITAIRE DU JOUEUR : ${userNote}` : '',
       solRec
         ? `ANCIENNE SOLUTION ENREGISTRÉE : ${formatSuspectDetailedLine(solRec, records, hasLineBreaks, hasRawPages)}${violsSol.length ? ` [viole : ${violsSol.map(v => v.detail).join(' ; ')}]` : ''}`
         : '',
@@ -3430,7 +3444,18 @@ async function contestGuessWithAi(b, dyn, sol, vals, sc, prevReason = '', userNo
       }
       clearModelRateLimited(modelId);
       const textCandidate = res && (res.text || res.output || res.result || res.answer || res.raw || res.candidates?.[0]?.content?.parts?.[0]?.text || '');
-      const parsed = parseJsonFromAiText(textCandidate) || (res && res.verdict ? res : null);
+      let parsed = parseJsonFromAiText(textCandidate) || (res && res.verdict ? res : null);
+      if ((!parsed || !parsed.verdict) && typeof textCandidate === 'string' && textCandidate.trim()) {
+        const plain = cleanAiPlainText(textCandidate);
+        const vm = plain.match(/"?verdict"?\s*[:=]\s*"?(user_right|user_wrong|new_solution|inconclusive|valid|eliminated)"?/i);
+        if (vm) {
+          const vTok = vm[1].toLowerCase();
+          parsed = {
+            verdict: vTok === 'valid' ? 'user_right' : (vTok === 'eliminated' ? 'user_wrong' : vTok),
+            explanation: plain.slice(0, 600)
+          };
+        }
+      }
       if (!parsed || !parsed.verdict) continue;
 
       const verdict = String(parsed.verdict).toLowerCase().trim();
@@ -6985,9 +7010,22 @@ async function openValidate() {
   let serviceErr = '';
   let serviceRawText = '';
   let isCheckingGuess = false;
+  let verifyHint = String(b.verifyHint || '');
+  let doneRecheckErr = '';
+  let doneRecheckOk = '';
+  let doneRecheckRaw = '';
+  let isDoneRechecking = false;
   let wantFocusStep1 = step === 1;
   const body = h('div', {}); const mf = [];
   let m = null;
+  const persistHint = val => {
+    const clean = String(val || '').trim();
+    verifyHint = clean;
+    if ((b.verifyHint || '') !== clean) {
+      b.verifyHint = clean;
+      changed(true);
+    }
+  };
 
   const getDynAidHelpers = () => {
     if (b.kind !== 'dynamic' || !S.dyn || !sol || !sol.solved) return null;
@@ -7125,6 +7163,15 @@ async function openValidate() {
       const extReady = hasScannerExt() && !isScannerOutdated();
       const siteBoxEl = makeSiteBox(false);
       const urlInputEl = siteBoxEl && siteBoxEl.querySelector('input[type="url"]');
+      const lastV = b.lastVerdict && typeof b.lastVerdict === 'object' ? b.lastVerdict : null;
+      const lastVChecks = lastV && Array.isArray(lastV.checks) ? lastV.checks : [];
+      const doneHintInp = b.kind === 'dynamic' ? h('textarea', {
+        rows: 2,
+        placeholder: 'Ex. : le matricule correspond à toute la ligne, ne pas inventer de chiffre…',
+        disabled: isDoneRechecking,
+        style: 'width:100%;box-sizing:border-box;font-size:13px;padding:7px 9px;border-radius:8px;border:1px solid var(--line);background:#161a24;color:var(--ink);resize:vertical;margin-top:4px;font-family:inherit',
+        oninput: e => { verifyHint = e.target.value; }
+      }, verifyHint) : null;
       put(body,
         h('div', { class: 'aid-res ok', style: 'margin:0 0 12px;padding:12px 14px' },
           h('div', { style: 'font-size:17px;font-weight:800;margin-bottom:4px' }, '🎉 Félicitations ! Enquête réussie !'),
@@ -7134,6 +7181,44 @@ async function openValidate() {
           const allBtn = h('button', { class: 'btn sm', onclick: () => copyTextBtn(combinedCopy, allBtn) }, ic('copy', 15), 'Tout copier');
           return allBtn;
         })()) : null,
+        b.kind === 'dynamic' ? h('div', { class: 'cloud-box', style: 'margin:10px 0 8px;padding:10px 12px' },
+          h('div', { style: 'font-size:13px;font-weight:700;margin-bottom:4px' }, 'Vérification IA'),
+          (lastV && lastV.reason) ? h('div', { style: 'font-size:12.5px;color:var(--ink);line-height:1.4;margin-bottom:4px;overflow-wrap:anywhere' }, lastV.reason) : null,
+          lastVChecks.length ? h('details', { style: 'margin:4px 0 8px;font-size:12px' },
+            h('summary', { style: 'cursor:pointer;color:var(--mut);font-weight:600' }, `Voir la confrontation indice par indice (${lastVChecks.length})`),
+            h('div', { style: 'margin-top:6px;display:flex;flex-direction:column;gap:4px;max-height:180px;overflow:auto;padding-right:4px' },
+              lastVChecks.map(ck => h('div', { style: 'line-height:1.35;overflow-wrap:anywhere' },
+                (ck.status === 'pass' ? '✓ ' : (ck.status === 'fail' ? '✕ ' : '? ')) + `Indice ${ck.clue} : ${ck.detail || (ck.status === 'pass' ? 'conforme' : 'non conforme')}`)))) : null,
+          doneRecheckOk ? h('div', { class: 'aid-res ok', style: 'margin:6px 0;font-size:12.5px' }, doneRecheckOk) : null,
+          doneRecheckErr ? h('div', { class: 'aid-res warn', style: 'margin:6px 0;font-size:12.5px' },
+            h('div', { style: 'overflow-wrap:anywhere' }, doneRecheckErr),
+            doneRecheckRaw ? h('details', { style: 'margin-top:6px;font-size:12px' },
+              h('summary', { style: 'cursor:pointer;color:#ffe3e3;font-weight:600' }, 'Voir la réponse complète de l’IA'),
+              h('pre', { style: 'white-space:pre-wrap;word-break:break-word;margin:6px 0 0;max-height:180px;overflow:auto;font-family:inherit;line-height:1.4' }, doneRecheckRaw)) : null) : null,
+          h('div', { style: 'font-size:12px;color:var(--mut);margin-top:4px' }, 'Consigne pour réorienter l’IA (optionnel) :'),
+          doneHintInp,
+          h('div', { class: 'aid-btns', style: 'margin-top:8px;gap:6px;flex-wrap:wrap' },
+            h('button', {
+              class: 'btn sm pri',
+              disabled: isDoneRechecking,
+              onclick: async () => {
+                const instr = doneHintInp ? doneHintInp.value.trim() : verifyHint.trim();
+                await runDirectVerify(vals, { forceAi: true, fromDone: true, instruction: instr });
+              }
+            }, isDoneRechecking ? 'Revérification…' : '↻ Revérifier ce suspect'),
+            h('button', {
+              class: 'btn sm',
+              disabled: isDoneRechecking,
+              onclick: async () => {
+                b.status = 'doing';
+                b.culprit = ''; b.culpritId = ''; b.culpritValues = null; b.lastVerdict = null;
+                draft = { values: sc.fields.map((_, i) => vals[i] || ''), name: vals[0] || '', idVal: vals.slice(1).filter(Boolean).join(' · ') };
+                doneRecheckErr = ''; doneRecheckOk = ''; doneRecheckRaw = '';
+                step = 1; wantFocusStep1 = false;
+                V.redrawAll(); updateSuspectBadge(); await doSave(true);
+                renderStep();
+              }
+            }, 'Rouvrir / changer de suspect'))) : null,
         tracePayload && tracePayload.items.length ? h('div', { class: 'cloud-box', style: 'margin:10px 0 6px;padding:10px 12px' },
           h('div', { style: 'font-size:13px;font-weight:700;margin-bottom:4px' }, 'Décalquer les surlignages sur le site'),
           h('div', { class: 'hint', style: 'margin:0 0 8px' }, `L’extension vous guide dans l’ordre sur les ${tracePayload.items.length} suspect${tracePayload.items.length > 1 ? 's' : ''} surligné${tracePayload.items.length > 1 ? 's' : ''}, avance automatiquement et mémorise votre progression.`),
@@ -7182,17 +7267,28 @@ async function openValidate() {
       return;
     }
 
-    const runDirectVerify = async vals => {
-      if (isCheckingGuess) return;
+    async function runDirectVerify(vals, opts = {}) {
+      if (isCheckingGuess || isDoneRechecking) return;
+      const forceAi = !!opts.forceAi;
+      const fromDone = !!opts.fromDone;
+      const instr = String(opts.instruction != null ? opts.instruction : verifyHint).trim();
+      persistHint(instr);
       const gName = vals[0] || '';
       const gId = vals.slice(1).filter(Boolean).join(' · ');
-      const okCached = !!(sol && sol.solved && doesGuessMatchSolution(vals, sol, S.dyn, sc));
+      const valsKey = vals.join('|');
+      const okCached = !forceAi && !instr && !!(sol && sol.solved && doesGuessMatchSolution(vals, sol, S.dyn, sc));
       if (okCached) {
         b.culprit = gName; b.culpritId = gId; b.culpritValues = [...vals]; b.status = 'done';
-        (b.attempts = b.attempts || []).push({ name: b.culprit, idVal: b.culpritId, values: [...vals], ok: true, at: Date.now() });
+        if (!b.lastVerdict && sol && sol.reason) {
+          b.lastVerdict = { reason: sol.reason, checks: [], at: Date.now(), instruction: '' };
+        }
+        b.attempts = b.attempts || [];
+        if (!b.attempts.some(a => a && a.ok && Array.isArray(a.values) && a.values.join('|') === valsKey)) {
+          b.attempts.push({ name: b.culprit, idVal: b.culpritId, values: [...vals], ok: true, at: Date.now() });
+        }
         b.draftAttempt = null; V.redrawAll(); updateSuspectBadge(); await doSave();
         step = 'done';
-        lastVerifyErr = null;
+        lastVerifyErr = null; doneRecheckErr = ''; doneRecheckOk = ''; doneRecheckRaw = '';
         renderStep();
         if (S.settings.backupDays) setTimeout(() => backupPrompt('end'), 900);
         return;
@@ -7205,17 +7301,25 @@ async function openValidate() {
         renderStep();
         return;
       }
-      isCheckingGuess = true;
-      serviceErr = '';
-      serviceRawText = '';
+      if (fromDone) {
+        isDoneRechecking = true;
+        doneRecheckErr = '';
+        doneRecheckOk = '';
+        doneRecheckRaw = '';
+      } else {
+        isCheckingGuess = true;
+        serviceErr = '';
+        serviceRawText = '';
+      }
       renderStep();
       let checkRes = null;
       try {
-        checkRes = await verifyUserGuessAgainstClues(b, S.dyn, sol, vals, sc);
+        checkRes = await verifyUserGuessAgainstClues(b, S.dyn, sol, vals, sc, instr);
       } catch (err) {
         checkRes = { status: 'rate_limit', reason: (err && err.message) || `Impossible de confronter « ${gName || 'ce suspect'} » aux indices pour le moment.`, checks: [] };
       } finally {
         isCheckingGuess = false;
+        isDoneRechecking = false;
       }
       const scrollModalTop = () => {
         const mb = body.parentElement;
@@ -7228,21 +7332,33 @@ async function openValidate() {
           b._sol = sol;
           await dbPut('files', JSON.parse(JSON.stringify(S.dyn)), b.id);
         }
+        b.lastVerdict = {
+          reason: checkRes.reason || (checkRes.updatedSol && checkRes.updatedSol.reason) || '',
+          checks: Array.isArray(checkRes.checks) ? checkRes.checks : [],
+          instruction: instr,
+          at: Date.now()
+        };
         b.culprit = gName; b.culpritId = gId; b.culpritValues = [...vals]; b.status = 'done';
-        (b.attempts = b.attempts || []).push({ name: b.culprit, idVal: b.culpritId, values: [...vals], ok: true, at: Date.now() });
+        b.attempts = (b.attempts || []).filter(a => !(a && !a.ok && Array.isArray(a.values) && a.values.join('|') === valsKey));
+        if (!b.attempts.some(a => a && a.ok && Array.isArray(a.values) && a.values.join('|') === valsKey)) {
+          b.attempts.push({ name: b.culprit, idVal: b.culpritId, values: [...vals], ok: true, at: Date.now() });
+        }
         b.draftAttempt = null; V.redrawAll(); updateSuspectBadge(); await doSave();
         step = 'done';
         lastVerifyErr = null;
         contestState = null;
         serviceErr = '';
         serviceRawText = '';
+        doneRecheckErr = '';
+        doneRecheckRaw = '';
+        doneRecheckOk = fromDone ? 'Revérification confirmée : ce suspect respecte toujours les indices.' : '';
         renderStep();
-        scrollModalTop();
-        if (S.settings.backupDays) setTimeout(() => backupPrompt('end'), 900);
+        if (!fromDone) scrollModalTop();
+        if (!fromDone && S.settings.backupDays) setTimeout(() => backupPrompt('end'), 900);
         return;
       }
       if (!checkRes || !checkRes.status || checkRes.status === 'offline' || checkRes.status === 'rate_limit') {
-        if (checkRes && checkRes.status === 'offline' && (!sol || !sol.solved)) {
+        if (!fromDone && checkRes && checkRes.status === 'offline' && (!sol || !sol.solved)) {
           b.draftAttempt = { values: [...vals], name: gName, idVal: gId };
           changed(true);
           step = 2;
@@ -7253,8 +7369,17 @@ async function openValidate() {
           scrollModalTop();
           return;
         }
-        serviceErr = (checkRes && checkRes.reason) || 'Service IA momentanément indisponible ou réponse illisible. Réessayez dans un instant.';
-        serviceRawText = (checkRes && checkRes.rawText) || '';
+        const errMsg = (checkRes && checkRes.reason) || 'Service IA momentanément indisponible ou réponse illisible. Réessayez dans un instant.';
+        const errRaw = (checkRes && checkRes.rawText) || '';
+        if (fromDone) {
+          doneRecheckErr = errMsg;
+          doneRecheckRaw = errRaw;
+          doneRecheckOk = '';
+          renderStep();
+          return;
+        }
+        serviceErr = errMsg;
+        serviceRawText = errRaw;
         lastVerifyErr = null;
         contestState = null;
         step = 1;
@@ -7264,21 +7389,38 @@ async function openValidate() {
         return;
       }
       const reasonTxt = checkRes.reason || `Ce n’est pas ${gName || 'ce suspect'} car il ne respecte pas tous les indices de l’enquête.`;
-      (b.attempts = b.attempts || []).push({ name: gName, idVal: gId, values: [...vals], ok: false, at: Date.now() });
+      if (fromDone) {
+        b.status = 'doing';
+        b.culprit = ''; b.culpritId = ''; b.culpritValues = null; b.lastVerdict = null;
+        if (S.dyn && S.dyn._solution) {
+          S.dyn._solution = null;
+          await dbPut('files', JSON.parse(JSON.stringify(S.dyn)), b.id);
+        }
+        sol = null; b._sol = null;
+        b.attempts = (b.attempts || []).filter(a => !(a && a.ok && Array.isArray(a.values) && a.values.join('|') === valsKey));
+        V.redrawAll(); updateSuspectBadge();
+      }
+      b.attempts = b.attempts || [];
+      if (!b.attempts.some(a => a && !a.ok && Array.isArray(a.values) && a.values.join('|') === valsKey)) {
+        b.attempts.push({ name: gName, idVal: gId, values: [...vals], ok: false, at: Date.now() });
+      }
       b.draftAttempt = null;
-      changed();
+      await doSave(true);
       lastVerifyErr = { vals: [...vals], reason: reasonTxt, checks: checkRes.checks || [] };
       errHelpCheck = null;
       errReduceMsg = '';
-      contestState = null;
+      contestState = { busy: false, note: instr, result: null };
       serviceErr = '';
       serviceRawText = '';
-      draft = { values: sc.fields.map(() => ''), name: '', idVal: '' };
+      doneRecheckErr = '';
+      doneRecheckOk = '';
+      doneRecheckRaw = '';
+      draft = { values: sc.fields.map((_, i) => vals[i] || ''), name: gName, idVal: gId };
       step = 1;
       wantFocusStep1 = false;
       renderStep();
       scrollModalTop();
-    };
+    }
 
     if (step === 1) {
       const aidHelper = getDynAidHelpers();
@@ -7318,20 +7460,21 @@ async function openValidate() {
       };
       const makeContestBox = () => {
         if (!lastVerifyErr) return null;
-        const st = contestState || { busy: false, note: '', result: null };
+        const st = contestState || { busy: false, note: verifyHint, result: null };
         const checks = Array.isArray(lastVerifyErr.checks) ? lastVerifyErr.checks : [];
-        const noteInp = h('input', {
-          type: 'text',
-          placeholder: 'Pourquoi ce motif est faux ? (optionnel)',
-          value: st.note || '',
+        const noteInp = h('textarea', {
+          rows: 2,
+          placeholder: 'Ex. : le matricule correspond à toute la ligne, ne pas inventer de chiffre…',
           disabled: !!st.busy,
-          style: 'font-size:12px;margin-top:8px;padding:6px 8px;background:rgba(0,0,0,.22);border:1px solid rgba(255,255,255,.22);color:#fff;border-radius:7px;width:100%;box-sizing:border-box',
+          style: 'font-size:12.5px;margin-top:6px;padding:7px 9px;background:rgba(0,0,0,.22);border:1px solid rgba(255,255,255,.22);color:#fff;border-radius:7px;width:100%;box-sizing:border-box;resize:vertical;font-family:inherit',
           oninput: e => {
+            verifyHint = e.target.value;
             contestState = Object.assign({}, contestState || { busy: false, note: '', result: null }, { note: e.target.value });
           }
-        });
+        }, st.note != null ? st.note : verifyHint);
         const runContest = async () => {
           const curNote = noteInp.value.trim();
+          persistHint(curNote);
           contestState = { busy: true, note: curNote, result: null };
           renderStep();
           const res = await contestGuessWithAi(b, S.dyn, sol, lastVerifyErr.vals, sc, lastVerifyErr.reason, curNote);
@@ -7344,20 +7487,20 @@ async function openValidate() {
         };
         return h('div', { style: 'margin:0 0 12px' },
           h('div', { class: 'aid-res warn', style: 'padding:10px 12px;margin:0' },
-            h('div', { style: 'font-weight:700;font-size:14px' }, lastVerifyErr.reason),
+            h('div', { style: 'font-weight:700;font-size:14px;overflow-wrap:anywhere' }, lastVerifyErr.reason),
             checks.length ? h('details', { style: 'margin-top:6px;font-size:12px' },
               h('summary', { style: 'cursor:pointer;color:#ffe3e3;font-weight:600' }, `Voir la confrontation indice par indice (${checks.length})`),
               h('div', { style: 'margin-top:6px;display:flex;flex-direction:column;gap:4px;max-height:180px;overflow:auto;padding-right:4px' },
-                checks.map(ck => h('div', { style: 'line-height:1.35;color:#fff' },
+                checks.map(ck => h('div', { style: 'line-height:1.35;color:#fff;overflow-wrap:anywhere' },
                   (ck.status === 'pass' ? '✓ ' : (ck.status === 'fail' ? '✕ ' : '? ')) + `Indice ${ck.clue} : ${ck.detail || (ck.status === 'pass' ? 'conforme' : 'non conforme')}`)))) : null,
-            h('div', { style: 'font-size:12px;font-weight:500;margin-top:6px;color:#ffe3e3' }, 'Vous pensez qu’il y a une erreur dans cette analyse ? Contester relance un contrôle contradictoire complet :'),
+            h('div', { style: 'font-size:12px;font-weight:500;margin-top:8px;color:#ffe3e3' }, 'Précision / instruction pour réorienter l’IA (optionnel) :'),
             b.kind === 'dynamic' ? noteInp : null,
             h('div', { class: 'aid-btns', style: 'margin-top:8px;gap:6px;flex-wrap:wrap' },
               b.kind === 'dynamic' ? h('button', {
                 class: 'btn sm',
                 disabled: !!st.busy,
                 onclick: runContest
-              }, st.busy ? 'Revérification approfondie…' : '⚖️ Contester / Revérifier l’IA') : null,
+              }, st.busy ? 'Revérification en cours…' : '⚖️ Revérifier avec l’IA') : null,
               h('button', {
                 class: 'btn sm',
                 disabled: !!st.busy,
@@ -7375,20 +7518,39 @@ async function openValidate() {
                   : (st.result.status === 'user_wrong'
                     ? '✕ Contestation vérifiée : ce suspect est bien éliminé'
                     : '⚠️ Revérification non concluante'))),
-            h('div', { style: 'font-size:13px;line-height:1.45' }, st.result.explanation),
+            h('div', { style: 'font-size:13px;line-height:1.45;overflow-wrap:anywhere' }, st.result.explanation),
             st.result.status === 'user_right' ? h('div', { style: 'margin-top:8px' },
               h('button', {
                 class: 'btn pri sm',
                 onclick: () => confirmGuessedSuspect(lastVerifyErr.vals)
               }, `✓ Valider « ${lastVerifyErr.vals[0] || 'ce suspect'} » maintenant`)) : null) : null);
       };
+      const step1HintInp = (b.kind === 'dynamic' && !lastVerifyErr) ? h('textarea', {
+        rows: 2,
+        placeholder: 'Ex. : le matricule correspond à toute la ligne, ne pas inventer de chiffre…',
+        disabled: isCheckingGuess,
+        style: 'width:100%;box-sizing:border-box;font-size:13.5px;padding:8px 10px;border-radius:8px;border:1px solid var(--line);background:#161a24;color:var(--ink);resize:vertical;font-family:inherit',
+        oninput: e => { verifyHint = e.target.value; }
+      }, verifyHint) : null;
       put(body,
         serviceErr ? h('div', { class: 'aid-res warn', style: 'margin:0 0 12px;padding:10px 12px;font-size:13px;line-height:1.45' },
           h('div', { style: 'font-weight:700;margin-bottom:3px' }, 'Vérification impossible pour le moment'),
-          h('div', {}, serviceErr),
+          h('div', { style: 'overflow-wrap:anywhere' }, serviceErr),
           serviceRawText ? h('details', { style: 'margin-top:6px;font-size:12px' },
             h('summary', { style: 'cursor:pointer;color:#ffe3e3;font-weight:600' }, 'Voir la réponse complète de l’IA'),
-            h('pre', { style: 'white-space:pre-wrap;word-break:break-word;margin:6px 0 0;max-height:220px;overflow:auto;font-family:inherit;line-height:1.4' }, serviceRawText)) : null) : null,
+            h('pre', { style: 'white-space:pre-wrap;word-break:break-word;margin:6px 0 0;max-height:220px;overflow:auto;font-family:inherit;line-height:1.4' }, serviceRawText)) : null,
+          h('div', { style: 'font-size:12px;color:#ffe3e3;margin-top:8px' }, 'Ajoutez si besoin une précision dans « Consigne pour l’IA » ci-dessous, puis relancez.'),
+          h('div', { class: 'aid-btns', style: 'margin-top:8px' },
+            h('button', {
+              class: 'btn sm',
+              disabled: isCheckingGuess,
+              onclick: async () => {
+                const curVals = inputs.map(inp => inp.value.trim());
+                if (curVals.some(v => !v)) { toast('Complétez les informations du suspect avant de relancer.'); return; }
+                const curHint = step1HintInp ? step1HintInp.value.trim() : verifyHint.trim();
+                await runDirectVerify(curVals, { forceAi: true, instruction: curHint });
+              }
+            }, isCheckingGuess ? 'Vérification…' : '↻ Réessayer avec l’IA'))) : null,
         makeContestBox(),
         (lastVerifyErr && aidHelper) ? h('div', { class: 'aid-card', style: 'margin:0 0 12px' },
           h('strong', {}, 'Coup de pouce rapide'),
@@ -7435,13 +7597,39 @@ async function openValidate() {
             ? 'Indiquez les informations du suspect que vous pensez être le coupable :'
             : 'Indiquez les informations du suspect que vous pensez être le coupable avant de vérifier :')),
         inputs.map((inp, i) => h('div', { style: 'margin-bottom:10px' }, h('div', { style: 'font-size:13px;color:var(--mut);margin-bottom:4px' }, sc.fields[i]), inp)),
+        step1HintInp ? h('div', { style: 'margin-bottom:10px' },
+          h('div', { style: 'font-size:13px;color:var(--mut);margin-bottom:4px' }, 'Consigne pour l’IA (optionnel)'),
+          step1HintInp) : null,
         h('div', { style: 'display:flex;justify-content:flex-end;margin-bottom:6px' },
           h('button', { class: 'btn sm', onclick: () => { m.close(); setTimeout(() => openSuspectSetup({ onDone: () => openValidate() }), 50); } }, 'Modifier les infos demandées')),
         (sol && sol.solved) ? h('details', { class: 'dg', style: 'margin-top:8px;border-top:1px solid var(--bd);padding-top:6px' },
           h('summary', { style: 'font-size:13px;color:var(--mut)' }, h('span', {}, 'Ou ouvrir le site officiel')),
           makeSiteBox(false)) : null,
-        (b.attempts && b.attempts.length) ? h('div', { style: 'margin-top:8px' }, h('div', { class: 'hint' }, 'Déjà testés (incorrects) :'),
-          h('div', { class: 'att-list' }, b.attempts.filter(a => !a.ok).map(a => h('span', { class: 'att-pill' }, '✕ ' + (Array.isArray(a.values) ? a.values.filter(Boolean).join(' · ') : (a.name + (a.idVal ? ' · ' + a.idVal : ''))))))) : null);
+        (b.attempts && b.attempts.filter(a => !a.ok).length) ? h('div', { style: 'margin-top:8px' },
+          h('div', { class: 'hint' }, 'Déjà testés (incorrects — toucher pour recharger et revérifier) :'),
+          h('div', { class: 'att-list' }, b.attempts.filter(a => !a.ok).map(a => {
+            const aVals = Array.isArray(a.values) && a.values.length
+              ? a.values
+              : [a.name || '', a.idVal || ''];
+            const lbl = '✕ ' + (aVals.filter(Boolean).join(' · ') || a.name || '');
+            return h('button', {
+              type: 'button',
+              class: 'att-pill',
+              disabled: isCheckingGuess,
+              onclick: () => {
+                sc.fields.forEach((_, i) => {
+                  const v = aVals[i] || '';
+                  draft.values[i] = v;
+                  if (inputs[i]) inputs[i].value = v;
+                });
+                draft.name = draft.values[0] || '';
+                draft.idVal = draft.values.slice(1).filter(Boolean).join(' · ');
+                toast('Suspect rechargé — ajoutez une consigne si besoin et vérifiez ✓', 2400);
+                if (step1HintInp) step1HintInp.focus();
+                else if (inputs[0]) inputs[0].focus();
+              }
+            }, lbl);
+          }))) : null);
       const canDirectVerify = b.kind === 'dynamic' || (sol && sol.solved);
       setBtns([
         { label: lastVerifyErr ? 'Fermer' : 'Annuler', value: 0 },
@@ -7455,9 +7643,10 @@ async function openValidate() {
             for (let i = 0; i < vals.length; i++) {
               if (!vals[i]) { toast('Indiquez : ' + sc.fields[i]); inputs[i].focus(); return false; }
             }
+            const curHint = step1HintInp ? step1HintInp.value.trim() : verifyHint.trim();
             draft = { values: vals, name: vals[0] || '', idVal: vals.slice(1).join(' · ') };
             if (canDirectVerify) {
-              await runDirectVerify(vals);
+              await runDirectVerify(vals, { instruction: curHint });
               return false;
             }
             b.draftAttempt = draft; changed(true); step = 2; lastVerifyErr = null; renderStep();
