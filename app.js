@@ -327,6 +327,22 @@ function statusIcon(st) { return h('div', { class: 'st ' + st }, ic(st === 'done
 const STORD = { new: 0, doing: 1, done: 2 };
 const monthYear = ts => { if (!ts) return ''; try { return new Date(ts).toLocaleDateString('fr-FR', { month: 'short', year: 'numeric' }); } catch (e) { return ''; } };
 function suspectProgress(b) {
+  if (b && b.isScenes) {
+    const tot = +(b.suspectTotal) || 100;
+    const st = b.sceneState || {};
+    const elim = st.eliminated ? Object.keys(st.eliminated).length : 0;
+    const marksObj = st.marks && typeof st.marks === 'object' ? st.marks : {};
+    let markedSpots = 0;
+    Object.values(marksObj).forEach(arr => { if (Array.isArray(arr)) markedSpots += arr.length; });
+    const dynList = (S.cur === b && S.dyn && Array.isArray(S.dyn.scenes)) ? S.dyn.scenes : null;
+    const spotTot = dynList
+      ? dynList.reduce((acc, sc) => acc + ((sc && Array.isArray(sc.spots) && sc.spots.length) ? sc.spots.length : ((sc && Array.isArray(sc.suspect_nums)) ? sc.suspect_nums.length : 0)), 0)
+      : (+(b.sceneSpotTotal) || 0);
+    if (dynList && spotTot > 0 && b.sceneSpotTotal !== spotTot) b.sceneSpotTotal = spotTot;
+    const done = b.status === 'done' || (tot > 1 && elim >= tot - 1);
+    const pct = done ? 100 : (spotTot > 0 ? Math.min(99, Math.round((markedSpots / spotTot) * 100)) : Math.min(100, Math.round((elim / tot) * 100)));
+    return { tot, crossed: elim, rem: Math.max(0, tot - elim), markedSpots, spotTot, pct };
+  }
   const tot = +(b && b.suspectTotal) || 0;
   if (!tot) return null;
   if (b && b.kind === 'dynamic') {
@@ -529,7 +545,7 @@ function openCloudSyncModal() {
   if (window.FB_SYNC) unsub = window.FB_SYNC.subscribe(() => draw());
   openModal('Synchro Google Drive', body, [{ label: 'Fermer', cls: 'pri', value: 1 }], { onclose: () => { unsub && unsub(); } });
 }
-const EXT_VER = '1.0.22';
+const EXT_VER = '1.0.32';
 function hasScannerExt() {
   return document.documentElement.dataset.enqueteScanner === '1';
 }
@@ -970,9 +986,23 @@ function buildBookExportHtml(b, dyn) {
 
   const htmlCss = `*{box-sizing:border-box}body{font-family:system-ui,sans-serif;background:#1a1510;color:#f4ede0;margin:0;padding:24px}h1{color:#f5c542;margin-top:0}h2{border-bottom:2px solid #d49824;padding-bottom:6px;margin-top:34px;color:#ffd970}h3{margin:22px 0 10px;color:#e5c38a}h3 small{color:#a89b82;font-weight:normal}.page-bloc{margin-bottom:24px;padding:14px;background:#221a12;border-radius:12px;border:1px solid #3c2f21}.chips{display:flex;flex-wrap:wrap;gap:6px}.br{flex-basis:100%;height:0}.chip{background:#2d2217;border:1px solid #4d3b27;padding:5px 10px;border-radius:8px;font-size:14px}.chip .pos{color:#d49824;margin-right:4px;font-size:12px}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:14px}.card{background:#e7d6b7;color:#2b1a0e;border:2px solid #b99c6b;border-radius:10px;padding:10px;display:flex;flex-direction:column;gap:4px}.card img.photo{width:100%;aspect-ratio:1/1;object-fit:cover;border-radius:6px;background:#fff}.card-id{font-size:11px;color:#7a6244}.nom{font-weight:bold;font-size:16px;overflow-wrap:anywhere;word-break:break-word}.atelier{background:#9e2327;color:#fff;padding:2px 6px;border-radius:4px;font-size:12px;font-weight:bold;align-self:flex-start;max-width:100%;overflow-wrap:anywhere;word-break:break-word}.info,.code{font-size:12.5px;overflow-wrap:anywhere;word-break:break-word}.badges{display:flex;gap:4px;flex-wrap:wrap;margin-top:4px}.badges img{width:24px;height:24px;object-fit:contain}.indices{display:flex;flex-direction:column;gap:16px}.indice{background:#2a2016;border:1px solid #4a3927;border-radius:12px;padding:16px}.indice h4{margin:0 0 8px;color:#f5c542}.visuel-complet img{max-width:100%;border-radius:8px;margin-top:8px}.ims,.cdp-ims{display:flex;flex-wrap:wrap;gap:10px;margin-top:8px}.im,.cdp-im{background:#1c160f;padding:6px 10px;border-radius:8px;border:1px solid #3c2f21;display:flex;align-items:center;gap:6px;font-size:13px}.im.actif,.cdp-im.actif{border-color:#f5c542}.im img,.cdp-im img{width:34px;height:34px;object-fit:contain}.coup-de-pouce{margin-top:12px;padding:10px 12px;border:1px dashed #8c6d3b;border-radius:10px;background:#241b11}.coup-de-pouce .cdp-titre{font-size:.78em;font-weight:bold;color:#d49824;text-transform:uppercase;letter-spacing:.06em;margin-bottom:6px}.note{font-style:italic;color:#dfd2b8}`;
 
+  const scenes = (dyn && Array.isArray(dyn.scenes)) ? dyn.scenes : [];
+  let htmlScenes = '';
+  if (scenes.length) {
+    htmlScenes = `<h2>🏞️ Décors (${scenes.length})</h2><div class="grid">` + scenes.map((sc, i) => {
+      const sSrc = resolveSrc(sc.img || '');
+      const sNom = sc.nom || `Décor ${i + 1}`;
+      const numsAttr = Array.isArray(sc.suspect_nums) && sc.suspect_nums.length ? ` data-suspect-nums="${esc(sc.suspect_nums.join(','))}"` : '';
+      return `<div class="card"${numsAttr}>${sSrc ? `<img class="photo" src="${esc(sSrc)}" style="aspect-ratio:auto;max-height:260px;object-fit:contain">` : ''}<div class="nom">${esc(sNom)}</div></div>`;
+    }).join('') + `</div>`;
+  }
   const eqMeta = JSON.stringify({
     titre,
+    mode: isScenesDyn(dyn) ? 'scenes' : undefined,
     nb_attendu: meta.nb_attendu || suspects.length,
+    nb_suspects: meta.nb_suspects || (isScenesDyn(dyn) ? (b.suspectTotal || 100) : undefined),
+    nb_scenes: scenes.length || undefined,
+    has_suspect_counts: isScenesDyn(dyn) && dyn.suspect_counts && Object.keys(dyn.suspect_counts).length > 0 ? true : undefined,
     avec_images: !!meta.avec_images,
     avec_pages: !!meta.avec_pages,
     retours_ligne: meta.retours_ligne !== undefined ? !!meta.retours_ligne : undefined,
@@ -983,7 +1013,7 @@ function buildBookExportHtml(b, dyn) {
   });
 
   const susSection = suspects.length ? `<h2>👥 Suspects (${suspects.length})</h2>${htmlSus}` : '';
-  return `<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><meta name="eq-meta" content="${esc(eqMeta)}"><title>${esc(titre)}</title><style>${htmlCss}</style></head><body><h1>🕵️ ${esc(titre)}</h1>${susSection}<h2>💡 Indices (${htmlIndsList.length})</h2><div class="indices">${htmlIndsList.join('')}</div></body></html>`;
+  return `<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><meta name="eq-meta" content="${esc(eqMeta)}"><title>${esc(titre)}</title><style>${htmlCss}</style></head><body><h1>🕵️ ${esc(titre)}</h1>${htmlScenes}${susSection}<h2>💡 Indices (${htmlIndsList.length})</h2><div class="indices">${htmlIndsList.join('')}</div></body></html>`;
 }
 async function downloadBookExport(b, fmt) {
   try {
@@ -1083,7 +1113,298 @@ function normNotes(b) {
   if (typeof b.notes === 'string') b.notes = b.notes.trim() ? [{ id: uid(), text: b.notes }] : []; if (!Array.isArray(b.notes)) b.notes = [];
   b.pinNote = null; b.notes = b.notes.filter(n => n && typeof n.text === 'string'); if (!Array.isArray(b.disabled)) b.disabled = [];
 }
-function resetBook(b) { b.ann = []; b.clueIdx = 0; b.status = 'new'; b.culprit = ''; b.culpritId = ''; b.draftAttempt = null; b.pos = null; b.attempts = []; b.hideHl = false; }
+function resetBook(b) {
+  b.ann = []; b.clueIdx = 0; b.status = 'new'; b.culprit = ''; b.culpritId = ''; b.draftAttempt = null; b.pos = null; b.attempts = []; b.hideHl = false;
+  if (b.isScenes) b.sceneState = { marks: {}, targets: {}, eliminated: {}, appearances: {} };
+}
+
+/* ---------------------------------------------------------------- enquêtes à décors / scènes */
+function isScenesDyn(dyn) {
+  return !!(dyn && ((dyn.meta && dyn.meta.mode === 'scenes') || dyn.mode === 'scenes' || (Array.isArray(dyn.scenes) && dyn.scenes.length > 0)));
+}
+function isScenesBook(b, dyn = S.dyn) {
+  if (b && b.isScenes) return true;
+  if (b && S.cur && b.id === S.cur.id && isScenesDyn(dyn)) return true;
+  return !!(dyn && isScenesDyn(dyn) && (!b || b.kind === 'dynamic'));
+}
+function ensureSceneState(b) {
+  if (!b) return { marks: {}, targets: {}, eliminated: {}, appearances: {} };
+  if (!b.sceneState || typeof b.sceneState !== 'object') b.sceneState = { marks: {}, targets: {}, eliminated: {}, appearances: {} };
+  const st = b.sceneState;
+  if (!st.marks || typeof st.marks !== 'object') st.marks = {};
+  if (!st.targets || typeof st.targets !== 'object') st.targets = {};
+  if (!st.eliminated || typeof st.eliminated !== 'object') st.eliminated = {};
+  if (!st.appearances || typeof st.appearances !== 'object') st.appearances = {};
+  return st;
+}
+function sceneTotalSuspects(b, dyn = S.dyn) {
+  const n = +(b && b.suspectTotal) || +(dyn && dyn.meta && (dyn.meta.nb_suspects || dyn.meta.nb_attendu)) || 100;
+  return clamp(Math.round(n) || 100, 1, 999);
+}
+function sceneList(dyn = S.dyn) {
+  return (dyn && Array.isArray(dyn.scenes)) ? dyn.scenes : [];
+}
+function sceneNameAt(dyn, idx) {
+  const sc = sceneList(dyn)[idx];
+  return (sc && sc.nom && String(sc.nom).trim()) || `Décor ${idx + 1}`;
+}
+function sceneClueColor(b, clueId, fallback) {
+  if (b && Array.isArray(b.clues) && clueId) {
+    const c = b.clues.find(x => x && x.id === clueId);
+    if (c && c.color) return c.color;
+  }
+  return fallback || (curClue() && curClue().color) || S.lastCol || PALETTE[0];
+}
+function sceneClueTitle(b, clueId) {
+  if (!b || !Array.isArray(b.clues) || !clueId) return '';
+  const idx = b.clues.findIndex(x => x && x.id === clueId);
+  if (idx < 0) return '';
+  const c = b.clues[idx];
+  return `Indice ${idx + 1}` + (c.text ? ` : ${c.text.slice(0, 70)}${c.text.length > 70 ? '…' : ''}` : '');
+}
+function sceneFoundScenes(b, num) {
+  const st = ensureSceneState(b);
+  const k = String(num);
+  const out = [];
+  for (const [si, arr] of Object.entries(st.marks)) {
+    if (!Array.isArray(arr)) continue;
+    const hit = arr.find(m => m && String(m.num) === k);
+    if (hit) out.push({ sceneIdx: Number(si), ...hit });
+  }
+  return out.sort((a, c) => a.sceneIdx - c.sceneIdx);
+}
+function sceneAutoNeed(dyn, num) {
+  if (!dyn) return 0;
+  const k = String(num);
+  if (dyn.suspect_counts && +dyn.suspect_counts[k] >= 1) return Math.round(+dyn.suspect_counts[k]);
+  if (dyn.suspect_scenes && Array.isArray(dyn.suspect_scenes[k]) && dyn.suspect_scenes[k].length) return dyn.suspect_scenes[k].length;
+  const scs = sceneList(dyn);
+  if (!scs.length) return 0;
+  let c = 0;
+  const n = Number(num);
+  for (const sc of scs) {
+    if (sc && Array.isArray(sc.suspect_nums) && sc.suspect_nums.some(x => Number(x) === n)) c++;
+  }
+  return c;
+}
+function sceneHasAutoCount(dyn, num) {
+  return sceneAutoNeed(dyn, num) >= 1;
+}
+function sceneTargetNeeded(b, dyn, num) {
+  const st = ensureSceneState(b);
+  const ov = +st.appearances[String(num)];
+  if (ov >= 1) return Math.round(ov);
+  const auto = sceneAutoNeed(dyn, num);
+  if (auto >= 1) return auto;
+  return Math.max(1, sceneList(dyn).length || (b && b.numPages) || 1);
+}
+function sceneTargetClueIds(b, num) {
+  const st = ensureSceneState(b);
+  const k = String(num);
+  const out = [];
+  const push = id => { if (id && !out.includes(id)) out.push(id); };
+  const tgt = st.targets[k];
+  const elim = st.eliminated[k];
+  if (tgt && Array.isArray(tgt.clueIds)) tgt.clueIds.forEach(push);
+  if (tgt && tgt.clueId) push(tgt.clueId);
+  if (elim && Array.isArray(elim.clueIds)) elim.clueIds.forEach(push);
+  if (elim && elim.clueId) push(elim.clueId);
+  // Keep ordering consistent with b.clues (if present)
+  if (b && Array.isArray(b.clues) && out.length > 1) {
+    out.sort((a, c) => {
+      const ia = b.clues.findIndex(x => x && x.id === a);
+      const ic = b.clues.findIndex(x => x && x.id === c);
+      return (ia < 0 ? 999 : ia) - (ic < 0 ? 999 : ic);
+    });
+  }
+  return out;
+}
+function sceneSuspectStatus(b, num) {
+  const st = ensureSceneState(b);
+  const k = String(num);
+  if (st.eliminated[k]) return 'eliminated';
+  if (st.targets[k]) return 'target';
+  return 'suspect';
+}
+function sceneSuspectStats(b, dyn = S.dyn) {
+  const st = ensureSceneState(b);
+  const tot = sceneTotalSuspects(b, dyn);
+  const elimKeys = Object.keys(st.eliminated);
+  const activeTargetNums = Object.keys(st.targets)
+    .filter(k => !st.eliminated[k])
+    .map(Number)
+    .filter(n => n > 0)
+    .sort((a, c) => a - c);
+  let markedSpots = 0;
+  Object.values(st.marks || {}).forEach(arr => { if (Array.isArray(arr)) markedSpots += arr.length; });
+  const scenes = dyn && Array.isArray(dyn.scenes) ? dyn.scenes : null;
+  const totalSpots = scenes
+    ? scenes.reduce((acc, sc) => acc + ((sc && Array.isArray(sc.spots) && sc.spots.length) ? sc.spots.length : ((sc && Array.isArray(sc.suspect_nums)) ? sc.suspect_nums.length : 0)), 0)
+    : (+(b && b.sceneSpotTotal) || 0);
+  if (b && scenes && totalSpots > 0 && b.sceneSpotTotal !== totalSpots) b.sceneSpotTotal = totalSpots;
+  const done = (b && b.status === 'done') || (tot > 1 && elimKeys.length >= tot - 1);
+  const pct = done
+    ? 100
+    : (totalSpots > 0
+      ? Math.min(99, Math.round((markedSpots / totalSpots) * 100))
+      : (tot > 0 ? Math.min(100, Math.round((elimKeys.length / tot) * 100)) : 0));
+  return {
+    tot,
+    elimCount: elimKeys.length,
+    rem: Math.max(0, tot - elimKeys.length),
+    targetNums: activeTargetNums,
+    targetCount: activeTargetNums.length,
+    markedSpots,
+    totalSpots,
+    pct
+  };
+}
+function sceneAfterMutate(b) {
+  if (b.status === 'new') b.status = 'doing';
+  if (V.redrawSceneChips) V.redrawSceneChips();
+  if (typeof refreshSceneNavPanel === 'function') refreshSceneNavPanel();
+  if (S.cur === b) {
+    refreshSceneClueStrip();
+    updateSuspectBadge();
+  }
+  changed();
+}
+function sceneMarkSuspect(b, dyn, sceneIdx, rawNum, clue = null) {
+  const num = parseInt(String(rawNum || '').replace(/[^\d]/g, ''), 10);
+  if (!num || num < 1 || num > 999) return { ok: false };
+  const st = ensureSceneState(b);
+  const k = String(num);
+  const si = String(sceneIdx);
+  if (!Array.isArray(st.marks[si])) st.marks[si] = [];
+  const existingTarget = st.targets[k];
+  const cl = clue || curClue() || (existingTarget && existingTarget.clueId ? (b.clues || []).find(x => x.id === existingTarget.clueId) : null);
+  const clueId = (cl && cl.id) || (existingTarget && existingTarget.clueId) || null;
+  const color = sceneClueColor(b, clueId, (existingTarget && existingTarget.color) || (cl && cl.color) || S.lastCol);
+  const already = st.marks[si].find(m => m && String(m.num) === k);
+  if (!already) {
+    st.marks[si].push({ num, clueId, color, at: Date.now() });
+  } else if (clueId) {
+    already.clueId = clueId;
+    already.color = color;
+  }
+  if (!st.targets[k]) {
+    st.targets[k] = { clueId, clueIds: clueId ? [clueId] : [], color, createdInScene: sceneIdx, note: '' };
+  } else {
+    const ids = sceneTargetClueIds(b, num);
+    if (clueId && !ids.includes(clueId)) ids.push(clueId);
+    st.targets[k].clueIds = ids;
+    if (!st.targets[k].clueId && clueId) { st.targets[k].clueId = clueId; st.targets[k].color = color; }
+  }
+  const found = sceneFoundScenes(b, num);
+  const need = sceneTargetNeeded(b, dyn, num);
+  let autoElim = false;
+  if (found.length >= need && !st.eliminated[k]) {
+    st.eliminated[k] = {
+      clueId: st.targets[k].clueId,
+      clueIds: sceneTargetClueIds(b, num),
+      color: st.targets[k].color,
+      eliminatedAt: Date.now(),
+      manual: false
+    };
+    autoElim = true;
+  }
+  sceneAfterMutate(b);
+  return { ok: true, num, autoElim, foundCount: found.length, need };
+}
+function sceneUnmarkSuspect(b, dyn, sceneIdx, num) {
+  const st = ensureSceneState(b);
+  const k = String(num);
+  const si = String(sceneIdx);
+  if (Array.isArray(st.marks[si])) {
+    st.marks[si] = st.marks[si].filter(m => m && String(m.num) !== k);
+    if (!st.marks[si].length) delete st.marks[si];
+  }
+  const found = sceneFoundScenes(b, num);
+  const need = sceneTargetNeeded(b, dyn, num);
+  if (st.eliminated[k] && !st.eliminated[k].manual && found.length < need) {
+    delete st.eliminated[k];
+  }
+  if (!found.length && st.targets[k] && !st.eliminated[k] && !st.targets[k].note) {
+    delete st.targets[k];
+  }
+  sceneAfterMutate(b);
+}
+function sceneSetTargetClue(b, num, clue) {
+  const st = ensureSceneState(b);
+  const k = String(num);
+  const clueId = (clue && clue.id) || null;
+  const color = sceneClueColor(b, clueId, (clue && clue.color) || S.lastCol);
+  const prev = st.targets[k] || { createdInScene: V.curPage || 0, note: '' };
+  const ids = sceneTargetClueIds(b, num);
+  if (clueId && !ids.includes(clueId)) ids.unshift(clueId);
+  st.targets[k] = Object.assign({}, prev, { clueId, clueIds: ids, color });
+  if (st.eliminated[k]) { st.eliminated[k].clueId = clueId; st.eliminated[k].clueIds = ids; st.eliminated[k].color = color; }
+  for (const arr of Object.values(st.marks)) {
+    if (!Array.isArray(arr)) continue;
+    arr.forEach(m => { if (m && String(m.num) === k) { m.clueId = clueId; m.color = color; } });
+  }
+  sceneAfterMutate(b);
+}
+function sceneToggleTargetClue(b, num, clue) {
+  if (!clue || !clue.id) return;
+  const st = ensureSceneState(b);
+  const k = String(num);
+  const ids = sceneTargetClueIds(b, num);
+  const idx = ids.indexOf(clue.id);
+  if (idx >= 0) ids.splice(idx, 1);
+  else ids.push(clue.id);
+  const primaryId = ids[0] || null;
+  const primaryColor = sceneClueColor(b, primaryId, clue.color || S.lastCol);
+  const prev = st.targets[k] || { createdInScene: V.curPage || 0, note: '' };
+  st.targets[k] = Object.assign({}, prev, { clueId: primaryId, clueIds: ids, color: primaryColor });
+  if (st.eliminated[k]) {
+    st.eliminated[k].clueId = primaryId;
+    st.eliminated[k].clueIds = ids;
+    st.eliminated[k].color = primaryColor;
+  }
+  sceneAfterMutate(b);
+}
+function sceneRemoveTarget(b, num) {
+  const st = ensureSceneState(b);
+  const k = String(num);
+  delete st.targets[k];
+  if (st.eliminated[k] && !st.eliminated[k].manual) delete st.eliminated[k];
+  for (const [si, arr] of Object.entries(st.marks)) {
+    if (!Array.isArray(arr)) continue;
+    st.marks[si] = arr.filter(m => m && String(m.num) !== k);
+    if (!st.marks[si].length) delete st.marks[si];
+  }
+  sceneAfterMutate(b);
+}
+function sceneToggleEliminated(b, num, clue = null) {
+  const st = ensureSceneState(b);
+  const k = String(num);
+  if (st.eliminated[k]) {
+    delete st.eliminated[k];
+  } else {
+    const tgt = st.targets[k];
+    const cl = clue || (tgt && tgt.clueId ? (b.clues || []).find(x => x.id === tgt.clueId) : null) || curClue();
+    const clueId = (cl && cl.id) || (tgt && tgt.clueId) || null;
+    const ids = sceneTargetClueIds(b, num);
+    if (clueId && !ids.includes(clueId)) ids.push(clueId);
+    const color = sceneClueColor(b, clueId, (tgt && tgt.color) || (cl && cl.color) || S.lastCol);
+    st.eliminated[k] = { clueId, clueIds: ids, color, eliminatedAt: Date.now(), manual: true };
+  }
+  sceneAfterMutate(b);
+}
+function sceneResetSuspect(b, num) {
+  const st = ensureSceneState(b);
+  const k = String(num);
+  delete st.targets[k];
+  delete st.eliminated[k];
+  delete st.appearances[k];
+  for (const [si, arr] of Object.entries(st.marks)) {
+    if (!Array.isArray(arr)) continue;
+    st.marks[si] = arr.filter(m => m && String(m.num) !== k);
+    if (!st.marks[si].length) delete st.marks[si];
+  }
+  sceneAfterMutate(b);
+}
 
 function readAsDataUrl(file) {
   return new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = () => rej(fr.error); fr.readAsDataURL(file); });
@@ -1103,6 +1424,9 @@ function dynAssetUrl(dyn, rel) {
 }
 function collectNeededAssets(dyn) {
   const need = new Set();
+  (dyn.scenes || []).forEach(sc => {
+    if (sc && sc.img && !/^data:/i.test(sc.img)) need.add(normAssetKey(sc.img));
+  });
   (dyn.suspects || []).forEach(s => {
     if (s.img && !/^data:/i.test(s.img)) need.add(normAssetKey(s.img));
     (s.badges || []).forEach(bg => { if (bg && !/^data:/i.test(bg)) need.add(normAssetKey(bg)); });
@@ -1136,6 +1460,7 @@ async function buildAssetMap(imgFiles) {
   return map;
 }
 function dynPageCount(dyn) {
+  if (isScenesDyn(dyn)) return Math.max(1, (dyn.scenes || []).length);
   const pgs = new Set();
   (dyn.suspects || []).forEach(s => { if (s.page_num != null) pgs.add(s.page_num); });
   return pgs.size > 0 ? pgs.size : 1;
@@ -1351,6 +1676,30 @@ function loadImgEl(src) {
   });
 }
 async function makeDynCover(title, dyn) {
+  if (isScenesDyn(dyn)) {
+    if (dyn && dyn.meta && dyn.meta.cover) return dyn.meta.cover;
+    const scs = (dyn.scenes || []).slice(0, 4);
+    const loaded = await Promise.all(scs.map(sc => loadImgEl(dynAssetUrl(dyn, sc && sc.img))));
+    const valid = loaded.filter(Boolean);
+    if (valid.length) {
+      const c = document.createElement('canvas'); c.width = 420; c.height = 560;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#1b140d'; ctx.fillRect(0, 0, 420, 560);
+      const drawCrop = (im, x, y, w, h) => {
+        ctx.save(); ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip();
+        const sc = Math.max(w / im.width, h / im.height);
+        ctx.drawImage(im, x + (w - im.width * sc) / 2, y + (h - im.height * sc) / 2, im.width * sc, im.height * sc);
+        ctx.restore();
+      };
+      if (valid.length === 1) drawCrop(valid[0], 0, 0, 420, 560);
+      else if (valid.length === 2) { drawCrop(valid[0], 0, 0, 420, 278); drawCrop(valid[1], 0, 282, 420, 278); }
+      else valid.slice(0, 4).forEach((im, i) => drawCrop(im, (i % 2) * 212, Math.floor(i / 2) * 282, 208, 278));
+      const ov = ctx.createLinearGradient(0, 360, 0, 560);
+      ov.addColorStop(0, 'rgba(12,10,8,0)'); ov.addColorStop(1, 'rgba(10,8,6,0.84)');
+      ctx.fillStyle = ov; ctx.fillRect(0, 360, 420, 200);
+      return c.toDataURL('image/jpeg', 0.85);
+    }
+  }
   const sups = (dyn && dyn.suspects) || [];
   if (!sups.length && dyn && dyn.meta && dyn.meta.cover) return dyn.meta.cover;
   const c = document.createElement('canvas'); c.width = 420; c.height = 560;
@@ -1535,18 +1884,54 @@ function parseVerificationHtml(html, fileName) {
     }
     return { id: idx + 1, titre: tit, texte: paras.join('\n'), notes, visuel: visImg ? visImg.getAttribute('src') : null, images: items, coup_de_pouce };
   });
-  if (!suspects.length && !indices.length) throw new Error('HTML non reconnu');
-  const h2 = doc.querySelector('h2');
-  const mTot = h2 && h2.textContent.match(/\((\d+)\)/);
   let extraMeta = {};
   try {
     const mEl = doc.querySelector('meta[name="eq-meta"]');
     if (mEl && mEl.getAttribute('content')) extraMeta = JSON.parse(mEl.getAttribute('content')) || {};
   } catch (_) { }
+  let parsedScenes = [];
+  let parsedSusCounts = {};
+  let parsedSusScenes = {};
+  const scenesHeading = [...doc.querySelectorAll('h2')].find(el => /d[eé]cors/i.test(el.textContent || ''));
+  if (extraMeta.mode === 'scenes' || scenesHeading) {
+    const grid = scenesHeading ? scenesHeading.nextElementSibling : null;
+    if (grid) {
+      [...grid.querySelectorAll('.card')].forEach((card, sIdx) => {
+        const im = card.querySelector('img');
+        const nomEl = card.querySelector('.nom');
+        const rawNums = (card.getAttribute('data-suspect-nums') || '').trim();
+        const suspect_nums = rawNums ? rawNums.split(',').map(x => parseInt(x, 10)).filter(n => n >= 1 && n <= 999) : undefined;
+        const scObj = {
+          id: `scene_${sIdx + 1}`,
+          index: sIdx + 1,
+          nom: (nomEl && nomEl.textContent.trim()) || `Décor ${sIdx + 1}`,
+          img: (im && im.getAttribute('src')) || ''
+        };
+        if (suspect_nums && suspect_nums.length) {
+          scObj.suspect_nums = suspect_nums;
+          new Set(suspect_nums).forEach(n => {
+            const k = String(n);
+            if (!parsedSusScenes[k]) parsedSusScenes[k] = [];
+            parsedSusScenes[k].push(sIdx);
+          });
+        }
+        parsedScenes.push(scObj);
+      });
+      Object.keys(parsedSusScenes).forEach(k => { parsedSusCounts[k] = parsedSusScenes[k].length; });
+    }
+  }
+  if (!suspects.length && !indices.length && !parsedScenes.length) throw new Error('HTML non reconnu');
+  const h2 = doc.querySelector('h2');
+  const mTot = h2 && h2.textContent.match(/\((\d+)\)/);
+  const isScenesParsed = parsedScenes.length > 0 || extraMeta.mode === 'scenes';
   return {
+    mode: isScenesParsed ? 'scenes' : undefined,
     meta: {
       titre: extraMeta.titre || title,
+      mode: isScenesParsed ? 'scenes' : undefined,
       nb_attendu: extraMeta.nb_attendu || (mTot ? parseInt(mTot[1], 10) : suspects.length),
+      nb_suspects: extraMeta.nb_suspects || (isScenesParsed ? 100 : undefined),
+      nb_scenes: parsedScenes.length || extraMeta.nb_scenes || undefined,
       nb_extrait: suspects.length,
       avec_images: extraMeta.avec_images != null ? !!extraMeta.avec_images : avecImages,
       avec_pages: extraMeta.avec_pages != null ? !!extraMeta.avec_pages : avecPages,
@@ -1556,7 +1941,12 @@ function parseVerificationHtml(html, fileName) {
       url_reponse: extraMeta.url_reponse || '',
       cover: extraMeta.cover || ''
     },
-    indices, suspects, assets: {}
+    scenes: isScenesParsed ? parsedScenes : undefined,
+    suspect_counts: isScenesParsed ? parsedSusCounts : undefined,
+    suspect_scenes: isScenesParsed ? parsedSusScenes : undefined,
+    indices,
+    suspects: isScenesParsed ? [] : suspects,
+    assets: {}
   };
 }
 async function attachDynImages(fileList) {
@@ -3588,6 +3978,7 @@ function solveDynBook(bookId, opts = {}) {
         return null;
       }
       const dyn = (S.cur && S.cur.id === bookId && S.dyn) ? S.dyn : await dbGet('files', bookId);
+      if (isScenesBook(b, dyn)) return null;
       const dynInds = (dyn && Array.isArray(dyn.indices)) ? dyn.indices : [];
       const bookClues = (b && Array.isArray(b.clues)) ? b.clues : [];
       const totalCluesCount = Math.max(dynInds.length, bookClues.length);
@@ -4292,6 +4683,7 @@ function solveDynBook(bookId, opts = {}) {
 }
 
 function isCluesOnlyPayload(data) {
+  if (isScenesDyn(data)) return false;
   return !!(data && Array.isArray(data.indices) && data.indices.length && (data.mode === 'clues_only' || !Array.isArray(data.suspects) || !data.suspects.length));
 }
 
@@ -4425,28 +4817,39 @@ async function addBooks(files) {
   const addDyn = async (dyn, buf, rawName) => {
     const id = await hashBuf(buf);
     if (S.books.find(b => b.id === id)) { toast('Cette enquête est déjà dans la bibliothèque'); return null; }
+    const scenesBook = isScenesDyn(dyn);
     const title = (dyn.meta && dyn.meta.titre) ? cleanTitle(dyn.meta.titre) : cleanTitle(rawName);
     const clues = dynCluesFromIndices(dyn.indices, dyn);
     const numPages = dynPageCount(dyn);
     const cover = await makeDynCover(title, dyn);
     const now = Date.now();
     const book = {
-      id, kind: 'dynamic', title, addedAt: now, updatedAt: now, updatedMs: now, lastOpened: 0, status: 'new', culprit: '', culpritId: '',
+      id, kind: 'dynamic', isScenes: scenesBook || undefined, title, addedAt: now, updatedAt: now, updatedMs: now, lastOpened: 0, status: 'new', culprit: '', culpritId: '',
       officialUrl: (dyn.meta && dyn.meta.url_reponse) || '',
       numPages, cover, clues, clueIdx: 0, cluePage: null, clueRect: null, notes: [], pinNote: null, disabled: [],
       linkDone: !!(dyn.meta && dyn.meta.url_reponse),
-      suspectTotal: (dyn.meta && dyn.meta.nb_attendu) || (dyn.suspects || []).length || null,
-      suspectSchema: inferDynSchema(dyn), suspectSetupDone: true, draftAttempt: null, ann: [],
+      suspectTotal: scenesBook
+        ? ((dyn.meta && (dyn.meta.nb_suspects || dyn.meta.nb_attendu)) || 100)
+        : ((dyn.meta && dyn.meta.nb_attendu) || (dyn.suspects || []).length || null),
+      suspectSchema: scenesBook
+        ? ((dyn.meta && Array.isArray(dyn.meta.reponse_champs) && dyn.meta.reponse_champs.length)
+            ? inferDynSchema(dyn)
+            : { fields: ['Numéro du suspect'], label1: 'Numéro du suspect', label2: '' })
+        : inferDynSchema(dyn),
+      suspectSetupDone: true, draftAttempt: null, ann: [],
       crossSize: null, crossTh: null, pos: null, attempts: [], cardAsked: true,
-      orderMatters: (dyn.meta && typeof dyn.meta.ordre_compte === 'boolean') ? dyn.meta.ordre_compte : undefined
+      keepPages: scenesBook ? true : undefined,
+      sceneScroll: scenesBook ? 'h' : undefined,
+      sceneState: scenesBook ? { marks: {}, targets: {}, eliminated: {}, appearances: {} } : undefined,
+      orderMatters: scenesBook ? true : ((dyn.meta && typeof dyn.meta.ordre_compte === 'boolean') ? dyn.meta.ordre_compte : undefined)
     };
-    const pend = await dbGet('pending', id); if (pend) { Object.assign(book, pend, { id, kind: 'dynamic', cover, numPages }); normNotes(book); await dbDel('pending', id); }
+    const pend = await dbGet('pending', id); if (pend) { Object.assign(book, pend, { id, kind: 'dynamic', isScenes: scenesBook || undefined, cover, numPages }); normNotes(book); if (scenesBook) ensureSceneState(book); await dbDel('pending', id); }
     await dbPut('files', JSON.parse(JSON.stringify(dyn)), id);
     await dbPut('books', JSON.parse(JSON.stringify(book)));
     S.books.push(book);
     window.FB_SYNC && window.FB_SYNC.pushBookAndFile(book);
-    toast('Enquête dynamique ajoutée ✓');
-    if (!dyn._solution) solveDynBook(book.id, { silent: true });
+    toast(scenesBook ? 'Enquête à décors ajoutée ✓' : 'Enquête dynamique ajoutée ✓');
+    if (!scenesBook && !dyn._solution) solveDynBook(book.id, { silent: true });
     return book;
   };
   window.__addDynDirect = addDyn;
@@ -4462,8 +4865,17 @@ async function addBooks(files) {
         await openCluesImportModal(data, sharedAssets);
         continue;
       }
-      if (!data || !Array.isArray(data.suspects)) { toast('JSON non reconnu (attendu : suspects et indices)'); continue; }
-      const dyn = { meta: data.meta || {}, indices: data.indices || [], suspects: data.suspects || [], assets: Object.assign({}, data.assets || {}, sharedAssets) };
+      if (!data || (!Array.isArray(data.suspects) && !isScenesDyn(data))) { toast('JSON non reconnu (attendu : suspects, décors et indices)'); continue; }
+      const dyn = {
+        meta: data.meta || {},
+        indices: data.indices || [],
+        suspects: Array.isArray(data.suspects) ? data.suspects : [],
+        scenes: Array.isArray(data.scenes) ? data.scenes : undefined,
+        suspect_counts: data.suspect_counts && typeof data.suspect_counts === 'object' ? data.suspect_counts : undefined,
+        suspect_scenes: data.suspect_scenes && typeof data.suspect_scenes === 'object' ? data.suspect_scenes : undefined,
+        assets: Object.assign({}, data.assets || {}, sharedAssets)
+      };
+      if (isScenesDyn(data)) dyn.meta.mode = 'scenes';
       await addDyn(dyn, buf, f.name);
     } catch (e) { console.error(e); toast('Impossible de lire ce fichier JSON'); }
   }
@@ -4495,6 +4907,12 @@ async function openBook(id) {
     if (!stored) { toast(book.kind === 'dynamic' ? 'Données de l’enquête introuvables' : 'PDF introuvable sur cet appareil'); return; }
     if (book.kind === 'dynamic') {
       const dyn = typeof stored === 'string' ? JSON.parse(stored) : stored;
+      const scenesBook = isScenesBook(book, dyn);
+      if (scenesBook) {
+        book.isScenes = true;
+        if (!book.sceneScroll) book.sceneScroll = 'h';
+        ensureSceneState(book);
+      }
       if (S.doc) { try { S.doc.destroy(); } catch (e) { } S.doc = null; }
       normNotes(book); S.cur = book; S.dyn = dyn; S.undo = []; S.redo = []; S.sel = null; S.tool = null; S.showAllPages = false; S.optsOpen = false; S.zen = false; S.clueCollapsed = false; S.pageStrip = false;
       book.lastOpened = Date.now(); book.numPages = dynPageCount(dyn);
@@ -4504,7 +4922,7 @@ async function openBook(id) {
       buildReader(); await V.loadDynamic(book, dyn); setClue(book.clueIdx || 0, true); setSave('saved'); changed(true);
       $('#toast') && ($('#toast').style.display = 'none');
       if (!S.settings.tutoReader) { await startTuto('reader'); S.settings.tutoReader = true; saveSettings(); }
-      if (!dynOrderKnown(book, dyn)) await askDynOrderMatters(book, dyn);
+      if (!scenesBook && !dynOrderKnown(book, dyn)) await askDynOrderMatters(book, dyn);
       const miss = dynMissingAssets(dyn);
       if (miss.length) toast(`${miss.length} image(s) manquante(s) — Menu ≡ > Préparation > Associer des images`, 3600);
       return;
@@ -4589,7 +5007,14 @@ function updateSuspectBadge() {
   const sp = suspectProgress(S.cur);
   if (!sp) { el.style.display = 'none'; el.textContent = ''; return; }
   el.style.display = '';
-  el.textContent = `${sp.crossed}/${sp.tot} · ${sp.pct}%`;
+  if (S.cur.isScenes || isScenesBook(S.cur, S.dyn)) {
+    el.textContent = `${sp.crossed}/${sp.tot} élim. · ${sp.pct}%`;
+    el.title = sp.spotTot > 0
+      ? `${sp.markedSpots}/${sp.spotTot} persos surlignés · ${sp.crossed}/${sp.tot} élim.`
+      : `${sp.crossed}/${sp.tot} élim.`;
+  } else {
+    el.textContent = `${sp.crossed}/${sp.tot} · ${sp.pct}%`;
+  }
 }
 function togglePageStrip(force) {
   S.pageStrip = force !== undefined ? !!force : !S.pageStrip;
@@ -4615,10 +5040,12 @@ function updatePageStrip() {
   if (curBtn && curBtn.scrollIntoView) curBtn.scrollIntoView({ inline: 'center', block: 'nearest' });
 }
 function buildReader() {
-  const r = $('#reader'); r.innerHTML = ''; r.classList.remove('zen', 'is-dyn', 'is-dyn-1p');
+  const r = $('#reader'); r.innerHTML = ''; r.classList.remove('zen', 'is-dyn', 'is-dyn-1p', 'is-scenes');
   const isDyn = !!(S.cur && S.cur.kind === 'dynamic');
+  const isScenes = isScenesBook(S.cur, S.dyn);
   r.classList.toggle('is-dyn', isDyn);
-  r.classList.toggle('is-dyn-1p', isDyn && S.cur.numPages <= 1);
+  r.classList.toggle('is-scenes', isScenes);
+  r.classList.toggle('is-dyn-1p', isDyn && !isScenes && S.cur.numPages <= 1);
   const tool = (k, icon, label) => { const b = h('button', { class: 'tb has-long', 'data-k': k }, ic(icon), h('span', {}, label)); longBtn(b, () => setTool(k), () => longTool(k)); return b; };
   const nb = h('button', { id: 'nbtn', 'aria-label': 'Notes' }, ic('note')); longBtn(nb, openClueNote, openNotesOverview);
   const pgb = h('button', { id: 'pgbtn', 'aria-label': 'Pages masquées' }, ic('pgoff'), h('span', { id: 'pgbadge' })); longBtn(pgb, togglePagesAll, toggleCurPage);
@@ -4636,6 +5063,12 @@ function buildReader() {
   longOnlyBtn(scBot, () => V.jumpBottom && V.jumpBottom(), '');
   const scnav = h('div', { id: 'scnav' }, scTop, scBot);
   const txEl = h('div', { id: 'ctext', onscroll: updateClueScrollHint });
+  const sceneTargetsBar = isScenes ? h('div', { id: 'sc-clue-strip', class: 'sc-clue-targets hidden' }) : null;
+  const sceneNavPanel = isScenes ? h('aside', { id: 'sc-nav-panel', class: 'sc-nav-panel', 'aria-label': 'Liste des décors' }) : null;
+  const sceneToolBtns = isScenes ? [
+    h('button', { class: 'tb sc-bar-btn', type: 'button', 'aria-label': 'Ouvrir le Calepin', onclick: () => openSceneNotebook('targets') }, ic('list', 18), h('span', {}, 'Calepin'))
+  ] : [];
+  const sceneDecorsBtn = isScenes ? h('button', { id: 'sc-decors-btn', class: 'sc-decors-btn', type: 'button', onclick: openSceneListModal, 'aria-label': 'Décors', title: 'Liste des décors' }, ic('img', 15), h('span', {}, 'Décors')) : null;
   r.append(
     h('div', { id: 'cluebar' },
       h('div', { id: 'cleft' }, h('span', { id: 'cdot' }), nb, pgb),
@@ -4644,28 +5077,34 @@ function buildReader() {
         h('button', { onclick: openClueList, 'aria-label': 'Liste des indices' }, ic('list')),
         h('button', { onclick: () => stepClue(-1), 'aria-label': 'Indice précédent' }, ic('up')),
         h('button', { onclick: () => stepClue(1), 'aria-label': 'Indice suivant' }, ic('down')))),
+    sceneTargetsBar,
     h('div', { id: 'vp' }, h('div', { id: 'stage' })),
+    sceneNavPanel,
     h('button', { id: 'zenexit', onclick: () => toggleZen(false), 'aria-label': 'Afficher les barres' }, ic('shrink', 16), 'Afficher'),
     h('div', { id: 'opts', class: 'hidden' }),
     h('div', { id: 'pgstrip', class: 'hidden' }),
     h('div', { id: 'bar' },
       h('div', { class: 'row a' },
-        tool('hl', 'hl', 'Surligner'),
+        ...sceneToolBtns,
+        !isScenes ? tool('hl', 'hl', 'Surligner') : null,
         h('button', { class: 'tb', id: 'colbtn', onclick: () => pickColor(curClue() ? curClue().color : S.lastCol, c => setCurColor(c), S.cur && S.cur.clues.length ? S.cur.clueIdx : null) }, h('span', { class: 'sw', id: 'colsw' }), h('span', {}, 'Couleur')),
-        tool('cross', 'cross', 'Barrer'), tool('brush', 'brush', 'Pinceau'), tool('erase', 'erase', 'Gomme'),
+        !isScenes ? tool('cross', 'cross', 'Barrer') : null,
+        !isScenes ? tool('brush', 'brush', 'Pinceau') : null,
+        tool('erase', 'erase', 'Gomme'),
         undoBtn),
       h('div', { class: 'row b' },
-        h('div', { id: 'navl' }, h('button', { id: 'sv', onclick: manualSave })),
+        h('div', { id: 'navl' }, h('button', { id: 'sv', onclick: manualSave }), sceneDecorsBtn),
         h('div', { id: 'navmid' },
-          h('div', { id: 'pnav' }, h('button', { class: 'ar', onclick: () => V.step(-1), 'aria-label': 'Page précédente' }, ic('left')),
+          h('div', { id: 'pnav' }, h('button', { class: 'ar', onclick: () => V.step(-1), 'aria-label': isScenes ? 'Décor précédent' : 'Page précédente' }, ic('left')),
             pbox,
-            h('button', { class: 'ar', onclick: () => V.step(1), 'aria-label': 'Page suivante' }, ic('right'))),
+            h('button', { class: 'ar', onclick: () => V.step(1), 'aria-label': isScenes ? 'Décor suivant' : 'Page suivante' }, ic('right'))),
           scnav),
         h('div', { id: 'navr' },
           h('button', { id: 'zrst', class: 'zrst hidden', onclick: () => V.resetZoom(), 'aria-label': 'Réinitialiser le zoom' }, '100 %'),
           h('button', { id: 'zenbtn', onclick: () => toggleZen(true), 'aria-label': 'Plein écran' }, ic('expand', 18)),
           h('button', { id: 'mbtn', onclick: openDrawer }, ic('menu'), h('span', {}, 'Menu'))))));
   setSave(SV.state); updateToolUI(); V.init(); pagesUI(); applyHide();
+  if (isScenes) { refreshSceneClueStrip(); refreshSceneNavPanel(); }
 }
 function longTool(k) {
   if (S.tool !== k) { S.tool = k; S.sel = null; S.optsOpen = true; } else S.optsOpen = !S.optsOpen;
@@ -4994,14 +5433,812 @@ function openClueImagesModal(c, idx) {
     })) : null);
   openModal('🖼 Image de l’indice', body, [{ label: 'Fermer', cls: 'pri', value: 1 }]);
 }
+const _scCropImgCache = new Map();
+const _scMaskCache = new Map();
+function hexToRgb(hex) {
+  const s = String(hex || '#f5c542').trim().replace('#', '');
+  const full = s.length === 3 ? s.split('').map(c => c + c).join('') : s.padEnd(6, '0').slice(0, 6);
+  const n = parseInt(full, 16);
+  if (isNaN(n)) return [245, 197, 66];
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+function extractCharacterSilhouette(img, sp, cacheKey) {
+  if (_scMaskCache.has(cacheKey)) return _scMaskCache.get(cacheKey);
+  const iw = img && (img.naturalWidth || img.width);
+  const ih = img && (img.naturalHeight || img.height);
+  if (!iw || !ih || !sp) return null;
+  const bx = clamp(Number(sp.x) || 0, 0, 1);
+  const by = clamp(Number(sp.y) || 0, 0, 1);
+  const bw = Math.max(0.015, Math.min(1 - bx, Number(sp.w) || 0.05));
+  const bh = Math.max(0.02, Math.min(1 - by, Number(sp.h) || 0.08));
+  const padX = Math.max(bw * 0.95, 0.032);
+  const padY = Math.max(bh * 0.30, 0.018);
+  const rx0 = Math.max(0, bx - padX);
+  const ry0 = Math.max(0, by - padY);
+  const rw0 = Math.min(1 - rx0, bw + padX * 2);
+  const rh0 = Math.min(1 - ry0, bh + padY * 2);
+  const rawW = Math.max(12, Math.round(rw0 * iw));
+  const rawH = Math.max(12, Math.round(rh0 * ih));
+  const sc = Math.min(1, 164 / Math.max(rawW, rawH));
+  const W = Math.max(16, Math.round(rawW * sc));
+  const H = Math.max(16, Math.round(rawH * sc));
+  let data;
+  try {
+    const cv = document.createElement('canvas');
+    cv.width = W; cv.height = H;
+    const ctx = cv.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.drawImage(img, rx0 * iw, ry0 * ih, rawW, rawH, 0, 0, W, H);
+    data = ctx.getImageData(0, 0, W, H).data;
+  } catch (_) {
+    _scMaskCache.set(cacheKey, null);
+    return null;
+  }
+  const N = W * H;
+  const spX0 = ((bx - rx0) / rw0) * W;
+  const spY0 = ((by - ry0) / rh0) * H;
+  const spW = (bw / rw0) * W;
+  const spH = (bh / rh0) * H;
+  const spX1 = spX0 + spW;
+  const spY1 = spY0 + spH;
+  const spCx = spX0 + spW / 2;
+  const spCy = spY0 + spH / 2;
+  const spArea = Math.max(1, spW * spH);
+  const queue = new Int32Array(N);
+
+  const runDetect = (lumMax, mxMax, satMax) => {
+    const dark = new Uint8Array(N);
+    for (let i = 0; i < N; i++) {
+      const o = i * 4;
+      const r = data[o], g = data[o + 1], b = data[o + 2];
+      const lm = 0.299 * r + 0.587 * g + 0.114 * b;
+      const mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+      const mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+      if (lm < lumMax && mx < mxMax && (mx - mn) < satMax) dark[i] = 1;
+    }
+    const labels = new Int32Array(N);
+    let nextLbl = 0;
+    let bestLbl = 0;
+    let bestScore = -1e9;
+    let bestMeta = null;
+
+    for (let i = 0; i < N; i++) {
+      if (!dark[i] || labels[i]) continue;
+      nextLbl++;
+      let qh = 0, qt = 0;
+      queue[qt++] = i;
+      labels[i] = nextLbl;
+      let minX = W, maxX = 0, minY = H, maxY = 0;
+      let sumX = 0, sumY = 0, count = 0, borderHits = 0;
+      while (qh < qt) {
+        const p = queue[qh++];
+        const py = (p / W) | 0;
+        const px = p - py * W;
+        count++;
+        sumX += px; sumY += py;
+        if (px < minX) minX = px;
+        if (px > maxX) maxX = px;
+        if (py < minY) minY = py;
+        if (py > maxY) maxY = py;
+        if (px <= 1 || px >= W - 2 || py <= 1 || py >= H - 2) borderHits++;
+        const y0 = py > 0 ? py - 1 : 0;
+        const y1 = py < H - 1 ? py + 1 : H - 1;
+        const x0 = px > 0 ? px - 1 : 0;
+        const x1 = px < W - 1 ? px + 1 : W - 1;
+        for (let ny = y0; ny <= y1; ny++) {
+          const row = ny * W;
+          for (let nx = x0; nx <= x1; nx++) {
+            const np = row + nx;
+            if (dark[np] && !labels[np]) {
+              labels[np] = nextLbl;
+              queue[qt++] = np;
+            }
+          }
+        }
+      }
+      const cw = maxX - minX + 1;
+      const ch = maxY - minY + 1;
+      if (count < 24 || cw < spW * 0.22 || ch < spH * 0.30) continue;
+      if (cw > W * 0.94 && ch > H * 0.94) continue;
+      const ix0 = Math.max(minX, spX0);
+      const iy0 = Math.max(minY, spY0);
+      const ix1 = Math.min(maxX + 1, spX1);
+      const iy1 = Math.min(maxY + 1, spY1);
+      const iArea = (ix1 > ix0 && iy1 > iy0) ? (ix1 - ix0) * (iy1 - iy0) : 0;
+      const ov = iArea / spArea;
+      if (ov < 0.08) continue;
+      const cOv = iArea / Math.max(1, cw * ch);
+      const cCx = sumX / count;
+      const cCy = sumY / count;
+      const dist = Math.hypot((cCx - spCx) / Math.max(1, spW), (cCy - spCy) / Math.max(1, spH));
+      const ar = ch / Math.max(1, cw);
+      const borderFrac = borderHits / count;
+      const sizeFit = (ch >= spH * 0.55 && ch <= spH * 1.45) ? 0.55 : -0.3;
+      const arBonus = (ar >= 1.05 && ar <= 3.1) ? 0.65 : (ar >= 0.7 && ar <= 3.6 ? 0.1 : -0.45);
+      const score = ov * 3.0 + cOv * 1.6 + arBonus + sizeFit - dist * 0.95 - borderFrac * 5.0;
+      if (score > bestScore) {
+        bestScore = score;
+        bestLbl = nextLbl;
+        bestMeta = { minX, maxX, minY, maxY, count };
+      }
+    }
+    return bestLbl ? { labels, bestLbl, bestMeta } : null;
+  };
+
+  // Prefer strict near-black cartoon ink (avoids dark brown furniture/wood), fall back if JPEG softened outlines
+  const det = runDetect(54, 76, 32) || runDetect(72, 98, 52);
+  if (!det) {
+    _scMaskCache.set(cacheKey, null);
+    return null;
+  }
+  const { labels, bestLbl, bestMeta } = det;
+
+  const buildWall = dilate => {
+    const wall = new Uint8Array(N);
+    for (let i = 0; i < N; i++) {
+      if (labels[i] !== bestLbl) continue;
+      if (!dilate) {
+        wall[i] = 1;
+      } else {
+        const py = (i / W) | 0;
+        const px = i - py * W;
+        const y0 = py > 0 ? py - 1 : 0;
+        const y1 = py < H - 1 ? py + 1 : H - 1;
+        const x0 = px > 0 ? px - 1 : 0;
+        const x1 = px < W - 1 ? px + 1 : W - 1;
+        for (let ny = y0; ny <= y1; ny++) {
+          const row = ny * W;
+          for (let nx = x0; nx <= x1; nx++) wall[row + nx] = 1;
+        }
+      }
+    }
+    return wall;
+  };
+  const floodInside = wall => {
+    const ext = new Uint8Array(N);
+    let qh = 0, qt = 0;
+    for (let x = 0; x < W; x++) {
+      const top = x, bot = (H - 1) * W + x;
+      if (!wall[top] && !ext[top]) { ext[top] = 1; queue[qt++] = top; }
+      if (!wall[bot] && !ext[bot]) { ext[bot] = 1; queue[qt++] = bot; }
+    }
+    for (let y = 1; y < H - 1; y++) {
+      const l = y * W, r = l + W - 1;
+      if (!wall[l] && !ext[l]) { ext[l] = 1; queue[qt++] = l; }
+      if (!wall[r] && !ext[r]) { ext[r] = 1; queue[qt++] = r; }
+    }
+    while (qh < qt) {
+      const p = queue[qh++];
+      const py = (p / W) | 0;
+      const px = p - py * W;
+      if (px > 0 && !wall[p - 1] && !ext[p - 1]) { ext[p - 1] = 1; queue[qt++] = p - 1; }
+      if (px < W - 1 && !wall[p + 1] && !ext[p + 1]) { ext[p + 1] = 1; queue[qt++] = p + 1; }
+      if (py > 0 && !wall[p - W] && !ext[p - W]) { ext[p - W] = 1; queue[qt++] = p - W; }
+      if (py < H - 1 && !wall[p + W] && !ext[p + W]) { ext[p + W] = 1; queue[qt++] = p + W; }
+    }
+    const mask = new Uint8Array(N);
+    let filled = 0;
+    for (let i = 0; i < N; i++) {
+      if (!ext[i]) { mask[i] = 1; filled++; }
+    }
+    return { mask, filled };
+  };
+
+  let res = floodInside(buildWall(false));
+  if (res.filled < Math.max(bestMeta.count * 1.25, spArea * 0.48)) {
+    const res2 = floodInside(buildWall(true));
+    if (res2.filled > res.filled) res = res2;
+  }
+  if (res.filled < spArea * 0.28) {
+    _scMaskCache.set(cacheKey, null);
+    return null;
+  }
+  let mask = res.mask;
+
+  // Compute bounds before any optional pruning
+  let mMinX = W, mMaxX = 0, mMinY = H, mMaxY = 0;
+  for (let y = 0; y < H; y++) {
+    const row = y * W;
+    for (let x = 0; x < W; x++) {
+      if (!mask[row + x]) continue;
+      if (x < mMinX) mMinX = x;
+      if (x > mMaxX) mMaxX = x;
+      if (y < mMinY) mMinY = y;
+      if (y > mMaxY) mMaxY = y;
+    }
+  }
+  const initW = mMaxX - mMinX + 1;
+  const initH = mMaxY - mMinY + 1;
+
+  // Only prune thin furniture/neighbor bridges when the mask is abnormally wider/taller than the character spot.
+  // Keeping ALL eroded core pieces that overlap the spot preserves head, torso, and legs (no severed neck/waist).
+  if (initW > spW * 1.45 || initH > spH * 1.45) {
+    const erode4 = src => {
+      const dst = new Uint8Array(N);
+      for (let y = 1; y < H - 1; y++) {
+        const r = y * W;
+        for (let x = 1; x < W - 1; x++) {
+          const p = r + x;
+          if (src[p] && src[p - 1] && src[p + 1] && src[p - W] && src[p + W]) dst[p] = 1;
+        }
+      }
+      return dst;
+    };
+    const dilate4 = (src, cap) => {
+      const dst = new Uint8Array(N);
+      for (let y = 0; y < H; y++) {
+        const r = y * W;
+        for (let x = 0; x < W; x++) {
+          const p = r + x;
+          if (!cap[p]) continue;
+          if (src[p] || (x > 0 && src[p - 1]) || (x < W - 1 && src[p + 1]) || (y > 0 && src[p - W]) || (y < H - 1 && src[p + W])) dst[p] = 1;
+        }
+      }
+      return dst;
+    };
+    const padSx0 = spX0 - spW * 0.25;
+    const padSx1 = spX1 + spW * 0.25;
+    const padSy0 = spY0 - spH * 0.2;
+    const padSy1 = spY1 + spH * 0.2;
+    const core = erode4(mask);
+    const cLabels = new Int32Array(N);
+    const keepIds = new Set();
+    let cLbl = 0;
+    for (let i = 0; i < N; i++) {
+      if (!core[i] || cLabels[i]) continue;
+      cLbl++;
+      let qh = 0, qt = 0, cnt = 0, ovCnt = 0;
+      queue[qt++] = i;
+      cLabels[i] = cLbl;
+      while (qh < qt) {
+        const p = queue[qh++];
+        const py = (p / W) | 0;
+        const px = p - py * W;
+        cnt++;
+        if (px >= padSx0 && px <= padSx1 && py >= padSy0 && py <= padSy1) ovCnt++;
+        if (px > 0 && core[p - 1] && !cLabels[p - 1]) { cLabels[p - 1] = cLbl; queue[qt++] = p - 1; }
+        if (px < W - 1 && core[p + 1] && !cLabels[p + 1]) { cLabels[p + 1] = cLbl; queue[qt++] = p + 1; }
+        if (py > 0 && core[p - W] && !cLabels[p - W]) { cLabels[p - W] = cLbl; queue[qt++] = p - W; }
+        if (py < H - 1 && core[p + W] && !cLabels[p + W]) { cLabels[p + W] = cLbl; queue[qt++] = p + W; }
+      }
+      if (cnt >= 16 && ovCnt >= Math.max(10, cnt * 0.35)) keepIds.add(cLbl);
+    }
+    if (keepIds.size) {
+      const keepCore = new Uint8Array(N);
+      for (let i = 0; i < N; i++) if (keepIds.has(cLabels[i])) keepCore[i] = 1;
+      mask = dilate4(dilate4(keepCore, mask), mask);
+      mMinX = W; mMaxX = 0; mMinY = H; mMaxY = 0;
+      for (let y = 0; y < H; y++) {
+        const row = y * W;
+        for (let x = 0; x < W; x++) {
+          if (!mask[row + x]) continue;
+          if (x < mMinX) mMinX = x;
+          if (x > mMaxX) mMaxX = x;
+          if (y < mMinY) mMinY = y;
+          if (y > mMaxY) mMaxY = y;
+        }
+      }
+    }
+  }
+  const mw = mMaxX - mMinX + 1;
+  if (mw > spW * 1.85) {
+    // Estimate main torso column from pixels overlapping original spot vertically
+    const colCounts = new Int32Array(W);
+    for (let y = Math.max(0, Math.floor(spY0 - spH * 0.1)); y < Math.min(H, Math.ceil(spY1 + spH * 0.15)); y++) {
+      const row = y * W;
+      for (let x = mMinX; x <= mMaxX; x++) if (mask[row + x]) colCounts[x]++;
+    }
+    let bestCol = spCx, bestColSum = 0;
+    const winR = Math.max(4, Math.round(spW * 0.45));
+    for (let x = mMinX; x <= mMaxX; x++) {
+      let s = 0;
+      const a = Math.max(0, x - winR), z = Math.min(W - 1, x + winR);
+      for (let k = a; k <= z; k++) s += colCounts[k];
+      if (s > bestColSum) { bestColSum = s; bestCol = x; }
+    }
+    const keepL = Math.max(0, Math.floor(bestCol - spW * 0.85));
+    const keepR = Math.min(W - 1, Math.ceil(bestCol + spW * 0.85));
+    mMinX = W; mMaxX = 0; mMinY = H; mMaxY = 0;
+    for (let y = 0; y < H; y++) {
+      const row = y * W;
+      for (let x = 0; x < W; x++) {
+        if (!mask[row + x]) continue;
+        if (x < keepL || x > keepR) { mask[row + x] = 0; continue; }
+        if (x < mMinX) mMinX = x;
+        if (x > mMaxX) mMaxX = x;
+        if (y < mMinY) mMinY = y;
+        if (y > mMaxY) mMaxY = y;
+      }
+    }
+  }
+  if (mMaxX <= mMinX || mMaxY <= mMinY) {
+    _scMaskCache.set(cacheKey, null);
+    return null;
+  }
+
+  // Extract tight silhouette crop
+  const tw = mMaxX - mMinX + 1;
+  const th = mMaxY - mMinY + 1;
+  const tight = new Uint8Array(tw * th);
+  for (let y = 0; y < th; y++) {
+    const srcRow = (mMinY + y) * W + mMinX;
+    const dstRow = y * tw;
+    for (let x = 0; x < tw; x++) tight[dstRow + x] = mask[srcRow + x];
+  }
+  const bbox = {
+    x: rx0 + (mMinX / W) * rw0,
+    y: ry0 + (mMinY / H) * rh0,
+    w: (tw / W) * rw0,
+    h: (th / H) * rh0
+  };
+  const out = { bbox, w: tw, h: th, mask: tight };
+  _scMaskCache.set(cacheKey, out);
+  return out;
+}
+function loadSceneImgCached(srcUrl, onReady) {
+  let cached = _scCropImgCache.get(srcUrl);
+  if (cached && cached.complete && cached.naturalWidth > 0) {
+    onReady(cached);
+    return;
+  }
+  if (!cached) {
+    cached = new Image();
+    if (/^https?:/i.test(srcUrl)) cached.crossOrigin = 'anonymous';
+    cached.src = srcUrl;
+    _scCropImgCache.set(srcUrl, cached);
+  }
+  cached.addEventListener('load', () => onReady(cached), { once: true });
+}
+function makeSceneSpotCropCanvas(dyn, foundList, num, outW, outH, cls) {
+  if (!dyn || !Array.isArray(foundList) || !foundList.length) return null;
+  const scenes = sceneList(dyn);
+  let match = null;
+  // Always pick the FIRST found scene so Mes cibles thumbnail & Fiche cible show the exact same image
+  for (let i = 0; i < foundList.length; i++) {
+    const sc = scenes[foundList[i].sceneIdx];
+    if (!sc || !sc.img || !Array.isArray(sc.spots)) continue;
+    const sp = sc.spots.find(x => x && Number(x.num) === Number(num));
+    if (sp) { match = { sc, sp, sceneIdx: foundList[i].sceneIdx }; break; }
+  }
+  if (!match) return null;
+  const srcUrl = dynAssetUrl(dyn, match.sc.img);
+  if (!srcUrl) return null;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const cv = h('canvas', { class: cls || 'sc-crop-cv', width: String(Math.round(outW * dpr)), height: String(Math.round(outH * dpr)), style: `width:${outW}px;height:${outH}px` });
+  const cacheKey = `${srcUrl}|${num}|${match.sp.x}|${match.sp.y}`;
+  const paint = img => {
+    const iw = img.naturalWidth || img.width;
+    const ih = img.naturalHeight || img.height;
+    if (!iw || !ih) return;
+    let box = null;
+    if (typeof match.sp.mask === 'string' && match.sp.mask.startsWith('data:image/')) {
+      box = {
+        x: clamp(Number(match.sp.x) || 0, 0, 1),
+        y: clamp(Number(match.sp.y) || 0, 0, 1),
+        w: Math.max(0.012, Number(match.sp.w) || 0.05),
+        h: Math.max(0.012, Number(match.sp.h) || 0.08)
+      };
+    } else if (Array.isArray(match.sp.poly) && match.sp.poly.length >= 3) {
+      let minX = 1, maxX = 0, minY = 1, maxY = 0;
+      for (let i = 0; i < match.sp.poly.length; i++) {
+        const pt = match.sp.poly[i];
+        if (!Array.isArray(pt) || pt.length < 2) continue;
+        const px = clamp(Number(pt[0]) || 0, 0, 1);
+        const py = clamp(Number(pt[1]) || 0, 0, 1);
+        if (px < minX) minX = px;
+        if (px > maxX) maxX = px;
+        if (py < minY) minY = py;
+        if (py > maxY) maxY = py;
+      }
+      if (maxX > minX && maxY > minY) {
+        box = { x: minX, y: minY, w: Math.max(0.015, maxX - minX), h: Math.max(0.015, maxY - minY) };
+      }
+    }
+    if (!box) {
+      const sil = extractCharacterSilhouette(img, match.sp, cacheKey);
+      box = sil ? sil.bbox : {
+        x: clamp(Number(match.sp.x) || 0, 0, 1),
+        y: clamp(Number(match.sp.y) || 0, 0, 1),
+        w: Math.max(0.02, Number(match.sp.w) || 0.05),
+        h: Math.max(0.02, Number(match.sp.h) || 0.08)
+      };
+    }
+    const padX = box.w * 0.16;
+    const padY = box.h * 0.11;
+    let sx = Math.max(0, (box.x - padX) * iw);
+    let sy = Math.max(0, (box.y - padY) * ih);
+    let sw = Math.min(iw - sx, (box.w + padX * 2) * iw);
+    let sh = Math.min(ih - sy, (box.h + padY * 2) * ih);
+    const ctx = cv.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, cv.width, cv.height);
+    // Use uniform 6:7 framing for both thumbnail and Fiche cible
+    const targetAr = 6 / 7;
+    const srcAr = sw / Math.max(1, sh);
+    let rx = sx, ry = sy, rw = sw, rh = sh;
+    if (srcAr > targetAr) {
+      rh = Math.min(ih, sw / targetAr);
+      ry = clamp(sy - (rh - sh) / 2, 0, ih - rh);
+    } else {
+      rw = Math.min(iw, sh * targetAr);
+      rx = clamp(sx - (rw - sw) / 2, 0, iw - rw);
+    }
+    ctx.drawImage(img, rx, ry, rw, rh, 0, 0, cv.width, cv.height);
+  };
+  loadSceneImgCached(srcUrl, paint);
+  return cv;
+}
+function refreshSceneClueStrip() {
+  const b = S.cur, dyn = S.dyn;
+  const curSc = V.curPage || 0;
+  const bar = $('#sc-clue-strip');
+  if (!bar || !isScenesBook(b, dyn)) return;
+  bar.innerHTML = '';
+  const st = ensureSceneState(b);
+  const c = curClue();
+  const cId = c ? c.id : null;
+  const numsForClue = Object.keys(st.targets)
+    .filter(k => {
+      if (st.eliminated[k]) return false;
+      if (!cId) return true;
+      return sceneTargetClueIds(b, Number(k)).includes(cId);
+    })
+    .map(Number)
+    .filter(n => n > 0)
+    .sort((a, d) => a - d);
+  const col = (c && c.color) || S.lastCol || PALETTE[0];
+  const fg = lum(col) > 0.55 ? '#15171c' : '#fff';
+  if (numsForClue.length) {
+    bar.classList.remove('hidden');
+    const track = h('div', { class: 'sc-tgt-track' });
+    numsForClue.forEach(num => {
+      const found = sceneFoundScenes(b, num);
+      const inHere = found.some(x => x.sceneIdx === curSc);
+      const chip = h('button', {
+        type: 'button',
+        class: 'sc-tgt-chip' + (inHere ? ' is-here' : ''),
+        style: `background:${col};color:${fg}`,
+        'aria-label': `Cible ${num}`,
+        onclick: () => openSceneSuspectSheet(num)
+      }, h('span', { class: 'sc-tgt-chip-num' }, String(num)));
+      track.append(chip);
+    });
+    const prevBtn = h('button', {
+      type: 'button',
+      class: 'sc-tgt-arr is-prev hidden',
+      'aria-label': 'Cibles précédentes',
+      onclick: () => { track.scrollBy({ left: -140, behavior: 'smooth' }); }
+    }, '‹');
+    const nextBtn = h('button', {
+      type: 'button',
+      class: 'sc-tgt-arr is-next hidden',
+      'aria-label': 'Cibles suivantes',
+      onclick: () => { track.scrollBy({ left: 140, behavior: 'smooth' }); }
+    }, '›');
+    const syncArr = () => {
+      const over = track.scrollWidth - track.clientWidth > 2;
+      prevBtn.classList.toggle('hidden', !over || track.scrollLeft <= 2);
+      nextBtn.classList.toggle('hidden', !over || track.scrollLeft + track.clientWidth >= track.scrollWidth - 2);
+    };
+    track.addEventListener('scroll', syncArr, { passive: true });
+    bar.append(prevBtn, track, nextBtn);
+    requestAnimationFrame(syncArr);
+    setTimeout(syncArr, 120);
+  } else {
+    bar.classList.add('hidden');
+  }
+  const stats = sceneSuspectStats(b, dyn);
+  const cs = $('#csus');
+  if (cs) {
+    cs.textContent = `${stats.elimCount}/${stats.tot} élim. · ${stats.pct}%`;
+    cs.title = stats.totalSpots > 0
+      ? `${stats.markedSpots}/${stats.totalSpots} persos surlignés · ${stats.elimCount}/${stats.tot} élim.`
+      : `${stats.elimCount}/${stats.tot} élim.`;
+    cs.style.display = '';
+    cs.style.cursor = 'pointer';
+    cs.onclick = () => openSceneNotebook('calepin');
+  }
+}
+function buildSceneNavItems(onPick) {
+  const b = S.cur, dyn = S.dyn;
+  if (!b || !isScenesBook(b, dyn)) return [];
+  const st = ensureSceneState(b);
+  const curSc = V.curPage || 0;
+  return sceneList(dyn).map((sc, idx) => {
+    const imgUrl = dynAssetUrl(dyn, (sc && sc.img) || '');
+    const marks = Array.isArray(st.marks[String(idx)]) ? st.marks[String(idx)] : [];
+    const active = idx === curSc;
+    return h('button', {
+      type: 'button',
+      class: 'sc-nav-item' + (active ? ' on' : ''),
+      onclick: () => { V.goTo(idx, true); onPick && onPick(idx); }
+    },
+      imgUrl
+        ? h('img', { class: 'sc-nav-thumb', src: imgUrl, alt: '', loading: 'lazy' })
+        : h('span', { class: 'sc-nav-thumb is-empty' }, String(idx + 1)),
+      h('span', { class: 'sc-nav-idx' }, String(idx + 1)),
+      h('span', { class: 'sc-nav-name' }, (sc && sc.nom) || `Décor ${idx + 1}`),
+      marks.length ? h('span', { class: 'sc-nav-cnt', title: `${marks.length} suspect(s) marqué(s) ici` }, String(marks.length)) : null);
+  });
+}
+function refreshSceneNavPanel() {
+  const panel = $('#sc-nav-panel');
+  const b = S.cur, dyn = S.dyn;
+  if (!panel || !isScenesBook(b, dyn)) return;
+  panel.innerHTML = '';
+  const scs = sceneList(dyn);
+  panel.append(
+    h('div', { class: 'sc-nav-hd' }, `Décors (${scs.length})`),
+    h('div', { class: 'sc-nav-list' }, buildSceneNavItems()));
+  const onBtn = panel.querySelector('.sc-nav-item.on');
+  if (onBtn && onBtn.scrollIntoView) {
+    try { onBtn.scrollIntoView({ block: 'nearest' }); } catch (_) { }
+  }
+}
+function openSceneListModal() {
+  const b = S.cur, dyn = S.dyn;
+  if (!b || !isScenesBook(b, dyn)) return;
+  const scs = sceneList(dyn);
+  const body = h('div', { class: 'sc-nav-modal' },
+    h('div', { class: 'hint', style: 'margin:0 0 10px' }, 'Touchez un décor pour l’afficher directement.'),
+    h('div', { class: 'sc-nav-list' }, buildSceneNavItems(() => m.close(0))));
+  const m = openModal(`Décors (${scs.length})`, body, [{ label: 'Fermer', cls: 'pri', value: 1 }]);
+}
+function openSceneAddMarkModal(sceneIdx = 0) {
+  const b = S.cur, dyn = S.dyn;
+  if (!b || !isScenesBook(b, dyn)) return;
+  const scName = sceneNameAt(dyn, sceneIdx);
+  let chosenClueIdx = b.clues.length ? (b.clueIdx || 0) : -1;
+  const inp = h('input', {
+    type: 'text',
+    inputmode: 'numeric',
+    placeholder: 'Ex. : 28 ou 28, 46, 74',
+    style: 'width:100%;font-size:18px;font-weight:700;padding:10px 12px;border-radius:10px;background:#12141a;color:var(--ink);border:1.5px solid var(--line);box-sizing:border-box'
+  });
+  const clueBox = h('div', { class: 'sc-clue-pick' });
+  const renderClues = () => {
+    clueBox.innerHTML = '';
+    (b.clues || []).forEach((cl, idx) => {
+      const fg = lum(cl.color) > 0.55 ? '#15171c' : '#fff';
+      clueBox.append(h('button', {
+        type: 'button',
+        class: 'sc-cp-btn' + (idx === chosenClueIdx ? ' on' : ''),
+        style: idx === chosenClueIdx ? `background:${cl.color};color:${fg};border-color:#fff` : `border-color:${cl.color}`,
+        onclick: () => { chosenClueIdx = idx; renderClues(); }
+      }, `Indice ${idx + 1}`));
+    });
+  };
+  renderClues();
+  const st = ensureSceneState(b);
+  const activeTargets = Object.keys(st.targets).filter(k => !st.eliminated[k]).map(Number).filter(n => n > 0).sort((a, d) => a - d);
+  const quickRow = activeTargets.length ? h('div', { class: 'sc-quick-tgts' },
+    h('div', { class: 'hint', style: 'margin:0 0 6px' }, 'Ou cocher une cible déjà en cours dans ce décor :'),
+    h('div', { class: 'sc-quick-chips' }, activeTargets.map(num => {
+      const tgt = st.targets[String(num)];
+      const col = sceneClueColor(b, tgt && tgt.clueId, tgt && tgt.color);
+      const fg = lum(col) > 0.55 ? '#15171c' : '#fff';
+      const inHere = sceneFoundScenes(b, num).some(x => x.sceneIdx === sceneIdx);
+      return h('button', {
+        type: 'button',
+        class: 'sc-tgt-chip' + (inHere ? ' is-here' : ''),
+        style: `background:${col};color:${fg};border-color:${inHere ? '#fff' : 'rgba(0,0,0,.22)'}`,
+        onclick: () => {
+          if (inHere) {
+            sceneUnmarkSuspect(b, dyn, sceneIdx, num);
+            toast(`n°${num} retiré de « ${scName} »`);
+          } else {
+            const res = sceneMarkSuspect(b, dyn, sceneIdx, num);
+            toast(res.autoElim ? `n°${num} trouvé partout → éliminé ! ✓` : `n°${num} marqué dans « ${scName} » (${res.foundCount}/${res.need})`);
+          }
+          m.close(1);
+        }
+      }, `${inHere ? '✓ ' : '+ '}n°${num}`);
+    }))
+  ) : null;
+  const doSubmit = () => {
+    const raw = inp.value.trim();
+    const nums = [...new Set((raw.match(/\d+/g) || []).map(x => parseInt(x, 10)).filter(n => n >= 1 && n <= 999))];
+    if (!nums.length) { toast('Saisissez au moins un numéro de suspect'); return false; }
+    const clue = chosenClueIdx >= 0 ? b.clues[chosenClueIdx] : null;
+    const autoElims = [];
+    nums.forEach(num => {
+      const r = sceneMarkSuspect(b, dyn, sceneIdx, num, clue);
+      if (r.autoElim) autoElims.push(num);
+    });
+    if (autoElims.length) toast(`Suspect(s) n°${autoElims.join(', ')} éliminé(s) ! ✓`, 3200);
+    else toast(`${nums.map(n => 'n°' + n).join(', ')} ajouté(s) dans « ${scName} »`, 2400);
+    return true;
+  };
+  inp.addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); if (doSubmit()) m.close(1); }
+  });
+  const body = h('div', {},
+    h('div', { style: 'font-size:13px;color:var(--mut);margin-bottom:8px' }, `Décor actuel : `, h('b', { style: 'color:var(--ink)' }, scName)),
+    inp,
+    b.clues.length ? h('div', { style: 'margin-top:10px' }, h('div', { style: 'font-size:12px;color:var(--mut);margin-bottom:5px' }, 'Associer à l’indice (définit la couleur de la cible) :'), clueBox) : null,
+    quickRow);
+  const m = openModal('Marquer un suspect', body, [
+    { label: 'Annuler', value: 0 },
+    { label: 'Ajouter la cible', cls: 'pri', fn: () => doSubmit() }
+  ]);
+  setTimeout(() => inp.focus(), 100);
+}
+function openSceneSuspectSheet(num, onDone = null) {
+  const b = S.cur, dyn = S.dyn;
+  if (!b || !isScenesBook(b, dyn)) return;
+  const k = String(num);
+  const scenes = sceneList(dyn);
+  const body = h('div', { class: 'sc-fiche' });
+  const draw = () => {
+    body.innerHTML = '';
+    const st = ensureSceneState(b);
+    const status = sceneSuspectStatus(b, num);
+    const tgt = st.targets[k] || null;
+    const elim = st.eliminated[k] || null;
+    const linkedClueIds = sceneTargetClueIds(b, num);
+    const refClueId = linkedClueIds[0] || (elim && elim.clueId) || (tgt && tgt.clueId) || null;
+    const col = refClueId || (tgt && tgt.color) || (elim && elim.color)
+      ? sceneClueColor(b, refClueId, (elim && elim.color) || (tgt && tgt.color))
+      : '#f5c542';
+    const found = sceneFoundScenes(b, num);
+    const need = sceneTargetNeeded(b, dyn, num);
+    const rem = Math.max(0, need - found.length);
+    const pct = Math.min(100, Math.round((found.length / Math.max(1, need)) * 100));
+    const statusLabel = status === 'eliminated' ? 'SUSPECT ÉLIMINÉ' : (status === 'target' ? 'FICHE CIBLE' : 'ENCORE SUSPECT');
+    const cropCv = makeSceneSpotCropCanvas(dyn, found, num, 120, 140, 'sc-fiche-crop');
+
+    const hero = h('div', { class: 'sc-fiche-hero' + (cropCv ? '' : ' no-art') },
+      cropCv ? h('div', { class: 'sc-fiche-art', style: `border-color:${status === 'eliminated' ? '#8a7b66' : col}` }, cropCv) : null,
+      h('div', { class: 'sc-fiche-main' },
+        h('div', { class: 'sc-fiche-kicker' }, statusLabel),
+        h('div', { class: 'sc-fiche-num' + (status === 'eliminated' ? ' is-elim' : '') }, `n°${num}`),
+        h('div', { class: 'sc-fiche-sub' }, `trouvé dans ${found.length}/${need} lieu${need > 1 ? 'x' : ''}`),
+        h('div', { class: 'sc-fiche-prog' }, h('i', { style: `width:${pct}%;background:${status === 'eliminated' ? '#22a559' : col}` })),
+        h('div', { class: 'sc-fiche-sec' },
+          h('div', { class: 'sc-fiche-lbl' }, 'ÉLIMINÉ PAR'),
+          linkedClueIds.length
+            ? h('div', { class: 'sc-fiche-clue-sqs' }, linkedClueIds.map(cid => {
+                const cIdx = (b.clues || []).findIndex(x => x && x.id === cid);
+                const cl = cIdx >= 0 ? b.clues[cIdx] : null;
+                if (!cl) return null;
+                const cFg = lum(cl.color) > 0.55 ? '#15171c' : '#fff';
+                return h('span', { class: 'sc-fiche-clue-sq', style: `background:${cl.color};color:${cFg}`, title: `Indice ${cIdx + 1}` }, String(cIdx + 1));
+              }))
+            : h('div', { class: 'sc-fiche-none' }, 'Aucun indice associé.')),
+        h('div', { class: 'sc-fiche-sec' },
+          h('div', { class: 'sc-fiche-lbl' }, 'SES LIEUX TROUVÉS'),
+          h('div', { class: 'sc-fiche-places' },
+            ...found.map(f => {
+              const sc = scenes[f.sceneIdx];
+              const sImg = sc ? dynAssetUrl(dyn, sc.img || '') : '';
+              return h('button', {
+                type: 'button',
+                class: 'sc-place-pill',
+                title: 'Aller à ce décor',
+                onclick: () => { m.close(0); V.goTo(f.sceneIdx, true); }
+              },
+                sImg ? h('img', { src: sImg, alt: '' }) : null,
+                h('span', {}, (sc && sc.nom) || `Décor ${f.sceneIdx + 1}`));
+            }),
+            rem > 0
+              ? h('span', { class: 'sc-place-rem' }, `? Encore ${rem} lieu${rem > 1 ? 'x' : ''} à trouver`)
+              : h('span', { class: 'sc-place-done' }, '✓ Trouvé dans tous ses lieux')))));
+
+    const allTargetsBtn = h('button', {
+      type: 'button',
+      class: 'sc-fiche-all-btn',
+      onclick: () => {
+        m.close(0);
+        if (!onDone) openSceneNotebook('targets');
+      }
+    }, onDone ? 'RETOUR AUX CIBLES' : 'VOIR TOUTES MES CIBLES');
+
+    body.append(hero, allTargetsBtn);
+  };
+  draw();
+  const m = openModal(`Fiche cible — n°${num}`, body, [{ label: 'Fermer', value: 1 }], { onclose: () => { onDone && onDone(); } });
+}
+function openSceneNotebook(initialTab = 'targets') {
+  const b = S.cur, dyn = S.dyn;
+  if (!b || !isScenesBook(b, dyn)) return;
+  let tab = initialTab === 'calepin' ? 'calepin' : 'targets';
+  const body = h('div', { class: 'sc-nb' });
+  const draw = () => {
+    body.innerHTML = '';
+    const st = ensureSceneState(b);
+    const stats = sceneSuspectStats(b, dyn);
+    const head = h('div', { class: 'sc-nb-head' },
+      h('div', { class: 'sc-nb-kicker' }, 'MON ENQUÊTE'),
+      h('div', { class: 'sc-nb-big' }, `${stats.elimCount} SUSPECT${stats.elimCount > 1 ? 'S' : ''} ÉLIMINÉ${stats.elimCount > 1 ? 'S' : ''}`),
+      h('div', { class: 'sc-nb-sub' }, `Il en reste `, h('b', {}, String(stats.rem)), ` sur ${stats.tot}`),
+      h('div', { class: 'sc-nb-bar' }, h('i', { style: `width:${stats.pct}%` })));
+    const tabs = h('div', { class: 'sc-tabs' },
+      h('button', {
+        type: 'button',
+        class: 'sc-tab' + (tab === 'targets' ? ' on' : ''),
+        onclick: () => { tab = 'targets'; draw(); }
+      }, 'Mes cibles ', h('span', { class: 'sc-tab-cnt' }, String(stats.targetCount))),
+      h('button', {
+        type: 'button',
+        class: 'sc-tab' + (tab === 'calepin' ? ' on' : ''),
+        onclick: () => { tab = 'calepin'; draw(); }
+      }, 'Calepin ', h('span', { class: 'sc-tab-cnt' }, String(stats.rem))));
+    let content = null;
+    if (tab === 'targets') {
+      if (!stats.targetNums.length) {
+        content = h('div', { class: 'sc-empty' },
+          h('p', {}, 'Aucune cible active pour l’instant.'),
+          h('small', {}, 'Touchez un suspect dans un décor pour le suivre ici.'));
+      } else {
+        content = h('div', {},
+          h('div', { class: 'sc-tgt-grid' }, stats.targetNums.map(num => {
+            const tgt = st.targets[String(num)] || {};
+            const col = sceneClueColor(b, tgt.clueId, tgt.color);
+            const found = sceneFoundScenes(b, num);
+            const need = sceneTargetNeeded(b, dyn, num);
+            const pct = Math.min(100, Math.round((found.length / Math.max(1, need)) * 100));
+            const cropCv = makeSceneSpotCropCanvas(dyn, found, num, 48, 56, 'sc-tgt-crop');
+            const cIds = sceneTargetClueIds(b, num);
+            return h('div', {
+              class: 'sc-tgt-card',
+              style: `--tc:${col}`,
+              onclick: () => openSceneSuspectSheet(num, draw)
+            },
+              h('div', { class: 'sc-tgt-row' },
+                cropCv ? h('div', { class: 'sc-tgt-thumb-wrap' }, cropCv) : null,
+                h('div', { class: 'sc-tgt-info' },
+                  h('div', { class: 'sc-tgt-num-row' },
+                    h('span', { class: 'sc-tgt-num' }, `n°${num}`),
+                    cIds.length ? h('span', { class: 'sc-tgt-dots' }, cIds.map(cid => {
+                      const ci = (b.clues || []).findIndex(x => x && x.id === cid);
+                      const cl = ci >= 0 ? b.clues[ci] : null;
+                      return cl ? h('i', { style: `background:${cl.color};color:${lum(cl.color) > 0.55 ? '#15171c' : '#fff'}` }, String(ci + 1)) : null;
+                    })) : null),
+                  h('div', { class: 'sc-tgt-meta' }, `trouvé dans ${found.length}/${need} lieu${need > 1 ? 'x' : ''}`),
+                  h('div', { class: 'sc-tgt-prog' }, h('i', { style: `width:${pct}%;background:${col}` })))));
+          })));
+      }
+    } else {
+      const nums = Array.from({ length: stats.tot }, (_, i) => i + 1);
+      content = h('div', {},
+        h('div', { class: 'sc-legend' },
+          h('span', {}, h('i', { class: 'lg-box is-s' }), 'Encore suspect'),
+          h('span', {}, h('i', { class: 'lg-box is-t' }), 'Cible'),
+          h('span', {}, h('i', { class: 'lg-box is-e' }), 'Éliminé')),
+        h('div', { class: 'sc-grid' }, nums.map(num => {
+          const stt = sceneSuspectStatus(b, num);
+          const tgt = st.targets[String(num)];
+          const elim = st.eliminated[String(num)];
+          const refId = (elim && elim.clueId) || (tgt && tgt.clueId) || null;
+          const col = stt === 'target' ? sceneClueColor(b, refId, tgt && tgt.color) : '';
+          const fg = col ? (lum(col) > 0.55 ? '#15171c' : '#fff') : '';
+          const clickable = stt === 'target' || stt === 'eliminated';
+          return h('button', {
+            type: 'button',
+            class: 'sc-num' + (stt === 'target' ? ' is-target' : (stt === 'eliminated' ? ' is-elim' : '')),
+            style: stt === 'target' ? `background:${col};color:${fg};border-color:${col}` : '',
+            disabled: clickable ? null : '',
+            onclick: clickable ? () => openSceneSuspectSheet(num, draw) : null
+          }, String(num));
+        })));
+    }
+    body.append(head, tabs, content);
+  };
+  draw();
+  openModal('Carnet de l’enquête', body, [
+    { label: 'Fermer', cls: 'pri', value: 1 }
+  ], { full: true });
+}
 function setClue(i, silent) {
   const b = S.cur, n = b.clues.length; const dot = $('#cdot'), tx = $('#ctext'), ct = $('#ccount'), cm = $('#cmain');
   const st0 = tx.scrollTop, sameIdx = n && b.clueIdx === clamp(i, 0, Math.max(0, n - 1)); ct.innerHTML = '';
+  const isScenes = isScenesBook(b, S.dyn);
   if (!n) {
     dot.style.background = '#ccc'; tx.className = 'none'; tx.textContent = b.kind === 'dynamic' ? 'Aucun indice défini' : 'Aucun indice défini – touchez ici';
     const sp = suspectProgress(b);
-    put(ct, h('span', { id: 'csus', class: 'csus', style: sp ? '' : 'display:none' }, sp ? `${sp.crossed}/${sp.tot} · ${sp.pct}%` : ''), h('span', { style: 'flex:1' }));
+    put(ct, h('span', { id: 'csus', class: 'csus', style: sp ? '' : 'display:none' }, sp ? (isScenes ? `${sp.crossed}/${sp.tot} élim. · ${sp.pct}%` : `${sp.crossed}/${sp.tot} · ${sp.pct}%`) : ''), h('span', { style: 'flex:1' }));
     cm.onclick = () => b.kind === 'dynamic' ? editClues([], false) : openClueSetup({});
+    if (isScenes) refreshSceneClueStrip();
     updateToolUI(); updateClueScrollHint(); V.layout(); return;
   }
   cm.onclick = null; b.clueIdx = clamp(i, 0, n - 1); const c = b.clues[b.clueIdx]; cm.style.setProperty('--cc', c.color);
@@ -5012,7 +6249,7 @@ function setClue(i, silent) {
   const { cImgSrc, displayItems, hasItems, hasVis } = resolveClueVisuals(c, b.clueIdx);
   put(ct,
     h('span', { class: 'ctl' }, `Indice ${b.clueIdx + 1} / ${n}`, c.done ? ' · validé' : (nAct < n ? ` · ${nAct} actif${nAct > 1 ? 's' : ''}` : '')),
-    h('span', { id: 'csus', class: 'csus', style: sp ? '' : 'display:none' }, sp ? `${sp.crossed}/${sp.tot} · ${sp.pct}%` : ''),
+    h('span', { id: 'csus', class: 'csus', style: sp ? '' : 'display:none' }, sp ? (isScenes ? `${sp.crossed}/${sp.tot} élim. · ${sp.pct}%` : `${sp.crossed}/${sp.tot} · ${sp.pct}%`) : ''),
     h('span', { style: 'flex:1' }),
     cdpResolved ? h('button', { type: 'button', class: 'cvalid cdp-btn cdp-btn-inline', 'aria-label': 'Afficher le coup de pouce', onclick: () => openCdpModal(c, b.clueIdx) }, '💡 Aide') : null,
     hasVis ? (() => { const bt = h('button', { id: 'cimg', class: 'cvalid' + (c.imgOn ? ' on' : '') + (c.imgOn && c.imgReplace ? ' rep' : ''), 'aria-label': 'Image de l’indice : appui simple = afficher ou masquer, appui long = remplacer l’indice' }, ic('img', 14), c.imgOn && c.imgReplace ? 'Image ◼' : 'Image'); longBtn(bt, () => toggleClueImg(b.clueIdx), () => replaceClueImg(b.clueIdx)); return bt; })() : null,
@@ -5035,6 +6272,7 @@ function setClue(i, silent) {
     }
   }
   if (c.note && c.note.trim()) tx.append(h('div', { class: 'cnote', onclick: openClueNote }, c.note));
+  if (isScenes) refreshSceneClueStrip();
   tx.scrollTop = sameIdx ? st0 : 0; updateToolUI(); updateClueScrollHint(); V.layout(); if (!silent) changed(true);
 }
 function toggleDone(i) {
@@ -6657,7 +7895,7 @@ function openCardLayoutModal() {
   });
 }
 function openDrawer() {
-  const b = S.cur, isDyn = b.kind === 'dynamic', open = S.drawerOpen || (S.drawerOpen = {});
+  const b = S.cur, isDyn = b.kind === 'dynamic', isScenes = isScenesBook(b, S.dyn), open = S.drawerOpen || (S.drawerOpen = {});
   const bg = h('div', { class: 'drawer-bg' }); const close = () => { bg.remove(); d.remove(); };
   const it = (icon, label, fn) => h('button', { class: 'it', onclick: () => { close(); setTimeout(fn, 30); } }, ic(icon), label);
   const todo = isDyn ? !(b.clues.length && b.suspectSetupDone) : !(b.clues.length && b.linkDone && b.suspectSetupDone);
@@ -6667,7 +7905,7 @@ function openDrawer() {
     det.open = key in open ? open[key] : dflt; det.addEventListener('toggle', () => { open[key] = det.open; }); return det;
   };
   const u = normUI();
-  const isHzMode = () => S.settings.scroll === 'h';
+  const isHzMode = () => isScenes ? ((b.sceneScroll || 'h') === 'h') : (S.settings.scroll === 'h');
   const colLocked = isDyn && hasDynLineBreaks(S.dyn);
   const colLblTxt = h('span', {}, isHzMode() ? 'Colonnes des cartes (horizontal)' : 'Colonnes des cartes');
   const colRow = h('div', { class: 'dcol-box' + (colLocked ? ' is-locked' : '') },
@@ -6693,13 +7931,13 @@ function openDrawer() {
   const ordVal = dynOrderMatters(b, S.dyn);
   const rawHasPages = isDyn && S.dyn && dynHasRawPages(S.dyn);
   const hideSub = h('small', {}, ordVal ? 'Cache les suspects sans changer l’ordre' : 'Masque les suspects pour rapprocher les restants');
-  const hideHlRow = isDyn ? h('div', { class: 'dcol-box dhide-box' },
+  const hideHlRow = (isDyn && !isScenes) ? h('div', { class: 'dcol-box dhide-box' },
     h('div', { class: 'line', style: 'padding:0;border:0' },
       h('div', {}, 'Masquer les surlignés / barrés', hideSub),
       h('label', { class: 'sw2' },
         h('input', { type: 'checkbox', checked: !!b.hideHl, onchange: e => { V.setDynHideHl(e.target.checked); } }),
         h('i')))) : null;
-  const prepRuleBox = isDyn ? h('div', { class: 'dcol-box dhide-box' },
+  const prepRuleBox = (isDyn && !isScenes) ? h('div', { class: 'dcol-box dhide-box' },
     h('div', { class: 'line', style: 'padding:0;border:0' },
       h('div', {}, 'L’ordre des suspects compte',
         h('small', {}, 'Décoché : les cartes se collent sans laisser de trou')),
@@ -6712,14 +7950,15 @@ function openDrawer() {
       h('label', { class: 'sw2', style: rawHasPages ? '' : 'opacity:.5' },
         h('input', { type: 'checkbox', disabled: !rawHasPages, checked: rawHasPages ? (b.keepPages !== false) : false, onchange: async e => { if (!rawHasPages) return; b.keepPages = e.target.checked; await doSave(true); await V.loadDynamic(b, S.dyn); } }),
         h('i')))) : null;
-  const dynHasCards = isDyn && S.dyn && !(V.isChipsOnly && V.isChipsOnly());
+  const dynHasCards = isDyn && !isScenes && S.dyn && !(V.isChipsOnly && V.isChipsOnly());
   const scrollRow = h('div', { class: 'dcol-box' },
-    h('div', { class: 'dcol-lbl' }, 'Défilement des pages'),
+    h('div', { class: 'dcol-lbl' }, isScenes ? 'Défilement des décors' : 'Défilement des pages'),
     h('div', { class: 'dcol-btns' }, [['v', 'Vertical ↕'], ['h', 'Horizontal ↔']].map(([k, lbl]) =>
       h('button', {
-        class: (S.settings.scroll === k ? 'on' : ''),
+        class: ((isScenes ? (b.sceneScroll || 'h') : S.settings.scroll) === k ? 'on' : ''),
         onclick: () => {
-          S.settings.scroll = k; saveSettings();
+          if (isScenes) { b.sceneScroll = k; changed(true); }
+          else { S.settings.scroll = k; saveSettings(); }
           scrollRow.querySelectorAll('button').forEach((bt, idx) => bt.classList.toggle('on', (idx === 0 ? 'v' : 'h') === k));
           syncColRow();
           if (V.setScrollMode) V.setScrollMode(k); else { const p = V.curPage; V.layout(); V.goTo(p); }
@@ -6728,7 +7967,7 @@ function openDrawer() {
   const d = h('div', { class: 'drawer' }, h('div', { class: 't' }, b.title),
     it('home', 'Accueil', goHome),
     it('flag', 'Valider le suspect', openValidate),
-    isDyn ? it('help', 'Aides d’enquête', openAidsModal) : null,
+    (isDyn && !isScenes) ? it('help', 'Aides d’enquête', openAidsModal) : null,
     grp('clues', 'Indices', '', [
       it('list', 'Liste des indices', openClueList),
       !isDyn ? it('right', 'Aller à la page d’indices', () => b.cluePage != null ? V.goTo(b.cluePage) : toast('Page d’indices non définie')) : null], false),
@@ -6746,7 +7985,7 @@ function openDrawer() {
     ], todo || missCount > 0),
     grp('ui', 'Interface', '', [
       hideHlRow,
-      isDyn ? colRow : null,
+      (isDyn && !isScenes) ? colRow : null,
       scrollRow,
       it('pencil', 'Personnaliser l’interface', startUiEdit),
       it('play', 'Tutoriel du lecteur', () => startTuto('reader')),
@@ -7293,7 +8532,7 @@ async function openValidate() {
         if (S.settings.backupDays) setTimeout(() => backupPrompt('end'), 900);
         return;
       }
-      if (b.kind !== 'dynamic' || !S.dyn) {
+      if (b.kind !== 'dynamic' || !S.dyn || isScenesBook(b, S.dyn)) {
         b.draftAttempt = { values: [...vals], name: gName, idVal: gId };
         changed(true);
         step = 2;
@@ -8017,7 +9256,7 @@ async function getGray(i) {
 
 /* ---------------------------------------------------------------- visionneuse */
 const V = (() => {
-  let vp, stage, doc, book, dynData = null, dynStageEl = null, dynCardMap = new Map(), pages = [], TW = 0, TH = 0, s = 1, tx = 0, ty = 0, GAP = 8, M = 8, MAXZ = 6;
+  let vp, stage, doc, book, dynData = null, dynStageEl = null, dynCardMap = new Map(), scenesMode = false, scenesData = null, pages = [], TW = 0, TH = 0, s = 1, tx = 0, ty = 0, GAP = 8, M = 8, MAXZ = 6;
   let ready = false, laid = false, userMoved = false, snapT = 0, crispScale = 1;
   let dynNativePaged = false, dynSourceEntries = [], dynSig = '', isRebuildingDyn = false, dynAllMeta = [];
   let ptrs = new Map(), gest = null, raf = 0, vis = 0, hiT = 0, posT = 0, pinchUntil = 0, lastTap = { t: 0, x: 0, y: 0 }, docGen = 0, lastDynSid = null, lastDynRefSid = null;
@@ -8025,8 +9264,9 @@ const V = (() => {
   const dpr = Math.min(window.devicePixelRatio || 1, 3);
   const api = { curPage: 0 };
   const NS = 'http://www.w3.org/2000/svg';
-  const horiz = () => S.settings.scroll === 'h';
-  api.isNativePaged = () => dynNativePaged;
+  const horiz = () => scenesMode ? ((book && book.sceneScroll ? book.sceneScroll : 'h') === 'h') : (S.settings.scroll === 'h');
+  api.isScenesMode = () => scenesMode;
+  api.isNativePaged = () => scenesMode ? (pages.length > 1) : dynNativePaged;
   api.pageCount = () => pages.length || (book ? book.numPages : 1) || 1;
 
   api.init = () => {
@@ -8073,13 +9313,13 @@ const V = (() => {
     api.goTo(p, false);
   };
   api.unload = () => {
-    exitCrisp(); ready = false; laid = false; docGen++; pages = []; dynData = null; dynStageEl = null; dynCardMap.clear(); dynAllMeta = []; lastDynSid = null; lastDynRefSid = null;
+    exitCrisp(); ready = false; laid = false; docGen++; pages = []; dynData = null; dynStageEl = null; scenesMode = false; scenesData = null; dynCardMap.clear(); dynAllMeta = []; lastDynSid = null; lastDynRefSid = null;
     dynNativePaged = false; dynSourceEntries = []; dynSig = '';
     if (stage) stage.innerHTML = ''; doc = null; grayCache.clear();
     const zr = $('#zrst'); if (zr) zr.classList.add('hidden');
   };
   api.refreshNum = () => { const pin = $('#pin'); if (pin && document.activeElement !== pin) pin.value = api.curPage + 1; const pt = $('#ptot'); if (pt) pt.textContent = '/ ' + api.pageCount(); };
-  api.resetZoom = () => { if (!vp || (!doc && !dynData)) return; zoomAt(vp.clientWidth / 2, vp.clientHeight / 2, 1); };
+  api.resetZoom = () => { if (!vp || (!doc && !dynData && !scenesMode)) return; zoomAt(vp.clientWidth / 2, vp.clientHeight / 2, 1); };
 
   const DYN_SKIP_KEYS = new Set(['id', 'page_num', 'ordre_page', 'nouvelle_ligne', 'nom', 'atelier', 'poste', 'anciennete', 'code', 'img', 'badges', 'badgeGroups']);
   const isChipsList = list => list.length > 0 && list.every(x => !x.img && !x.atelier && !x.poste && x.anciennete == null && !x.code && !(x.badges && x.badges.length) && !(x.badgeGroups && x.badgeGroups.length));
@@ -9708,7 +10948,199 @@ const V = (() => {
     }
   };
 
+  api.redrawSceneChips = () => {
+    if (!scenesMode || !book) return;
+    const st = ensureSceneState(book);
+    const scs = scenesData && Array.isArray(scenesData.scenes) ? scenesData.scenes : [];
+    pages.forEach((p, idx) => {
+      if (!p) return;
+      const sc = scs[idx];
+      const marks = Array.isArray(st.marks[String(idx)]) ? st.marks[String(idx)] : [];
+      const markMap = new Map();
+      marks.forEach(mk => { if (mk) markMap.set(String(mk.num), mk); });
+      if (p.masksBox) {
+        p.masksBox.innerHTML = '';
+        if (sc && sc.img && Array.isArray(sc.spots) && marks.length) {
+          const srcUrl = dynAssetUrl(scenesData, sc.img);
+          const readyImg = p.im && p.im.complete && p.im.naturalWidth > 0 ? p.im : null;
+          marks.forEach(mk => {
+            if (!mk) return;
+            const numStr = String(mk.num);
+            const sp = sc.spots.find(x => x && Number(x.num) === Number(mk.num));
+            if (!sp) return;
+            const col = sceneClueColor(book, mk.clueId, mk.color);
+            const isElim = !!st.eliminated[numStr];
+            if (typeof sp.mask === 'string' && sp.mask.startsWith('data:image/')) {
+              const bx = clamp(Number(sp.x) || 0, 0, 1);
+              const by = clamp(Number(sp.y) || 0, 0, 1);
+              const bw = Math.max(0.006, Math.min(1 - bx, Number(sp.w) || 0.04));
+              const bh = Math.max(0.006, Math.min(1 - by, Number(sp.h) || 0.04));
+              const maskCss = `url("${sp.mask.replace(/["\\]/g, '')}") 0 0 / 100% 100% no-repeat`;
+              const elM = h('div', {
+                class: 'scene-spot-mask is-exact' + (isElim ? ' is-elim' : ''),
+                style: `left:${bx * 100}%;top:${by * 100}%;width:${bw * 100}%;height:${bh * 100}%;background:${col};-webkit-mask:${maskCss};mask:${maskCss}`
+              });
+              p.masksBox.append(elM);
+              return;
+            }
+            if (Array.isArray(sp.poly) && sp.poly.length >= 3) {
+              const svgNS = 'http://www.w3.org/2000/svg';
+              const svg = document.createElementNS(svgNS, 'svg');
+              svg.setAttribute('viewBox', '0 0 1 1');
+              svg.setAttribute('preserveAspectRatio', 'none');
+              svg.setAttribute('class', 'scene-poly-svg' + (isElim ? ' is-elim' : ''));
+              const poly = document.createElementNS(svgNS, 'polygon');
+              poly.setAttribute('points', sp.poly.map(pt => `${clamp(Number(pt[0]) || 0, 0, 1)},${clamp(Number(pt[1]) || 0, 0, 1)}`).join(' '));
+              poly.setAttribute('fill', col);
+              poly.setAttribute('fill-opacity', isElim ? '0.48' : '0.76');
+              svg.appendChild(poly);
+              p.masksBox.append(svg);
+              return;
+            }
+            const alpha = isElim ? 125 : 194;
+            const paintMask = imgEl => {
+              if (!p.masksBox) return;
+              const sil = extractCharacterSilhouette(imgEl, sp, `${srcUrl}|${numStr}|${sp.x}|${sp.y}`);
+              if (sil && sil.w > 0 && sil.h > 0) {
+                const cv = document.createElement('canvas');
+                cv.width = sil.w;
+                cv.height = sil.h;
+                cv.className = 'scene-spot-mask' + (isElim ? ' is-elim' : '');
+                cv.style.left = `${sil.bbox.x * 100}%`;
+                cv.style.top = `${sil.bbox.y * 100}%`;
+                cv.style.width = `${sil.bbox.w * 100}%`;
+                cv.style.height = `${sil.bbox.h * 100}%`;
+                const ctx = cv.getContext('2d');
+                if (!ctx) return;
+                const imd = ctx.createImageData(sil.w, sil.h);
+                const [rr, gg, bb] = hexToRgb(col);
+                const d = imd.data;
+                const m = sil.mask;
+                for (let k = 0; k < m.length; k++) {
+                  if (!m[k]) continue;
+                  const o = k * 4;
+                  d[o] = rr; d[o + 1] = gg; d[o + 2] = bb; d[o + 3] = alpha;
+                }
+                ctx.putImageData(imd, 0, 0);
+                p.masksBox.append(cv);
+              } else {
+                const fb = h('div', {
+                  class: 'scene-spot-mask is-fb' + (isElim ? ' is-elim' : ''),
+                  style: `left:${clamp(Number(sp.x) || 0, 0, 1) * 100}%;top:${clamp(Number(sp.y) || 0, 0, 1) * 100}%;width:${clamp(Number(sp.w) || 0.04, 0.02, 1) * 100}%;height:${clamp(Number(sp.h) || 0.04, 0.02, 1) * 100}%;background:${col}`
+                });
+                p.masksBox.append(fb);
+              }
+            };
+            if (readyImg) paintMask(readyImg);
+            else if (srcUrl) loadSceneImgCached(srcUrl, paintMask);
+          });
+        }
+      }
+      if (p.spotsBox) {
+        p.spotsBox.querySelectorAll('.scene-spot').forEach(btn => {
+          const numStr = btn.dataset.spotNum || '';
+          const mk = markMap.get(numStr);
+          const isElim = !!st.eliminated[numStr];
+          btn.classList.toggle('is-marked', !!mk);
+          btn.classList.toggle('is-elim', !!mk && isElim);
+          btn.style.removeProperty('--sc-col');
+        });
+      }
+      if (!p.chipsBox) return;
+      p.chipsBox.innerHTML = '';
+      marks.forEach(mk => {
+        if (!mk) return;
+        const col = sceneClueColor(book, mk.clueId, mk.color);
+        const fg = lum(col) > 0.55 ? '#15171c' : '#fff';
+        const isElim = !!st.eliminated[String(mk.num)];
+        const chip = h('span', {
+          class: 'scene-chip' + (isElim ? ' is-elim' : ''),
+          style: `background:${col};color:${fg}`,
+          onclick: e => { e.stopPropagation(); openSceneSuspectSheet(mk.num); }
+        },
+          h('b', {}, String(mk.num)),
+          h('button', {
+            type: 'button', class: 'sc-x', 'aria-label': `Retirer n°${mk.num}`,
+            onclick: e => { e.stopPropagation(); sceneUnmarkSuspect(book, scenesData, idx, mk.num); }
+          }, '×'));
+        p.chipsBox.append(chip);
+      });
+    });
+  };
   api.loadDynamic = async (b, dyn) => {
+    if (isScenesDyn(dyn)) {
+      exitCrisp(); ready = false; laid = false; docGen++; doc = null; dynData = null; dynStageEl = null; dynCardMap.clear(); dynAllMeta = [];
+      scenesMode = true; scenesData = dyn; book = b; pages = []; stage.innerHTML = ''; grayCache.clear(); api.curPage = 0;
+      dynNativePaged = (dyn.scenes || []).length > 1;
+      const scs = dyn.scenes || [];
+      scs.forEach((sc, idx) => {
+        const ratio0 = (sc && sc.w && sc.h) ? (sc.h / sc.w) : 1.45;
+        const el = h('div', { class: 'pg scene-pg', 'data-scene-idx': String(idx) });
+        const imgUrl = dynAssetUrl(dyn, (sc && sc.img) || '');
+        const im = h('img', { class: 'scene-img', alt: (sc && sc.nom) || `Décor ${idx + 1}`, draggable: 'false' });
+        if (imgUrl) {
+          im.onload = () => {
+            if (im.naturalWidth > 0 && im.naturalHeight > 0) {
+              const nr = im.naturalHeight / im.naturalWidth;
+              if (Math.abs(nr - pages[idx].ratio) > 0.002) {
+                pages[idx].ratio = nr;
+                ['hl', 'dr', 'tmp'].forEach(k => pages[idx][k].setAttribute('viewBox', `0 0 1 ${nr}`));
+                if (ready) doLayout();
+              }
+              if (scenesMode && api.redrawSceneChips) api.redrawSceneChips();
+            }
+          };
+          im.src = imgUrl;
+        }
+        const mk = cls => { const e = document.createElementNS(NS, 'svg'); e.setAttribute('class', cls); e.setAttribute('viewBox', `0 0 1 ${ratio0}`); e.setAttribute('preserveAspectRatio', 'none'); return e; };
+        const hl = mk('hl'), dr = mk('dr'), tmp = mk('tmp');
+        const masksBox = h('div', { class: 'scene-masks' });
+        let spotsBox = null;
+        if (sc && Array.isArray(sc.spots) && sc.spots.length) {
+          spotsBox = h('div', { class: 'scene-spots' });
+          sc.spots.forEach(sp => {
+            if (!sp || !sp.num) return;
+            const hasExactMask = typeof sp.mask === 'string' && sp.mask.startsWith('data:image/');
+            const left = clamp(Number(sp.x) || 0, 0, 1) * 100;
+            const top = clamp(Number(sp.y) || 0, 0, 1) * 100;
+            const minDim = hasExactMask ? 0.006 : 0.02;
+            const width = clamp(Number(sp.w) || 0.04, minDim, 1) * 100;
+            const height = clamp(Number(sp.h) || 0.04, minDim, 1) * 100;
+            const spStyle = hasExactMask
+              ? `left:${left}%;top:${top}%;width:${width}%;height:${height}%;--sp-mask:url("${sp.mask.replace(/["\\]/g, '')}")`
+              : `left:${left}%;top:${top}%;width:${width}%;height:${height}%`;
+            const btn = h('button', {
+              type: 'button',
+              class: 'scene-spot' + (hasExactMask ? ' has-mask' : ''),
+              'data-spot-num': String(sp.num),
+              'data-spot-idx': String(idx),
+              'aria-label': `Suspect n°${sp.num}`,
+              title: `Suspect n°${sp.num}`,
+              style: spStyle
+            });
+            spotsBox.append(btn);
+          });
+        }
+        const cornerTitle = (sc && sc.nom) ? h('div', { class: 'scene-corner-title' }, sc.nom) : null;
+        el.append(im, hl, dr, tmp, masksBox);
+        if (cornerTitle) el.append(cornerTitle);
+        if (spotsBox) el.append(spotsBox);
+        stage.append(el);
+        pages.push({ el, im, masksBox, spotsBox, chipsBox: null, hl, dr, tmp, ratio: ratio0, top: 0, left: 0, w: 1, h: 1, hidden: false });
+      });
+      s = 1; tx = 0; ty = 0;
+      api.refreshHidden(false);
+      doLayout();
+      api.redrawSceneChips();
+      const p0 = b.pos;
+      if (p0 && p0.page != null && pages[p0.page]) api.goTo(p0.page, false);
+      else api.goTo(0, false);
+      clampT(); ready = true; applyT(); api.redrawAll(); api.refreshNum(); pagesUI(); updatePageStrip(); syncScnav();
+      refreshSceneClueStrip();
+      refreshSceneNavPanel();
+      return;
+    }
+    scenesMode = false; scenesData = null;
     ready = false; laid = false; docGen++; doc = null; dynData = dyn; book = b; pages = []; dynCardMap.clear(); dynAllMeta = [];
     stage.innerHTML = ''; grayCache.clear(); api.curPage = 0;
     const keepPages = b.keepPages !== false;
@@ -9771,7 +11203,7 @@ const V = (() => {
   };
 
   api.load = async (d, b) => {
-    exitCrisp(); ready = false; laid = false; docGen++; doc = d; dynData = null; dynStageEl = null; dynCardMap.clear(); dynAllMeta = []; dynNativePaged = d.numPages > 1; dynSourceEntries = []; dynSig = ''; book = b; pages = []; stage.innerHTML = ''; grayCache.clear(); api.curPage = 0;
+    exitCrisp(); ready = false; laid = false; docGen++; doc = d; dynData = null; dynStageEl = null; scenesMode = false; scenesData = null; dynCardMap.clear(); dynAllMeta = []; dynNativePaged = d.numPages > 1; dynSourceEntries = []; dynSig = ''; book = b; pages = []; stage.innerHTML = ''; grayCache.clear(); api.curPage = 0;
     for (let i = 1; i <= d.numPages; i++) {
       const pg = await d.getPage(i); const v = pg.getViewport({ scale: 1 }); const ratio = v.height / v.width;
       const el = h('div', { class: 'pg' }); const cv = document.createElement('canvas'); cv.width = 2; cv.height = 2;
@@ -9808,7 +11240,7 @@ const V = (() => {
     }
   }
   function doLayout(fromRebuild = false, skipAnchor = false, hzCfgOverride = null) {
-    if ((!doc && !dynData) || !vp) return; const vw = vp.clientWidth, vh = vp.clientHeight; if (!vw || !vh) return;
+    if ((!doc && !dynData && !scenesMode) || !vp) return; const vw = vp.clientWidth, vh = vp.clientHeight; if (!vw || !vh) return;
     exitCrisp();
     const hz = horiz();
     const ui = normUI();
@@ -9863,24 +11295,27 @@ const V = (() => {
       laid = true; clampT(); applyT(); syncScnav(); return;
     }
     const visPages = pages.filter(p => !p.hidden);
-    let pos = M;
+    const peekM = (scenesMode && hz && visPages.length > 1) ? 28 : M;
+    let pos = peekM;
     for (const p of pages) {
       if (p.hidden) { p.el.style.display = 'none'; continue; }
       let w, hh;
       if (hz) {
         hh = vh - 2 * M; w = hh / p.ratio;
-        if (w > vw - 2 * M) { w = vw - 2 * M; hh = w * p.ratio; }
-        p.left = pos; p.top = (vh - hh) / 2; pos += w + GAP;
+        const maxW = Math.max(200, vw - 2 * peekM);
+        if (w > maxW) { w = maxW; hh = w * p.ratio; }
+        p.left = pos; p.top = (vh - hh) / 2; pos += w + (scenesMode ? 12 : GAP);
       } else {
         w = vw - 2 * M; hh = w * p.ratio;
         if (hh > vh - 2 * M) { hh = vh - 2 * M; w = hh / p.ratio; }
         p.left = (vw - w) / 2;
         p.top = (visPages.length === 1 && hh < vh - 2 * M) ? (vh - hh) / 2 : pos;
-        pos += hh + GAP;
+        pos += hh + (scenesMode ? 12 : GAP);
       }
       p.w = w; p.h = hh; p.el.style.cssText = `display:block;left:${p.left}px;top:${p.top}px;width:${w}px;height:${hh}px`;
     }
-    if (hz) { TW = pos - GAP + M; TH = vh; } else { TW = vw; TH = Math.max(vh, pos - GAP + M); }
+    const usedGap = scenesMode ? 12 : GAP;
+    if (hz) { TW = pos - usedGap + peekM; TH = vh; } else { TW = vw; TH = Math.max(vh, pos - usedGap + M); }
     stage.style.width = TW + 'px'; stage.style.height = TH + 'px';
     if (anchor) { const pp = pages[anchor.i]; if (hz) tx = vp.clientWidth * 0.5 - (pp.left + anchor.f * pp.w) * s; else ty = vp.clientHeight * 0.3 - (pp.top + anchor.f * pp.h) * s; }
     if (hz && s <= 1.02) ty = 0;
@@ -9951,8 +11386,9 @@ const V = (() => {
   };
   const visIdx = i => { if (!pages[i] || !pages[i].hidden) return i; for (let k = i + 1; k < pages.length; k++) if (!pages[k].hidden) return k; for (let k = i - 1; k >= 0; k--) if (!pages[k].hidden) return k; return i; };
   function updateVisible(force) {
-    if ((!doc && !dynData) || !pages.length) return;
-    const cp = pageAt(refLine()); if (cp !== api.curPage || force === undefined) { api.curPage = cp; api.refreshNum(); updatePageStrip(); }
+    if ((!doc && !dynData && !scenesMode) || !pages.length) return;
+    const cp = pageAt(refLine()); if (cp !== api.curPage || force === undefined) { api.curPage = cp; api.refreshNum(); updatePageStrip(); if (scenesMode) { refreshSceneClueStrip(); refreshSceneNavPanel(); } }
+    if (scenesMode) return;
     if (dynData) {
       syncDynPageWindow(cp);
       if (!horiz() && vp) {
@@ -10063,7 +11499,7 @@ const V = (() => {
   };
   api.step = d => { let i = api.curPage + d; while (i >= 0 && i < pages.length && pages[i].hidden) i += d; if (i < 0 || i >= pages.length) return; api.goTo(i, true); };
   api.savePos = () => {
-    if (!book || !pages.length || (!doc && !dynData) || !vp || !ready) return;
+    if (!book || !pages.length || (!doc && !dynData && !scenesMode) || !vp || !ready) return;
     const ref = refLine(), i = pageAt(ref), p = pages[i], hz = horiz();
     const denom = (hz ? (p && p.w) : (p && p.h)) || 1;
     const base = (hz ? (p && p.left) : (p && p.top)) || 0;
@@ -10132,6 +11568,7 @@ const V = (() => {
   };
   api.redrawAll = () => {
     if (dynData) { api.redrawDynAll(); return; }
+    if (scenesMode) api.redrawSceneChips();
     for (let i = 0; i < pages.length; i++) api.drawPage(i);
   };
   const tmpDraw = (i, html) => { if (pages[i] && pages[i].tmp) pages[i].tmp.innerHTML = html; };
@@ -10176,8 +11613,8 @@ const V = (() => {
   };
 
   function onDown(e) {
-    if (!doc && !dynData) return;
-    if (e.target && e.target.closest && e.target.closest('.dyn-more-bar button, .dyn-all-done button')) return;
+    if (!doc && !dynData && !scenesMode) return;
+    if (e.target && e.target.closest && e.target.closest('.dyn-more-bar button, .dyn-all-done button, .scene-hd, .scene-chips, .scene-chip, .scene-add-btn')) return;
     userMoved = true; cancelAnimationFrame(raf);
     clearTimeout(snapT); stage.classList.remove('snapping');
     const dynHit = dynData && e.target && e.target.closest ? e.target.closest('[data-sid]') : null;
@@ -10213,14 +11650,36 @@ const V = (() => {
   }
   function startSingle(q, e) {
     const t = S.tool;
-    if (!t) { gest = { type: 'pan', lx: q.x, ly: q.y, lt: performance.now(), vx: 0, vy: 0, moved: false, x0: q.x, y0: q.y, startPage: api.curPage }; return; }
+    if (!t || (scenesMode && t === 'hl')) {
+      const spotHit = scenesMode && e && e.target && e.target.closest ? e.target.closest('.scene-spot') : null;
+      const spotNum = spotHit ? parseInt(spotHit.dataset.spotNum, 10) : 0;
+      const spotIdx = spotHit ? parseInt(spotHit.dataset.spotIdx, 10) : -1;
+      gest = { type: 'pan', lx: q.x, ly: q.y, lt: performance.now(), vx: 0, vy: 0, moved: false, x0: q.x, y0: q.y, startPage: api.curPage, spotNum: spotNum || 0, spotIdx: isNaN(spotIdx) ? -1 : spotIdx };
+      return;
+    }
     const pp = toPage(q.x, q.y); const base = { x0: q.x, y0: q.y, p0: pp, moved: false };
     if (t === 'hl') {
       const g = { type: 'hl', ...base, cancel: clearTmp, words: [], last: pp }; gest = g;
       getGray(pp.i).then(gr => { g.gray = gr; g.onWord = !!detectWord(gr.data, gr.w, gr.h, pp.x * gr.w, pp.y * gr.w, S.settings.sens); }).catch(() => { });
     }
     else if (t === 'brush') { gest = { type: 'brush', ...base, pts: [[esc(pp.x), esc(pp.y)]], cancel: clearTmp }; tmpDraw(pp.i, brushTmp(pp.i, gest.pts)); }
-    else if (t === 'erase') { gest = { type: 'erase', ...base, before: snap(), prev: null }; eraseAt(q); }
+    else if (t === 'erase') {
+      if (scenesMode && e && e.target && e.target.closest) {
+        const spotHit = e.target.closest('.scene-spot');
+        if (spotHit) {
+          const spNum = parseInt(spotHit.dataset.spotNum, 10);
+          const spIdx = parseInt(spotHit.dataset.spotIdx, 10);
+          const st = ensureSceneState(book);
+          const marks = !isNaN(spIdx) && Array.isArray(st.marks[String(spIdx)]) ? st.marks[String(spIdx)] : [];
+          if (spNum && marks.some(m => m && String(m.num) === String(spNum))) {
+            sceneUnmarkSuspect(book, scenesData, spIdx, spNum);
+            gest = { type: 'none' };
+            return;
+          }
+        }
+      }
+      gest = { type: 'erase', ...base, before: snap(), prev: null }; eraseAt(q);
+    }
     else if (t === 'cross') {
       const sel = S.sel && book.ann.find(a => a.id === S.sel);
       if (sel) {
@@ -10359,7 +11818,20 @@ const V = (() => {
       }
       case 'cpress': clearTimeout(g.timer); break;
       case 'pan': {
-        if (!g.moved) { const now = performance.now(); if (now - lastTap.t < 320 && Math.hypot(q.x - lastTap.x, q.y - lastTap.y) < 30) { zoomAt(q.x, q.y, s > 1.3 ? 1 : 2.5); lastTap.t = 0; } else lastTap = { t: now, x: q.x, y: q.y }; }
+        if (!g.moved) {
+          if (scenesMode && g.spotNum && g.spotIdx >= 0 && performance.now() >= pinchUntil) {
+            const st = ensureSceneState(book);
+            const marks = Array.isArray(st.marks[String(g.spotIdx)]) ? st.marks[String(g.spotIdx)] : [];
+            const already = marks.some(m => m && String(m.num) === String(g.spotNum));
+            if (S.tool === 'erase' && already) {
+              sceneUnmarkSuspect(book, scenesData, g.spotIdx, g.spotNum);
+            } else if (!already) {
+              sceneMarkSuspect(book, scenesData, g.spotIdx, g.spotNum);
+            }
+            break;
+          }
+          const now = performance.now(); if (now - lastTap.t < 320 && Math.hypot(q.x - lastTap.x, q.y - lastTap.y) < 30) { zoomAt(q.x, q.y, s > 1.3 ? 1 : 2.5); lastTap.t = 0; } else lastTap = { t: now, x: q.x, y: q.y };
+        }
         else if (horiz() && s <= 1.02) snapHorizPage(g, q);
         else if (Math.hypot(g.vx, g.vy) > 0.15 && performance.now() - g.lt < 80) inertia(g.vx, g.vy);
         break;
@@ -11565,14 +13037,18 @@ function startTuto(kind) {
         await openCluesImportModal(data);
         return;
       }
-      if (!data || !Array.isArray(data.suspects)) return;
+      if (!data || (!Array.isArray(data.suspects) && !isScenesDyn(data))) return;
+      const isSc = isScenesDyn(data);
       const dyn = {
-        meta: data.meta || {},
+        meta: Object.assign({}, data.meta || {}, isSc ? { mode: 'scenes' } : {}),
         indices: data.indices || [],
-        suspects: data.suspects || [],
+        suspects: Array.isArray(data.suspects) ? data.suspects : [],
+        scenes: Array.isArray(data.scenes) ? data.scenes : undefined,
+        suspect_counts: data.suspect_counts && typeof data.suspect_counts === 'object' ? data.suspect_counts : undefined,
+        suspect_scenes: data.suspect_scenes && typeof data.suspect_scenes === 'object' ? data.suspect_scenes : undefined,
         assets: data.assets || {}
       };
-      const raw = new TextEncoder().encode(JSON.stringify({ meta: dyn.meta, indices: dyn.indices, suspects: dyn.suspects }));
+      const raw = new TextEncoder().encode(JSON.stringify({ meta: dyn.meta, indices: dyn.indices, suspects: dyn.suspects, scenes: dyn.scenes ? dyn.scenes.map(x => ({ nom: x.nom, img: x.img })) : undefined }));
       const title = (dyn.meta && dyn.meta.titre) ? dyn.meta.titre : 'Enquête scannée';
       const id = await hashBuf(raw);
       const existing = S.books.find(b => b.id === id);
@@ -11590,23 +13066,31 @@ function startTuto(kind) {
         officialUrl: (dyn.meta && dyn.meta.url_reponse) || '',
         numPages, cover, clues, clueIdx: 0, cluePage: null, clueRect: null,
         notes: [], pinNote: null, disabled: [], linkDone: !!(dyn.meta && dyn.meta.url_reponse),
-        suspectTotal: (dyn.meta && dyn.meta.nb_attendu) || dyn.suspects.length || null,
-        suspectSchema: inferDynSchema(dyn), suspectSetupDone: true, draftAttempt: null,
+        suspectTotal: isSc
+          ? ((dyn.meta && (dyn.meta.nb_suspects || dyn.meta.nb_attendu)) || 100)
+          : ((dyn.meta && dyn.meta.nb_attendu) || dyn.suspects.length || null),
+        suspectSchema: isSc ? ['Numéro du suspect'] : inferDynSchema(dyn), suspectSetupDone: true, draftAttempt: null,
         ann: [], crossSize: null, crossTh: null, pos: null, attempts: [], cardAsked: true,
-        orderMatters: (dyn.meta && typeof dyn.meta.ordre_compte === 'boolean') ? dyn.meta.ordre_compte : undefined
+        orderMatters: isSc ? true : ((dyn.meta && typeof dyn.meta.ordre_compte === 'boolean') ? dyn.meta.ordre_compte : undefined),
+        isScenes: isSc || undefined,
+        sceneScroll: isSc ? 'h' : undefined,
+        sceneState: isSc ? { marks: {}, targets: {}, eliminated: {}, appearances: {} } : undefined
       };
       await dbPut('files', dyn, id);
       await dbPut('books', JSON.parse(JSON.stringify(book)));
       S.books.push(book);
       window.FB_SYNC && window.FB_SYNC.pushBookAndFile(book);
       if (!S.cur) renderHome();
+      const scMis = isSc && dyn.meta && dyn.meta.scenes_mismatch;
       const mismatch = dyn.meta && dyn.meta.suspect_mismatch;
-      if (mismatch) {
+      if (scMis) {
+        toast(`⚠️ « ${book.title} » ajoutée MAIS ${(dyn.scenes || []).length}/${scMis.expected || '?'} décors scannés seulement !`, 7000, { label: 'Ouvrir', fn: () => openBook(book.id) });
+      } else if (mismatch) {
         toast(`⚠️ « ${book.title} » ajoutée MAIS ${dyn.suspects.length}/${dyn.meta.nb_attendu || '?'} suspects scannés seulement !`, 7000, { label: 'Ouvrir', fn: () => openBook(book.id) });
       } else {
         toast(`« ${book.title} » scannée et ajoutée ✓`, 4500, { label: 'Ouvrir', fn: () => openBook(book.id) });
       }
-      if (!dyn._solution) solveDynBook(book.id, { silent: true });
+      if (!isSc && !dyn._solution) solveDynBook(book.id, { silent: true });
     } catch (err) {
       console.error(err);
       toast('Erreur lors de l’import du scan');
